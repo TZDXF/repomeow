@@ -139,9 +139,36 @@ pub fn app_name_candidates(kind: EditorKind) -> &'static [&'static str] {
     }
 }
 
-/// 在已枚举的 bundle 里找该打开方式的应用:
-/// 先按候选名精确匹配,再按「候选名做前缀」匹配(覆盖 JetBrains Toolbox 的
-/// `IntelliJ IDEA Ultimate.app`、`PyCharm CE.app` 这类带后缀的安装名)。
+/// 去掉 `.app` 后缀的 bundle 名(小写),前缀匹配用。
+fn bundle_stem(path: &Path) -> Option<String> {
+    let name = bundle_name(path)?;
+    Some(name.trim_end_matches(".app").to_string())
+}
+
+/// 裸名是否以给定前缀开头且前缀后是词边界。
+/// 例:("intellij idea 2024.1", "intellij idea") → true;
+/// ("codebuddy", "code") → false(前缀后接字母,是另一个产品)。
+fn name_matches_prefix(name: &str, prefix: &str) -> bool {
+    let Some(rest) = name.strip_prefix(prefix) else {
+        return false;
+    };
+    match rest.chars().next() {
+        None => true,
+        Some(c) => !c.is_alphanumeric(),
+    }
+}
+
+/// 在已枚举的 bundle 里找该打开方式的应用。
+///
+/// 匹配分两步,前缀一律用**裸名**(去掉 `.app`):
+/// 1. 精确匹配候选名(含 `.app`);
+/// 2. 裸名做前缀匹配,取最短的一个。
+///
+/// 第 2 步必须按裸名而不是「候选名含 `.app`」做前缀:否则 `PyCharm Professional.app`
+/// 不以 `pycharm.app` 开头、`IntelliJ IDEA 2024.1.app` 也不以 `intellij idea.app`
+/// 开头,凡是候选表里没逐个列出的后缀命名(Professional / 年份版本 / Nightly /
+/// `- Insiders`)全会回落 None —— 这正是旧 `editor_icon::find_app_by_prefix` 用裸前缀
+/// 能命中、而只看候选名会漏掉的部分(TZD-169 复审 B1)。
 pub fn bundle_for_kind(kind: EditorKind, bundles: &[PathBuf]) -> Option<PathBuf> {
     let candidates = app_name_candidates(kind);
     if candidates.is_empty() {
@@ -155,11 +182,22 @@ pub fn bundle_for_kind(kind: EditorKind, bundles: &[PathBuf]) -> Option<PathBuf>
             return Some(found.clone());
         }
     }
-    // 前缀匹配取最短名字(最贴近官方安装名,如 "Zed.app" 优于 "Zed Preview.app")
+    // 前缀匹配:候选名去 `.app` 后做前缀,取最短名字(最贴近官方安装名,
+    // 如 "Zed.app" 优于 "Zed Preview.app")。
+    // 前缀之后必须是词边界(空格 / `-` / `_` / `.` / `(` 或名字结束),否则
+    // `code` 会误命中 `CodeBuddy.app`、`zed` 会误命中 `Zednik.app` 这类无关应用。
+    let stems: Vec<&str> = candidates
+        .iter()
+        .map(|candidate| candidate.trim_end_matches(".app"))
+        .collect();
     let mut prefixed: Vec<PathBuf> = bundles
         .iter()
         .filter(|path| {
-            bundle_name(path).is_some_and(|name| candidates.iter().any(|c| name.starts_with(c)))
+            bundle_stem(path).is_some_and(|stem| {
+                stems
+                    .iter()
+                    .any(|prefix| name_matches_prefix(&stem, prefix))
+            })
         })
         .cloned()
         .collect();
@@ -415,6 +453,96 @@ mod tests {
         // explorer / terminal / 未安装的都不返回 bundle
         assert_eq!(bundle_for_kind(EditorKind::Explorer, &bundles), None);
         assert_eq!(bundle_for_kind(EditorKind::Goland, &bundles), None);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// B1 回归:Toolbox / 年份版本 / Nightly / Insiders 命名必须与旧
+    /// `editor_icon::find_app_by_prefix`(裸名前缀)一致地命中,
+    /// 同时不能把无关的同前缀应用误命中。
+    #[test]
+    fn prefix_matching_covers_toolbox_and_nightly_names() {
+        let root = temp_root("prefix");
+        let dir = root.join("Applications");
+        std::fs::create_dir_all(&dir).unwrap();
+        // 五个旧实现能命中、而「候选名含 .app」前缀会漏掉的名字
+        let pycharm_pro = make_bundle(&dir, "PyCharm Professional.app", None);
+        let idea_2024 = make_bundle(&dir, "IntelliJ IDEA 2024.1.app", None);
+        let cursor_nightly = make_bundle(&dir, "Cursor Nightly.app", None);
+        let vscode_insiders = make_bundle(&dir, "Visual Studio Code - Insiders.app", None);
+        let goland_2024 = make_bundle(&dir, "GoLand 2024.2.app", None);
+        // 反例:前缀之后直接接字母,属另一个产品,不能命中
+        let codebuddy = make_bundle(&dir, "CodeBuddy.app", None);
+        let zednik = make_bundle(&dir, "Zednik.app", None);
+        let pycharmless = make_bundle(&dir, "PyCharmless.app", None);
+        let bundles = collect_app_bundles(std::slice::from_ref(&dir));
+
+        assert_eq!(
+            bundle_for_kind(EditorKind::Pycharm, &bundles),
+            Some(pycharm_pro)
+        );
+        assert_eq!(bundle_for_kind(EditorKind::Idea, &bundles), Some(idea_2024));
+        assert_eq!(
+            bundle_for_kind(EditorKind::Cursor, &bundles),
+            Some(cursor_nightly)
+        );
+        assert_eq!(
+            bundle_for_kind(EditorKind::Vscode, &bundles),
+            Some(vscode_insiders)
+        );
+        assert_eq!(
+            bundle_for_kind(EditorKind::Goland, &bundles),
+            Some(goland_2024)
+        );
+        // 反例逐个断言:同前缀但接了字母的不算
+        for (kind, wrong) in [
+            (EditorKind::Vscode, &codebuddy),
+            (EditorKind::Zed, &zednik),
+            (EditorKind::Pycharm, &pycharmless),
+        ] {
+            let found = bundle_for_kind(kind, &bundles);
+            assert_ne!(found.as_ref(), Some(wrong), "{kind:?} 误命中 {wrong:?}");
+        }
+        // 词边界判定本身
+        assert!(name_matches_prefix("pycharm professional", "pycharm"));
+        assert!(name_matches_prefix(
+            "visual studio code - insiders",
+            "visual studio code"
+        ));
+        assert!(name_matches_prefix("goland", "goland"));
+        assert!(!name_matches_prefix("codebuddy", "code"));
+        assert!(!name_matches_prefix("zednik", "zed"));
+        assert!(!name_matches_prefix("pycharmless", "pycharm"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// 精确命中优先于前缀命中:同时装了 `Zed.app` 与 `Zed Preview.app` 时取官方名;
+    /// 只有 Preview 时仍能命中(前缀 + 词边界)。
+    #[test]
+    fn exact_name_wins_over_prefix() {
+        let root = temp_root("exact-first");
+        let dir_a = root.join("A");
+        let dir_b = root.join("B");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let preview = make_bundle(&dir_a, "Zed Preview.app", None);
+        let zed = make_bundle(&dir_a, "Zed.app", None);
+        let bundles = collect_app_bundles(std::slice::from_ref(&dir_a));
+        assert_eq!(bundle_for_kind(EditorKind::Zed, &bundles), Some(zed));
+
+        // 另一目录里只放 Preview:没有精确命中项,前缀分支必须兜住
+        let only_preview = make_bundle(&dir_b, "Zed Preview.app", None);
+        let bundles = collect_app_bundles(std::slice::from_ref(&dir_b));
+        assert_eq!(
+            bundle_for_kind(EditorKind::Zed, &bundles),
+            Some(only_preview)
+        );
+        // 两个目录一起时仍是 /A 的官方名(精确命中优先于前缀,与目录顺序无关)
+        let bundles = collect_app_bundles(&[dir_a.clone(), dir_b.clone()]);
+        assert_eq!(
+            bundle_for_kind(EditorKind::Zed, &bundles),
+            Some(dir_a.join("Zed.app"))
+        );
+        assert!(preview.exists());
         std::fs::remove_dir_all(&root).ok();
     }
 
