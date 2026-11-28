@@ -6,14 +6,17 @@ use std::os::windows::process::CommandExt;
 use crate::models::EditorKind;
 
 mod editor;
+/// macOS 应用目录枚举:优先从 .app bundle 识别已安装的打开方式
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod macos_apps;
 mod path;
 mod shell;
 mod terminal;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use editor::open_explorer;
 pub use editor::*;
+pub(crate) use editor::{macos_app_bundle, open_explorer};
 pub use path::*;
 pub use shell::*;
 pub(crate) use shell::{resolve_shell, resolve_shell_choice, ShellKind};

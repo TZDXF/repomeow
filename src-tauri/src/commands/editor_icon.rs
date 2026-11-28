@@ -199,19 +199,11 @@ fn resolve_icon_candidates(kind: EditorKind) -> Vec<PathBuf> {
         if let Some(bundle) = bundle_from_cli(cli) {
             candidates.extend(icns_in_bundle(&bundle));
         }
-        // 兜底:按 App 名前缀扫标准应用目录(兼容 Toolbox 命名,如 "IntelliJ IDEA Ultimate.app")
+        // 兜底:按应用目录枚举找 bundle(与「打开方式探测」共用同一份目录清单/匹配规则,
+        // 覆盖 Toolbox 命名如 "IntelliJ IDEA Ultimate.app" 与只装了 .app 的编辑器)
         if candidates.is_empty() {
-            if let Some(prefix) = mac_app_prefix(kind) {
-                let mut dirs = vec![PathBuf::from("/Applications")];
-                if let Some(home) = std::env::var_os("HOME") {
-                    dirs.push(PathBuf::from(home).join("Applications"));
-                }
-                for dir in dirs {
-                    if let Some(bundle) = find_app_by_prefix(&dir, prefix) {
-                        candidates.extend(icns_in_bundle(&bundle));
-                        break;
-                    }
-                }
+            if let Some(bundle) = open::macos_app_bundle(kind) {
+                candidates.extend(icns_in_bundle(&bundle));
             }
         }
     }
@@ -364,48 +356,6 @@ fn bundle_root_from_path(path: &Path) -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// macOS 各编辑器 .app 名前缀(用于 /Applications 兜底扫描)
-#[cfg(target_os = "macos")]
-fn mac_app_prefix(kind: EditorKind) -> Option<&'static str> {
-    Some(match kind {
-        EditorKind::Vscode => "Visual Studio Code",
-        EditorKind::Cursor => "Cursor",
-        EditorKind::Windsurf => "Windsurf",
-        EditorKind::Trae => "Trae",
-        EditorKind::Vscodium => "VSCodium",
-        EditorKind::Zed => "Zed",
-        EditorKind::Sublime => "Sublime Text",
-        EditorKind::Idea => "IntelliJ IDEA",
-        EditorKind::Webstorm => "WebStorm",
-        EditorKind::Goland => "GoLand",
-        EditorKind::Pycharm => "PyCharm",
-        EditorKind::Clion => "CLion",
-        EditorKind::Rustrover => "RustRover",
-        _ => return None,
-    })
-}
-
-/// 在应用目录下按名称前缀找 .app(大小写不敏感;同名多个时取名字最短的,贴近官方安装名)
-#[cfg(target_os = "macos")]
-fn find_app_by_prefix(dir: &Path, prefix: &str) -> Option<PathBuf> {
-    let mut matches: Vec<PathBuf> = std::fs::read_dir(dir)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .map(|n| {
-                    let n = n.to_string_lossy().to_ascii_lowercase();
-                    n.starts_with(&prefix.to_ascii_lowercase()) && n.ends_with(".app")
-                })
-                .unwrap_or(false)
-                && p.is_dir()
-        })
-        .collect();
-    matches.sort_by_key(|p| p.as_os_str().len());
-    matches.into_iter().next()
 }
 
 /// macOS:读 bundle 的 Info.plist 取 CFBundleIconFile,定位 Contents/Resources 下的 .icns
