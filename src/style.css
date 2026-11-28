@@ -332,16 +332,24 @@
     @apply border-border outline-ring/50;
   }
 
-  /* ===== 文档层滚动锁(触屏手势防护)===== */
-  /* TNT go 的单指拖拽被驱动以「带 phase 的连续滚动事件」注入,在 macOS 上
+  /* ===== 文档层滚动锁(触屏手势防护,预防性加固)===== */
+  /* 背景:TNT go 的单指拖拽被驱动以「带 phase 的连续滚动事件」注入,在 macOS 上
      与触控板两指滚动不可区分(见 tntgo-mac EventPoster.emitScroll:
      scrollWheelEvent2Source + isContinuous=1 + phase/momentum 字段)。
-     窗口里所有滚动都该由内层滚动容器承接,文档层一条都不应该滚:
+     排查 TZD-166 时先怀疑这条注入滚动落到了文档层;实测结论是:当前所有路由的
+     文档层可滚量本来就是 0x0(外壳是 h-screen / h-[100dvh] + overflow:hidden),
+     所以这段锁在当前布局上不改变任何可观测行为,它挡的是「将来某个路由把文档撑出
+     溢出」的情况,属于预防性加固,不是 TZD-166 那次整窗位移的修复。
+     取舍(有意接受,后续排查请先读这段):窗口里所有滚动都应由内层滚动容器承接,
+     文档层一条都不该滚 ——
      - height + overflow:hidden 让 html/body 的 scrollHeight 恰好等于视口,
        注入的滚动没有可滚的空间,也就没有可链式上卷的祖先;
      - overscroll-behavior:none 额外关掉滚动链与边界弹性(rubber-band),
        避免到底/到顶后继续注入时把整页内容当刚体平移;
      - #app 撑满视口,让根节点按视口高度而不是内容高度定尺寸。
+     代价:万一将来某个路由丢了高度约束、内容把文档撑高,故障形态会从「能滚到」
+     变成「静默裁掉,看不到也够不着」——这类溢出需要在内层容器里补高度/加滚动,
+     不要靠放开 html/body 的 overflow 来解决。
      内层滚动容器(文件树、diff、终端、项目详情、AiFileDrawer、tab 条等)
      各自仍是 overflow-auto/overflow-y-auto,行为不变。 */
   html,
