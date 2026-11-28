@@ -120,10 +120,118 @@ pub fn load_config_at(data_dir: &std::path::Path, purpose: &str) -> AiConfig {
     crate::ai::catalog::legacy_ai_config_for(&file, purpose).normalized()
 }
 
+/// 「获取模型列表」与「测试连接」的总超时(秒):设置页的即时探测,必须有界
+const REQUEST_TIMEOUT_SECS: u64 = 30;
+
+/// 响应体摘要上限:足够定位问题(错误 JSON / 网关 HTML 的首段),又不至于把
+/// 整页日志塞进 toast。
+const BODY_SUMMARY_LIMIT: usize = 300;
+
+/// 抹掉错误串里可能出现的 API Key(服务商有时把 key 片段回显在错误里)。
+/// 先按完整值替换,再兜底处理常见的 key 形态,保证任何路径都不泄露 key。
+fn mask_secret(message: &str, secret: &str) -> String {
+    let mut out = message.to_string();
+    let secret = secret.trim();
+    if secret.len() >= 8 {
+        out = out.replace(secret, "***(redacted)");
+    }
+    for prefix in ["sk-", "ghp_", "gho_", "ghs_", "xai-", "AIza", "Bearer "] {
+        while let Some(position) = out.find(prefix) {
+            let token_start = position + prefix.len();
+            // 前缀与形态本身也一起抹掉,避免只留 "sk-***" 这类可拼接的半截信息
+            let token_end = out[token_start..]
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ')' | ';')
+                })
+                .map_or(out.len(), |offset| token_start + offset);
+            out.replace_range(position..token_end, "***");
+            if token_end == out.len() {
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// 错误信息里的 secret(完整 key 与其可能的片段)都不外泄
+fn scrub(message: &str, config: &AiConfig) -> String {
+    mask_secret(message, &config.ai_api_key)
+}
+
+/// HTTP 失败的可读描述:状态码 + 响应体摘要(优先 `error.message`,否则原文截断)。
+/// 这是「前端能看到 status + body 摘要」的来源;key 已在调用方 scrub。
+fn describe_http_failure(status: u16, body: &str) -> String {
+    let trimmed = body.trim();
+    let summary = serde_json::from_str::<Value>(trimmed)
+        .ok()
+        .and_then(|value| {
+            value
+                .pointer("/error/message")
+                .or_else(|| value.get("message"))
+                .and_then(Value::as_str)
+                .map(|message| message.trim().to_string())
+        })
+        .filter(|message| !message.is_empty())
+        .unwrap_or_else(|| scrub_body_summary(trimmed));
+    if summary.is_empty() {
+        format!("{status}")
+    } else {
+        format!("{status}: {summary}")
+    }
+}
+
+/// 响应体摘要:去换行/压缩空白,截断到上限(给用户看,不当作结构化数据)。
+fn scrub_body_summary(body: &str) -> String {
+    let joined = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let trimmed: String = joined.chars().take(BODY_SUMMARY_LIMIT).collect();
+    if joined.chars().count() > BODY_SUMMARY_LIMIT {
+        format!("{trimmed}…")
+    } else {
+        trimmed
+    }
+}
+
+/// 传输层错误里判定「网络不可达 / 证书」的标记。
+/// 文案来自 llm::transport_error_text 的标签与 reqwest 的 source 链。
+fn looks_unreachable(lower: &str) -> bool {
+    const MARKERS: [&str; 11] = [
+        "connect error",
+        "connection refused",
+        "dns",
+        "failed to lookup address",
+        "no such host",
+        "tls",
+        "certificate",
+        "unknown issuer",
+        "unable to get local issuer",
+        "proxy",
+        "network is unreachable",
+    ];
+    MARKERS.iter().any(|marker| lower.contains(marker))
+}
+
+/// 把适配器/传输层的错误文案映射成错误码。
+/// 顺序有讲究:先判定「是不是超时/不可达」再判定状态码,避免 4xx 文案里的
+/// 数字被误当成传输错误;同一状态码(401/403/404/429/5xx)各有独立文案。
 fn map_assistant_error(message: &str) -> AppError {
     let lower = message.to_ascii_lowercase();
-    let code = if lower.contains("429") || lower.contains("rate limit") {
+    let code = if lower.starts_with("timeout") || lower.contains("timed out") {
+        ErrorCode::AiTimeout
+    } else if looks_unreachable(&lower) {
+        ErrorCode::AiNetworkUnreachable
+    } else if lower.contains("429") || lower.contains("rate limit") {
         ErrorCode::AiRateLimited
+    } else if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("unauthorized")
+        || lower.contains("invalid api key")
+        || lower.contains("incorrect api key")
+    {
+        ErrorCode::AiAuthFailed
+    } else if lower.contains("404") {
+        // 只认带状态码的 404:服务商也可能返回 "model not found" 这类业务错误,
+        // 不能一律归到「接口路径写错」
+        ErrorCode::AiEndpointNotFound
     } else if lower.contains("408")
         || lower.contains("409")
         || lower.contains("500")
@@ -134,10 +242,47 @@ fn map_assistant_error(message: &str) -> AppError {
         || lower.contains("overloaded")
     {
         ErrorCode::AiServiceUnavailable
+    } else if lower.contains("error sending request") || lower.contains("transfer error") {
+        // 有传输失败但没有可判定的根因:仍归为请求失败(带原始 detail)
+        ErrorCode::AiRequestFailed
     } else {
         ErrorCode::AiResponseError
     };
     AppError::ai_provider_error(code, message.to_string())
+}
+
+/// 测试连接:发一条最小请求验证 key/模型可用。与 [`chat`] 的区别是带**总超时**
+/// (设置页的即时探测不能无限挂着),并把超时/鉴权/不可达分别映射成可区分的错误码。
+pub async fn ping(config: &AiConfig, timeout_ms: u64) -> AppResult<()> {
+    config.validate(true)?;
+    let model = config.model();
+    let options = SimpleStreamOptions {
+        api_key: Some(config.ai_api_key.clone()),
+        max_tokens: Some(8),
+        timeout_ms: Some(timeout_ms),
+        ..Default::default()
+    };
+    let context = Context {
+        system_prompt: None,
+        messages: vec![Message::User(UserMessage {
+            role: "user".to_string(),
+            content: UserContent::Text("Reply with the single word: ok".to_string()),
+            timestamp: now_ts_nanos() / 1_000_000,
+        })],
+        tools: Vec::new(),
+    };
+    let assistant = complete_simple(model, context, Some(options), None).await;
+    if matches!(
+        assistant.stop_reason,
+        StopReason::Error | StopReason::Aborted
+    ) {
+        let message = assistant
+            .error_message
+            .as_deref()
+            .unwrap_or("AI request failed");
+        return Err(map_assistant_error(&scrub(message, config)));
+    }
+    Ok(())
 }
 
 pub async fn chat(
@@ -186,12 +331,16 @@ pub async fn chat(
         assistant.stop_reason,
         StopReason::Error | StopReason::Aborted
     ) {
-        return Err(map_assistant_error(
-            assistant
-                .error_message
-                .as_deref()
-                .unwrap_or("AI request failed"),
-        ));
+        let message = assistant
+            .error_message
+            .as_deref()
+            .unwrap_or("AI request failed");
+        // 适配器把服务商回显的 key 片段可能带在错误串里,统一脱敏后再抛
+        let scrubbed = scrub(message, config);
+        if assistant.stop_reason == StopReason::Aborted && scrubbed.contains("aborted") {
+            return Err(AppError::coded(ErrorCode::AiResponseError, scrubbed));
+        }
+        return Err(map_assistant_error(&scrubbed));
     }
     if assistant.stop_reason == StopReason::Length {
         return Err(AppError::coded(
@@ -236,11 +385,20 @@ fn model_list_url(config: &AiConfig) -> AppResult<String> {
 
 pub async fn list_models(config: &AiConfig) -> AppResult<Vec<String>> {
     config.validate(false)?;
+    let url = model_list_url(config)?;
+    // 总超时:建连 15s + 拿到响应的整体上限。「获取模型列表」是用户在设置页
+    // 点的即时操作,不能无限挂着;超时会落成 ai_timeout 而不是笼统的请求失败。
     let client = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(15))
+        .timeout(std::time::Duration::from_secs(REQUEST_TIMEOUT_SECS))
         .build()
-        .map_err(|error| AppError::coded(ErrorCode::AiRequestFailed, error.to_string()))?;
-    let mut request = client.get(model_list_url(config)?);
+        .map_err(|error| {
+            AppError::coded(
+                ErrorCode::AiRequestFailed,
+                scrub(&format!("failed to build HTTP client: {error}"), config),
+            )
+        })?;
+    let mut request = client.get(&url);
     request = match config.api.as_str() {
         API_ANTHROPIC_MESSAGES => request
             .header("x-api-key", &config.ai_api_key)
@@ -248,25 +406,40 @@ pub async fn list_models(config: &AiConfig) -> AppResult<Vec<String>> {
         API_GOOGLE_GENERATIVE_AI => request,
         _ => request.bearer_auth(&config.ai_api_key),
     };
-    let response = request
-        .send()
-        .await
-        .map_err(|error| AppError::coded(ErrorCode::AiRequestFailed, error.to_string()))?;
+    // 传输层错误(证书/代理/DNS/超时)在这里落地,不能与「解析失败」混为一谈
+    let response = request.send().await.map_err(|error| {
+        let detail = crate::agent::llm::transport_error_text(&error);
+        map_assistant_error(&scrub(&format!("GET {url} -> {detail}"), config))
+    })?;
     let status = response.status();
-    let body: Value = response
-        .json()
-        .await
-        .map_err(|error| AppError::coded(ErrorCode::AiResponseParseFailed, error.to_string()))?;
+    // 先按文本读回来:非 2xx 的响应体常是 HTML/纯文本(网关/WAF),按 JSON 解析
+    // 会丢掉真正的状态码与原因(旧实现把 401 报成「解析 AI 响应失败」)
+    let body_text = response.text().await.map_err(|error| {
+        let detail = crate::agent::llm::transport_error_text(&error);
+        map_assistant_error(&scrub(
+            &format!("GET {url} -> {status} -> {detail}"),
+            config,
+        ))
+    })?;
     if !status.is_success() {
-        let message = body
-            .pointer("/error/message")
-            .and_then(Value::as_str)
-            .unwrap_or("model list request failed");
-        return Err(map_assistant_error(&format!(
-            "{}: {message}",
-            status.as_u16()
+        return Err(map_assistant_error(&scrub(
+            &describe_http_failure(status.as_u16(), &body_text),
+            config,
         )));
     }
+    let body: Value = serde_json::from_str(&body_text).map_err(|error| {
+        let summary: String = body_text.trim().chars().take(BODY_SUMMARY_LIMIT).collect();
+        AppError::coded(
+            ErrorCode::AiResponseParseFailed,
+            scrub(
+                &format!(
+                    "{status} -> 响应不是 JSON({error});body={}",
+                    scrub_body_summary(&summary)
+                ),
+                config,
+            ),
+        )
+    })?;
     let mut seen = HashSet::new();
     let mut models: Vec<String> = body
         .get("data")
@@ -331,6 +504,50 @@ pub fn strip_thinking(text: &str) -> String {
 mod tests {
     use super::*;
 
+    /// 一次性本地假端点:按脚本顺序对每个连接回一段固定响应。
+    /// 用于确定性验证「401 + HTML 体 / 200 JSON / 端口拒绝」等形态,
+    /// 不依赖任何真实第三方服务。
+    fn spawn_stub_server(
+        responses: Vec<String>,
+    ) -> (std::net::SocketAddr, std::thread::JoinHandle<u32>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let mut served = 0u32;
+            for response in responses {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                served += 1;
+                let mut buffer = [0u8; 1024];
+                let mut received = Vec::new();
+                while let Ok(read) = stream.read(&mut buffer) {
+                    if read == 0 {
+                        break;
+                    }
+                    received.extend_from_slice(&buffer[..read]);
+                    if received.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                if stream.write_all(response.as_bytes()).is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+            }
+            served
+        });
+        (addr, handle)
+    }
+
+    fn stub_response(status: &str, content_type: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
     #[test]
     fn config_normalization_preserves_api() {
         let config = AiConfig {
@@ -368,6 +585,255 @@ mod tests {
             model_list_url(&config).unwrap(),
             "https://example.com/models?key=key"
         );
+    }
+
+    fn config_with_key(key: &str) -> AiConfig {
+        AiConfig {
+            ai_base_url: "https://example.com".into(),
+            ai_api_key: key.into(),
+            ai_model: "m".into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn http_failures_keep_status_and_body_summary() {
+        // JSON 错误体取 error.message,保留状态码
+        assert_eq!(
+            describe_http_failure(401, r#"{"error":{"message":"Incorrect API key"}}"#),
+            "401: Incorrect API key"
+        );
+        // 网关/WAF 的 HTML 体:压缩空白后截断,状态码不丢(旧实现会报「解析失败」)
+        assert_eq!(
+            describe_http_failure(401, "<html>\n <body>401 Unauthorized</body>\n</html>"),
+            "401: <html> <body>401 Unauthorized</body> </html>"
+        );
+        // 空体只留状态码
+        assert_eq!(describe_http_failure(502, "   \n"), "502");
+        // 超长体截断到摘要上限,并带省略号提示后面还有内容
+        let long = "x".repeat(BODY_SUMMARY_LIMIT + 100);
+        let described = describe_http_failure(500, &long);
+        assert_eq!(
+            described,
+            format!("500: {}…", "x".repeat(BODY_SUMMARY_LIMIT))
+        );
+        assert_eq!(
+            described.chars().count(),
+            "500: ".len() + BODY_SUMMARY_LIMIT + 1
+        );
+    }
+
+    #[test]
+    fn secrets_are_redacted_from_error_messages() {
+        let config = config_with_key("sk-secret-abcdef123456");
+        // 完整 key 回显 → 整体替换
+        assert_eq!(
+            scrub(
+                "Incorrect API key provided: sk-secret-abcdef123456",
+                &config
+            ),
+            "Incorrect API key provided: ***(redacted)"
+        );
+        // 只回显片段(常见于服务商错误)也不能漏
+        assert_eq!(
+            scrub("Incorrect API key provided: sk-abcd***", &config),
+            "Incorrect API key provided: ***"
+        );
+        // Bearer token 形态同样抹掉(前缀一起替换,不留半截信息)
+        assert_eq!(
+            scrub("authorization: Bearer gho_abcdef123456 rejected", &config),
+            "authorization: *** rejected"
+        );
+    }
+
+    #[test]
+    fn assistant_errors_split_into_actionable_codes() {
+        use ErrorCode::*;
+        // 401/403/Key 无效:统一归到鉴权失败,让用户去改 key 而不是去查网络
+        for message in [
+            "401: Incorrect API key provided",
+            "403: Forbidden",
+            "Unauthorized: invalid api key",
+        ] {
+            assert!(
+                map_assistant_error(message).is_code(AiAuthFailed),
+                "{message}"
+            );
+        }
+        // baseUrl 版本段写错 → 404
+        assert!(map_assistant_error("404: page not found").is_code(AiEndpointNotFound));
+        // 传输层失败与根因标记:网络不可达 / 证书 / 代理
+        for message in [
+            "connect error: error sending request for url (https://api.example.com/v1/models): Connection refused (os error 61)",
+            "connect error: dns error: failed to lookup address information: nodename nor servname provided",
+            "transfer error: error sending request: invalid peer certificate: UnknownIssuer",
+            "transfer error: error sending request: proxy connect failed",
+        ] {
+            assert!(
+                map_assistant_error(message).is_code(AiNetworkUnreachable),
+                "{message}"
+            );
+        }
+        // 超时与不可达必须分开,否则用户无法判断该等还是该改网络
+        assert!(map_assistant_error("timeout: request timed out after 30ms").is_code(AiTimeout));
+        assert!(map_assistant_error("Request timed out").is_code(AiTimeout));
+        // 已知状态码保持原有细分
+        assert!(map_assistant_error("429: rate limited").is_code(AiRateLimited));
+        assert!(map_assistant_error("503: service unavailable").is_code(AiServiceUnavailable));
+        // 兜底:既不是传输错误也不是已知状态码
+        assert!(
+            map_assistant_error("provider returned an error stop reason").is_code(AiResponseError)
+        );
+    }
+
+    #[tokio::test]
+    async fn list_models_reports_status_and_body_instead_of_parse_failure() {
+        // 关键回归:401 + HTML 体(网关/WAF 常见)旧实现会报「解析 AI 响应失败」,
+        // 现在必须给出 401 与响应体摘要,便于用户判断是 key 问题
+        let (addr, handler) = spawn_stub_server(vec![stub_response(
+            "401 Unauthorized",
+            "text/html",
+            "<html><body>401 Unauthorized</body></html>",
+        )]);
+        let config = AiConfig {
+            ai_base_url: format!("http://{addr}/v1"),
+            ai_api_key: "sk-bad-key-123456".into(),
+            ai_model: String::new(),
+            api: API_OPENAI_COMPLETIONS.into(),
+            resolved_model: None,
+        };
+        let error = list_models(&config).await.unwrap_err();
+        assert!(error.is_code(ErrorCode::AiAuthFailed));
+        let detail = format!("{error:?}");
+        assert!(detail.contains("401"), "{detail}");
+        assert!(detail.contains("401 Unauthorized"), "{detail}");
+        assert!(!detail.contains("sk-bad-key-123456"), "key 泄露: {detail}");
+
+        // 200 + 合法 JSON → 模型 id 去重排序,正常返回
+        let (addr, handler2) = spawn_stub_server(vec![stub_response(
+            "200 OK",
+            "application/json",
+            r#"{"data":[{"id":"b-model"},{"id":"a-model"},{"id":"a-model"}]}"#,
+        )]);
+        let config = AiConfig {
+            ai_base_url: format!("http://{addr}/v1"),
+            ai_api_key: "sk-good".into(),
+            ..config
+        };
+        let models = list_models(&config).await.unwrap();
+        assert_eq!(models, vec!["a-model".to_string(), "b-model".to_string()]);
+        drop((handler.join(), handler2.join()));
+    }
+
+    #[tokio::test]
+    async fn list_models_distinguishes_unreachable_from_timeout() {
+        // 端口没人监听 → 连接被拒归类为网络不可达
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        drop(listener);
+        let config = AiConfig {
+            ai_base_url: format!("http://{addr}/v1"),
+            ai_api_key: "sk-good".into(),
+            ai_model: String::new(),
+            api: API_OPENAI_COMPLETIONS.into(),
+            resolved_model: None,
+        };
+        let error = list_models(&config).await.unwrap_err();
+        assert!(error.is_code(ErrorCode::AiNetworkUnreachable), "{error:?}");
+        // 文案里要有根因(连接被拒),而不是只有 reqwest 的「error sending request」
+        let detail = format!("{error:?}").to_ascii_lowercase();
+        assert!(detail.contains("connect error"), "{detail}");
+
+        // 解析不到主机名时环境里可能的代理/DNS 行为不一,归到请求失败而不假装成功;
+        // 只要有可判定的根因(拒绝连接/证书/DNS 标记)就必须落到「网络不可达」
+        let error = list_models(&AiConfig {
+            ai_base_url: "http://ai-provider.invalid/v1".into(),
+            ..config
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(
+                error.code(),
+                "ai_network_unreachable" | "ai_request_failed" | "ai_timeout"
+            ),
+            "{error:?}"
+        );
+    }
+
+    /// 只 accept 不回包的服务端:连接成功后不发任何字节,
+    /// 用来确定性验证「测试连接」的总超时(不依赖外部网络)。
+    /// 连接必须被持有(一旦关闭客户端看到的是 reset 而不是超时);
+    /// 监听器设为非阻塞并轮询 stop 标志,测试结束可正常 join。
+    fn spawn_silent_server() -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<u32>,
+    ) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).expect("non-blocking");
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        let handle = std::thread::spawn(move || {
+            let mut served = 0u32;
+            let mut held: Vec<std::net::TcpStream> = Vec::new();
+            while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        served += 1;
+                        held.push(stream);
+                    }
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                }
+            }
+            drop(held);
+            served
+        });
+        (addr, stop, handle)
+    }
+
+    #[tokio::test]
+    async fn ping_maps_bad_key_and_timeout_to_distinct_codes() {
+        // key 无效:401 + 服务端回显的 key 片段必须脱敏后随 status 一起抛
+        let (addr, handler) = spawn_stub_server(vec![stub_response(
+            "401 Unauthorized",
+            "application/json",
+            r#"{"error":{"message":"Incorrect API key provided: sk-bad***"}}"#,
+        )]);
+        let config = AiConfig {
+            ai_base_url: format!("http://{addr}/v1"),
+            ai_api_key: "sk-bad-key-abcdef123456".into(),
+            ai_model: "m".into(),
+            api: API_OPENAI_COMPLETIONS.into(),
+            resolved_model: None,
+        };
+        let error = ping(&config, 30_000).await.unwrap_err();
+        assert!(error.is_code(ErrorCode::AiAuthFailed), "{error:?}");
+        let detail = format!("{error:?}");
+        assert!(detail.contains("401"), "{detail}");
+        assert!(!detail.contains("sk-bad"), "key 片段泄露: {detail}");
+        drop(handler.join());
+
+        // 响应头永不到达 → 总超时,归类为 ai_timeout 而不是「请求失败」
+        let (addr, stop, handler) = spawn_silent_server();
+        let config = AiConfig {
+            ai_base_url: format!("http://{addr}/v1"),
+            ..config
+        };
+        let error = ping(&config, 300).await.unwrap_err();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let served = handler.join().unwrap();
+        assert!(served >= 1, "静默服务端至少接受一次连接");
+        assert!(error.is_code(ErrorCode::AiTimeout), "{error:?}");
+    }
+
+    #[test]
+    fn request_timeout_error_text_is_labelled() {
+        // send_with_header_timeout 的超时文案带 timeout 前缀,分类不必猜措辞
+        let error = map_assistant_error("timeout: request timed out after 5000ms");
+        assert!(error.is_code(ErrorCode::AiTimeout));
+        assert!(format!("{error:?}").contains("5000ms"));
     }
 
     #[test]

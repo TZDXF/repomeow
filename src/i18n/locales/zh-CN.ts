@@ -221,6 +221,11 @@ export default {
     // AI
     ai_not_configured: "请先在设置页配置 AI 的 API Key",
     ai_request_failed: "AI 请求失败",
+    ai_auth_failed: "API Key 无效或无权限（服务商返回 401/403），请检查 Key 与所属平台是否匹配",
+    ai_endpoint_not_found: "接口不存在（404），请检查 Base URL 是否少了或多了版本路径（如 /v1）",
+    ai_network_unreachable:
+      "网络不可达：DNS 解析失败、连接被拒或证书/代理不受信任，请检查网络、代理与证书",
+    ai_timeout: "请求超时：服务商未在超时时间内响应，请检查网络或稍后重试",
     ai_rate_limited: "AI 请求过于频繁，已触发服务商限流",
     ai_service_unavailable: "AI 服务暂时不可用，请稍后重试",
     ai_response_error: "AI 返回错误",

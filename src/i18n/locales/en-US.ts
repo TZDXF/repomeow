@@ -239,6 +239,14 @@ export default {
     // AI
     ai_not_configured: "Configure the AI API key in Settings first",
     ai_request_failed: "AI request failed",
+    ai_auth_failed:
+      "API key invalid or not authorized (provider returned 401/403). Check the key and that it matches this platform",
+    ai_endpoint_not_found:
+      "Endpoint not found (404). Check whether the Base URL is missing or has an extra version path (e.g. /v1)",
+    ai_network_unreachable:
+      "Network unreachable: DNS lookup failed, connection refused, or the certificate/proxy is not trusted. Check your network, proxy and certificates",
+    ai_timeout:
+      "Request timed out: the provider did not respond in time. Check your network or retry later",
     ai_rate_limited: "Too many AI requests; the provider rate limit was reached",
     ai_service_unavailable: "The AI service is temporarily unavailable; try again later",
     ai_response_error: "AI returned an error",

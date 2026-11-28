@@ -51,6 +51,15 @@ const GENERIC_DETAIL_CODES = new Set([
   "agent_prompt_failed",
   // 内嵌终端进程启动失败:message 携带底层 OS 错误(如 shell 路径不存在)
   "terminal_spawn_failed",
+  // AI 提供商:文案是「key 无效 / 网络不可达 / 超时」的一类归因,
+  // message 里的 status + 响应体摘要(已脱敏)才是定位具体原因的关键
+  "ai_request_failed",
+  "ai_auth_failed",
+  "ai_endpoint_not_found",
+  "ai_network_unreachable",
+  "ai_timeout",
+  "ai_response_error",
+  "ai_response_parse_failed",
 ]);
 
 /**

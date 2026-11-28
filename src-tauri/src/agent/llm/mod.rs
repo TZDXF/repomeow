@@ -5,8 +5,8 @@
 
 mod adapter_utils;
 pub mod anthropic_messages;
-pub mod event_stream;
 mod estimate;
+pub mod event_stream;
 pub mod google_generative_ai;
 pub mod openai_completions;
 pub mod openai_responses;
@@ -25,6 +25,31 @@ use tokio_util::sync::CancellationToken;
 use crate::time_util::now_ts_nanos;
 use event_stream::event_stream;
 
+/// 传输层错误 → 带根因的可读文案。
+///
+/// `reqwest::Error` 的 Display 只有「error sending request for url (...)",
+/// 真正的 DNS 解析失败、连接被拒、证书不受信任全在 source 链里。把它逐层拼上,
+/// 前端分类与用户排障才有依据(否则「网络不可达」「证书错误」「超时」无法区分)。
+pub(crate) fn transport_error_text(error: &reqwest::Error) -> String {
+    let mut parts = vec![match (error.is_timeout(), error.is_connect()) {
+        // 显式打标签:调用方按文本分类时不必猜 reqwest 的措辞
+        (true, _) => "timeout",
+        (_, true) => "connect error",
+        _ => "transfer error",
+    }
+    .to_string()];
+    parts.push(error.to_string());
+    let mut source: Option<&dyn std::error::Error> = std::error::Error::source(error);
+    while let Some(item) = source {
+        let text = item.to_string();
+        if !text.is_empty() && !parts.iter().any(|part| part == &text) {
+            parts.push(text);
+        }
+        source = item.source();
+    }
+    parts.join(": ")
+}
+
 /// 发送请求并仅限制等待响应头的时间；响应后的流式正文不受该超时影响。
 pub(crate) async fn send_with_header_timeout(
     request: reqwest::RequestBuilder,
@@ -34,11 +59,11 @@ pub(crate) async fn send_with_header_timeout(
     match timeout_ms {
         Some(timeout_ms) => {
             match tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), send).await {
-                Ok(result) => result.map_err(|error| error.to_string()),
-                Err(_) => Err(format!("request timed out after {timeout_ms}ms")),
+                Ok(result) => result.map_err(|error| transport_error_text(&error)),
+                Err(_) => Err(format!("timeout: request timed out after {timeout_ms}ms")),
             }
         }
-        None => send.await.map_err(|error| error.to_string()),
+        None => send.await.map_err(|error| transport_error_text(&error)),
     }
 }
 

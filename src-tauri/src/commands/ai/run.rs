@@ -66,16 +66,9 @@ pub async fn ai_list_models(config: AiConfig) -> AppResult<Vec<String>> {
 #[tauri::command]
 pub async fn ai_test_connection(app: AppHandle) -> AppResult<()> {
     let config = sdk::load_config(&app);
-    sdk::chat(
-        &config,
-        None,
-        "Reply with the single word: ok",
-        false,
-        Some(8),
-        None,
-    )
-    .await?;
-    Ok(())
+    // 设置页的「测试」是即时探测:30s 总超时,超时会以 ai_timeout 返回,
+    // 不会像旧实现那样在无超时的情况下一直挂着(看起来像「没有任何反应」)
+    sdk::ping(&config, 30_000).await
 }
 
 #[tauri::command]
