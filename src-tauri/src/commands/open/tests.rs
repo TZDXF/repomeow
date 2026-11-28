@@ -4,6 +4,7 @@ use super::terminal::*;
 use super::*;
 use crate::db;
 use rusqlite::Connection;
+use std::collections::HashMap;
 
 #[cfg(windows)]
 fn cmd_tools() -> ShellTools<'static> {
@@ -618,6 +619,72 @@ fn cmd_paths_reject_shell_metacharacters() {
 }
 
 // ── macOS 应用目录枚举(TZD-169 第 3 项)───────────────────────────────
+
+// ── 探测缓存失效(TZD-169 B2)────────────────────────────────────────
+// 旧版本(纯 PATH 探测)写过 `editors_available`,老用户升级后若沿用旧缓存,
+// 新的「应用目录优先」口径永远不生效 —— 界面照旧整排空。这里用假探测函数
+// 覆盖「旧缓存存在 → 新探测生效 → 新缓存落库」的完整路径。
+
+#[test]
+fn legacy_editor_cache_is_invalidated_and_reprobed() {
+    let conn = Connection::open_in_memory().unwrap();
+    db::init(&conn).unwrap();
+    // 旧版本留下的结果(把 vscode 判成未安装,正是升级后仍看不到修复的成因)
+    db::set_setting(
+        &conn,
+        "editors_available",
+        r#"{"vscode":false,"cursor":false}"#,
+    )
+    .unwrap();
+
+    let map = detect_editors_with(&conn, || {
+        let mut map = HashMap::new();
+        map.insert("vscode".to_string(), true);
+        map
+    })
+    .unwrap();
+    // 新探测生效:不再返回旧缓存里的 false
+    assert_eq!(map.get("vscode"), Some(&true));
+    // 旧键被清掉,新键写的是新口径的结果
+    assert_eq!(db::get_setting(&conn, "editors_available").unwrap(), None);
+    assert_eq!(
+        db::get_setting(&conn, EDITORS_SETTING_KEY)
+            .unwrap()
+            .as_deref(),
+        Some(r#"{"vscode":true}"#)
+    );
+}
+
+#[test]
+fn new_editor_cache_is_reused_without_reprobing() {
+    let conn = Connection::open_in_memory().unwrap();
+    db::init(&conn).unwrap();
+    db::set_setting(&conn, EDITORS_SETTING_KEY, r#"{"zed":true}"#).unwrap();
+    let mut probed = false;
+    let map = detect_editors_with(&conn, || {
+        probed = true;
+        HashMap::new()
+    })
+    .unwrap();
+    assert!(!probed, "命中新键缓存时不应再探测");
+    assert_eq!(map.get("zed"), Some(&true));
+
+    // 缓存损坏时回落到真实探测并覆盖写回
+    db::set_setting(&conn, EDITORS_SETTING_KEY, "not json").unwrap();
+    let map = detect_editors_with(&conn, || {
+        let mut map = HashMap::new();
+        map.insert("cursor".to_string(), true);
+        map
+    })
+    .unwrap();
+    assert_eq!(map.get("cursor"), Some(&true));
+    assert_eq!(
+        db::get_setting(&conn, EDITORS_SETTING_KEY)
+            .unwrap()
+            .as_deref(),
+        Some(r#"{"cursor":true}"#)
+    );
+}
 
 #[cfg(target_os = "macos")]
 mod macos_apps_tests {

@@ -352,20 +352,42 @@ fn applescript_app_bundle(kind: EditorKind) -> Option<std::path::PathBuf> {
 #[tauri::command]
 pub fn detect_editors(db: State<'_, Db>) -> AppResult<HashMap<String, bool>> {
     let conn = db.0.lock().unwrap();
-    if let Some(cached) = db::get_setting(&conn, EDITORS_SETTING_KEY)? {
+    detect_editors_with(&conn, real_editor_probe)
+}
+
+/// `detect_editors` 的实现:缓存 + 失效 + 探测。`probe` 单独传入以便单测
+/// 用假探测结果验证「旧缓存失效后新探测生效」,不必真的摸本机应用目录。
+pub(super) fn detect_editors_with(
+    conn: &rusqlite::Connection,
+    probe: impl FnOnce() -> HashMap<String, bool>,
+) -> AppResult<HashMap<String, bool>> {
+    // 旧版本(纯 PATH 探测)写下的结果必须作废:老用户升级后否则永远看不到新口径,
+    // 表现为「打开方式列表依旧整排空着」。清掉后走下面的新探测。
+    for legacy in LEGACY_EDITORS_SETTING_KEYS {
+        conn.execute("DELETE FROM settings WHERE key = ?1", [legacy])?;
+    }
+    if let Some(cached) = db::get_setting(conn, EDITORS_SETTING_KEY)? {
         if let Ok(map) = serde_json::from_str::<HashMap<String, bool>>(&cached) {
             return Ok(map);
         }
     }
-    #[cfg(target_os = "macos")]
-    let map: HashMap<String, bool> =
-        detect_editors_macos(std::env::var(macos_apps::APP_DIRS_ENV).ok().as_deref());
-    #[cfg(not(target_os = "macos"))]
-    let map: HashMap<String, bool> = EDITOR_CLI_TABLE
-        .iter()
-        .map(|(_, id, cli)| (id.to_string(), command_on_path(cli)))
-        .collect();
+    let map = probe();
     let json = serde_json::to_string(&map).unwrap_or_else(|_| "{}".into());
-    db::set_setting(&conn, EDITORS_SETTING_KEY, &json)?;
+    db::set_setting(conn, EDITORS_SETTING_KEY, &json)?;
     Ok(map)
+}
+
+/// 真实探测:macOS 应用目录优先,其他平台只看 PATH
+fn real_editor_probe() -> HashMap<String, bool> {
+    #[cfg(target_os = "macos")]
+    {
+        detect_editors_macos(std::env::var(macos_apps::APP_DIRS_ENV).ok().as_deref())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        EDITOR_CLI_TABLE
+            .iter()
+            .map(|(_, id, cli)| (id.to_string(), command_on_path(cli)))
+            .collect()
+    }
 }
