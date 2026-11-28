@@ -16,9 +16,9 @@ const appVue = readFileSync(new URL("../App.vue", import.meta.url), "utf8");
 function declarationsOf(css: string, selector: string): string[] {
   return [...css.matchAll(/(?<selector>[^{}]+)\{(?<body>[^{}]*)\}/g)]
     .filter(({ groups }) =>
-      groups!.selector!
-        .split(",")
-        .map(part => part.trim())
+      groups!
+        .selector!.split(",")
+        .map((part) => part.trim())
         .includes(selector),
     )
     .map(({ groups }) => groups!.body!);
@@ -29,18 +29,21 @@ describe("document layer scroll lock", () => {
     for (const selector of ["html", "body"]) {
       const blocks = declarationsOf(styleCss, selector);
       const locked = blocks.some(
-        body =>
+        (body) =>
           /height:\s*100%/u.test(body) &&
           /overflow:\s*hidden/u.test(body) &&
           /overscroll-behavior:\s*none/u.test(body),
       );
-      expect(locked, `${selector} 必须同时有 height:100% / overflow:hidden / overscroll-behavior:none`).toBe(true);
+      expect(
+        locked,
+        `${selector} 必须同时有 height:100% / overflow:hidden / overscroll-behavior:none`,
+      ).toBe(true);
     }
   });
 
   it("sizes #app from the viewport instead of content", () => {
     const blocks = declarationsOf(styleCss, "#app");
-    expect(blocks.some(body => /height:\s*100%/u.test(body))).toBe(true);
+    expect(blocks.some((body) => /height:\s*100%/u.test(body))).toBe(true);
   });
 
   it("leaves inner scroll containers scrolling", () => {
