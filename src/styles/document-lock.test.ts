@@ -8,72 +8,68 @@ import { describe, expect, it } from "vitest";
 // 2) #app 仍按视口定尺寸,不跟着内容长高;
 // 3) 内层滚动容器没有被一起收走 —— 文件树、diff、终端、项目详情仍各自 overflow-*。
 const rawStyleCss = readFileSync(new URL("../style.css", import.meta.url), "utf8");
-/** 去掉注释再解析:注释里也会有逗号,否则选择器切分会把注文当成选择器 */
+/** 去掉注释再解析:注释里也会有逗号与分号,否则选择器切分与声明切分会把注文当成 CSS */
 const styleCss = rawStyleCss.replace(/\/\*[\s\S]*?\*\//g, "");
 const appVue = readFileSync(new URL("../App.vue", import.meta.url), "utf8");
 
-/** 取出选择器列表里精确含某个选择器的声明块 */
-function declarationsOf(css: string, selector: string): string[] {
-  return [...css.matchAll(/(?<selector>[^{}]+)\{(?<body>[^{}]*)\}/g)]
-    .filter(({ groups }) =>
-      groups!
-        .selector!.split(",")
-        .map((part) => part.trim())
-        .includes(selector),
-    )
-    .map(({ groups }) => groups!.body!);
-}
-
 /**
- * 某声明块里是否存在「属性名与值都精确匹配」的单条声明。
+ * 按 CSS 层叠取某选择器上「最后一条生效」的声明值(取不到返回 null)。
  *
- * 先按 `;` 切开、trim 后逐条比对属性名，不用未锚定的正则：
- * `/height:\s*100%/` 会被 `min-height: 100%` 命中，那样守卫就成了永远绿——
- * `#app` 写 `min-height` 时它会跟着内容长高，再被文档层的 `overflow:hidden`
- * 静默裁掉（看不到也够不着），而守卫声称保护的正是这个退化。
+ * 两道坑都要避开,否则守卫会退化成永远绿:
+ * - 未锚定的 `/height:\s*100%/` 会被 `min-height: 100%` 命中。`#app` 写 min-height
+ *   时它会跟着内容长高,再被文档层的 `overflow:hidden` 静默裁掉(看不到也够不着),
+ *   而这正是守卫声称要拦的退化。=> 按 `;` 切声明、属性名精确比对。
+ * - 同一选择器可以出现多次,浏览器取后写覆盖前写。若只判「有一块合规就过」,
+ *   在锁之后追加 `#app { height: auto }` / `html, body { overflow: visible }`
+ *   仍会绿,而实际生效的恰恰是后一条。=> 按块序扫描、后写覆盖前写。
+ *
+ * 只按出现顺序取最后一条(本守卫关心的同选择器场景特异性相同);不模拟跨特异性
+ * 层叠与 @layer 优先级,那需要完整的 cascade 实现,超出这条守卫的意图。
  */
-function hasDeclaration(block: string, property: string, value: string): boolean {
-  const wanted = value.replace(/\s+/gu, "");
-  return block
-    .split(";")
-    .map((declaration) => declaration.trim())
-    .some((declaration) => {
-      const colon = declaration.indexOf(":");
+function lastDeclaration(css: string, selector: string, property: string): string | null {
+  let value: string | null = null;
+  for (const { groups } of css.matchAll(/(?<selector>[^{}]+)\{(?<body>[^{}]*)\}/g)) {
+    const selectors = groups!.selector!.split(",").map((part) => part.trim());
+    if (!selectors.includes(selector)) {
+      continue;
+    }
+    for (const declaration of groups!.body!.split(";")) {
+      const trimmed = declaration.trim();
+      const colon = trimmed.indexOf(":");
       if (colon <= 0) {
-        return false;
+        continue;
       }
-      if (declaration.slice(0, colon).trim() !== property) {
-        return false;
+      if (trimmed.slice(0, colon).trim() !== property) {
+        continue;
       }
-      return (
-        declaration
-          .slice(colon + 1)
-          .replace(/\s+/gu, "")
-          .replace(/!important$/u, "") === wanted
-      );
-    });
+      value = trimmed
+        .slice(colon + 1)
+        .replace(/\s+/gu, "")
+        .replace(/!important$/u, "");
+    }
+  }
+  return value;
 }
 
 describe("document layer scroll lock", () => {
   it("pins html/body to the viewport and disables document overflow + rubber-band", () => {
     for (const selector of ["html", "body"]) {
-      const blocks = declarationsOf(styleCss, selector);
-      const locked = blocks.some(
-        (body) =>
-          hasDeclaration(body, "height", "100%") &&
-          hasDeclaration(body, "overflow", "hidden") &&
-          hasDeclaration(body, "overscroll-behavior", "none"),
+      expect(lastDeclaration(styleCss, selector, "height"), `${selector} 最终生效的 height`).toBe(
+        "100%",
       );
       expect(
-        locked,
-        `${selector} 必须同时有 height:100% / overflow:hidden / overscroll-behavior:none`,
-      ).toBe(true);
+        lastDeclaration(styleCss, selector, "overflow"),
+        `${selector} 最终生效的 overflow`,
+      ).toBe("hidden");
+      expect(
+        lastDeclaration(styleCss, selector, "overscroll-behavior"),
+        `${selector} 最终生效的 overscroll-behavior`,
+      ).toBe("none");
     }
   });
 
   it("sizes #app from the viewport instead of content", () => {
-    const blocks = declarationsOf(styleCss, "#app");
-    expect(blocks.some((body) => hasDeclaration(body, "height", "100%"))).toBe(true);
+    expect(lastDeclaration(styleCss, "#app", "height"), "#app 最终生效的 height").toBe("100%");
   });
 
   it("leaves inner scroll containers scrolling", () => {
