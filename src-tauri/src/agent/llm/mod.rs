@@ -67,6 +67,25 @@ pub(crate) async fn send_with_header_timeout(
     }
 }
 
+/// 流式/非流式共用的 HTTP 客户端:除了建连超时,还给**每次读取**设上界。
+///
+/// `send_with_header_timeout` 只限制「等待响应头」,响应头之后的正文读取原本完全
+/// 不受约束:服务商半响应/流一发就停住时,调用方会无限挂起(TZD-169 复审 B3)。
+/// `reqwest` 的 `read_timeout` 在每次成功读取后重置,既能打断停滞,又不会把
+/// 长时间但仍在持续输出的流式响应误杀。
+pub(crate) fn build_http_client(
+    stall_timeout: std::time::Duration,
+) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(stall_timeout)
+        .build()
+        .map_err(|error| format!("failed to build HTTP client: {error}"))
+}
+
+/// 默认的「读取停滞」上界:超过该时长没有新字节即判失败
+pub(crate) const DEFAULT_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// 按 `Model.api` 分派到与 pi 对齐的 `streamSimple` adapter。
 pub fn stream_simple(
     model: Model,

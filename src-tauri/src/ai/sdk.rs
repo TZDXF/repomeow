@@ -259,6 +259,7 @@ pub async fn ping(config: &AiConfig, timeout_ms: u64) -> AppResult<()> {
     let options = SimpleStreamOptions {
         api_key: Some(config.ai_api_key.clone()),
         max_tokens: Some(8),
+        // 单次请求的「等待响应头」上限;整体上限见下面的 tokio::time::timeout
         timeout_ms: Some(timeout_ms),
         ..Default::default()
     };
@@ -271,7 +272,22 @@ pub async fn ping(config: &AiConfig, timeout_ms: u64) -> AppResult<()> {
         })],
         tools: Vec::new(),
     };
-    let assistant = complete_simple(model, context, Some(options), None).await;
+    // 整体超时:适配器内部的「响应头超时」只管等 header,provider 重试会叠加、
+    // 响应头之后的正文读取完全不受约束 —— 服务商半响应/流式挂住时界面仍会「没反应」。
+    // 这里把整条 complete_simple(含重试与正文读取)包进同一个 deadline。
+    let budget = std::time::Duration::from_millis(timeout_ms);
+    let assistant =
+        match tokio::time::timeout(budget, complete_simple(model, context, Some(options), None))
+            .await
+        {
+            Ok(assistant) => assistant,
+            Err(_) => {
+                return Err(AppError::coded(
+                    ErrorCode::AiTimeout,
+                    format!("timeout: 测试连接超过 {}ms 未完成", timeout_ms),
+                ))
+            }
+        };
     if matches!(
         assistant.stop_reason,
         StopReason::Error | StopReason::Aborted
@@ -285,6 +301,11 @@ pub async fn ping(config: &AiConfig, timeout_ms: u64) -> AppResult<()> {
     Ok(())
 }
 
+/// 单次 AI 调用的总时限:翻译/提交信息/日报等单发请求都必须有上界。
+/// 读停滞由 client 的 `read_timeout`(120s)兜底,这里再给整条流程(含 provider
+/// 重试与正文读取)一个硬 deadline,避免「服务商半响应 → 无限挂着」。
+pub const CHAT_TOTAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
+
 pub async fn chat(
     config: &AiConfig,
     system_prompt: Option<&str>,
@@ -292,6 +313,28 @@ pub async fn chat(
     thinking_enabled: bool,
     max_output_tokens: Option<u32>,
     cancel: Option<&CancellationToken>,
+) -> AppResult<ChatOutput> {
+    chat_with_timeout(
+        config,
+        system_prompt,
+        user_prompt,
+        thinking_enabled,
+        max_output_tokens,
+        cancel,
+        CHAT_TOTAL_TIMEOUT,
+    )
+    .await
+}
+
+/// [`chat`] 的可注入时限版本(单测用小 budget 做确定性验证)
+pub async fn chat_with_timeout(
+    config: &AiConfig,
+    system_prompt: Option<&str>,
+    user_prompt: &str,
+    thinking_enabled: bool,
+    max_output_tokens: Option<u32>,
+    cancel: Option<&CancellationToken>,
+    total_timeout: std::time::Duration,
 ) -> AppResult<ChatOutput> {
     if cancel.is_some_and(CancellationToken::is_cancelled) {
         return Err(AppError::coded(ErrorCode::AiResponseError, "生成已取消"));
@@ -323,10 +366,29 @@ pub async fn chat(
         api_key: Some(config.ai_api_key.clone()),
         max_tokens: Some(budget.output),
         reasoning: thinking_enabled.then_some(crate::agent::llm::ThinkingLevel::Medium),
+        // 单次尝试等待响应头的上限与整体 deadline 对齐
+        timeout_ms: Some(total_timeout.as_millis() as u64),
         ..Default::default()
     };
-    // 翻译/提交信息/日报周报等单发调用走非流式(标准)请求,直接取最终消息
-    let assistant = complete_simple(model, context, Some(options), cancel.cloned()).await;
+    // 翻译/提交信息/日报周报等单发调用走非流式(标准)请求,直接取最终消息。
+    // 整条流程(provider 重试 + 正文读取)包在同一个 deadline 里。
+    let assistant = match tokio::time::timeout(
+        total_timeout,
+        complete_simple(model, context, Some(options), cancel.cloned()),
+    )
+    .await
+    {
+        Ok(assistant) => assistant,
+        Err(_) => {
+            return Err(AppError::coded(
+                ErrorCode::AiTimeout,
+                format!(
+                    "timeout: AI 请求超过 {}ms 未完成",
+                    total_timeout.as_millis()
+                ),
+            ))
+        }
+    };
     if matches!(
         assistant.stop_reason,
         StopReason::Error | StopReason::Aborted
@@ -826,6 +888,115 @@ mod tests {
         let served = handler.join().unwrap();
         assert!(served >= 1, "静默服务端至少接受一次连接");
         assert!(error.is_code(ErrorCode::AiTimeout), "{error:?}");
+    }
+
+    /// B3 回归(chat 路径):总时限必须覆盖「响应头之后 body 停滞」,
+    /// 且错误串要给出可读的 deadline(毫秒),而不是 0s 这种被截断的单位
+    #[tokio::test]
+    async fn chat_total_timeout_covers_stalled_body() {
+        let (addr, stop, handler) = spawn_stalled_body_server();
+        let config = AiConfig {
+            ai_base_url: format!("http://{addr}/v1"),
+            ai_api_key: "sk-stall-chat-abcdef123456".into(),
+            ai_model: "m".into(),
+            api: API_OPENAI_COMPLETIONS.into(),
+            resolved_model: None,
+        };
+        let started = std::time::Instant::now();
+        let error = chat_with_timeout(
+            &config,
+            None,
+            "hi",
+            false,
+            Some(8),
+            None,
+            std::time::Duration::from_millis(500),
+        )
+        .await
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = handler.join();
+        assert!(error.is_code(ErrorCode::AiTimeout), "{error:?}");
+        assert!(
+            elapsed < std::time::Duration::from_secs(3),
+            "chat 总超时未生效: {elapsed:?}"
+        );
+        assert!(format!("{error:?}").contains("500ms"), "{error:?}");
+    }
+
+    /// B3 回归:响应头之后 body 停滞也必须被整体超时打断
+    #[tokio::test]
+    async fn ping_times_out_when_body_stalls_after_headers() {
+        let (addr, stop, handler) = spawn_stalled_body_server();
+        let config = AiConfig {
+            ai_base_url: format!("http://{addr}/v1"),
+            ai_api_key: "sk-stall-test-abcdef123456".into(),
+            ai_model: "m".into(),
+            api: API_OPENAI_COMPLETIONS.into(),
+            resolved_model: None,
+        };
+        let started = std::time::Instant::now();
+        let error = ping(&config, 400).await.unwrap_err();
+        let elapsed = started.elapsed();
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let served = handler.join().unwrap();
+        assert!(served >= 1, "服务端应至少收到一次请求");
+        assert!(error.is_code(ErrorCode::AiTimeout), "{error:?}");
+        // 只在「等 header」限时的话这里会等到很久(实测 8s 未返回);
+        // 整体超时必须让它落在 deadline 附近
+        assert!(
+            elapsed < std::time::Duration::from_secs(3),
+            "整体超时未生效: {elapsed:?}"
+        );
+    }
+
+    /// 发完响应头就停住(body 永不发送),用来验证「整体超时」而不只是「响应头超时」
+    fn spawn_stalled_body_server() -> (
+        std::net::SocketAddr,
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        std::thread::JoinHandle<u32>,
+    ) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        // 非阻塞 accept:否则测试结束时线程卡在 accept 上,stop 标志永远不会被看到
+        listener.set_nonblocking(true).expect("non-blocking");
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_flag = stop.clone();
+        let handle = std::thread::spawn(move || {
+            let mut served = 0u32;
+            let mut held = Vec::new();
+            while !stop_flag.load(std::sync::atomic::Ordering::Relaxed) {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    continue;
+                };
+                // 阻塞读请求也设个读超时,避免 stop 后仍卡在读上
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(200)));
+                served += 1;
+                let mut buffer = [0u8; 1024];
+                let mut received = Vec::new();
+                while let Ok(read) = stream.read(&mut buffer) {
+                    if read == 0 {
+                        break;
+                    }
+                    received.extend_from_slice(&buffer[..read]);
+                    if received.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                // 只写响应头,声明一个永远不发完的 body,然后把这个连接挂住
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 4096\r\n\r\n",
+                );
+                let _ = stream.flush();
+                held.push(stream);
+            }
+            drop(held);
+            served
+        });
+        (addr, stop, handle)
     }
 
     #[test]

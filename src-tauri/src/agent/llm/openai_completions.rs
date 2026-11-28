@@ -22,6 +22,7 @@
 //! 其错误类型丢弃响应头,无法支撑 provider 重试的 x-should-retry/retry-after 语义。
 
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
@@ -2079,13 +2080,12 @@ async fn send_completions_request(
         &mut headers,
     );
 
-    let http = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|error| {
-            // 客户端构造失败与环境相关,重试无意义
-            failure(format!("failed to build HTTP client: {error}"), false)
-        })?;
+    // 共用工厂:除建连超时外,还给每次读取设停滞上界(B3 —— 响应头之后
+    // 正文不再增长时及时失败,而不是无限挂住)
+    let http = super::build_http_client(super::DEFAULT_STALL_TIMEOUT).map_err(|error| {
+        // 客户端构造失败与环境相关,重试无意义
+        failure(format!("failed to build HTTP client: {error}"), false)
+    })?;
     let url = format!("{}/chat/completions", model.base_url.trim_end_matches('/'));
     let response = super::send_with_header_timeout(
         http.post(&url).headers(headers).json(body),
