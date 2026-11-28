@@ -196,6 +196,8 @@ pub(super) enum GhError {
     },
     /// 退出码为 0,但输出不是预期 JSON(与「调用失败」区分开)
     InvalidOutput { args: String, detail: String },
+    /// 调用成功但凭据不完整(`gh auth token` 返回空值等)
+    Incomplete(String),
 }
 
 impl GhError {
@@ -205,12 +207,15 @@ impl GhError {
             Self::NotLoggedIn(_) => ErrorCode::GhCliNotLoggedIn,
             Self::Exit { .. } => ErrorCode::GhCliCommandFailed,
             Self::InvalidOutput { .. } => ErrorCode::GhCliOutputParseFailed,
+            Self::Incomplete(_) => ErrorCode::GhCliIncompleteCredentials,
         }
     }
 
     pub(super) fn detail(&self) -> String {
         match self {
-            Self::Spawn(detail) | Self::NotLoggedIn(detail) => detail.clone(),
+            Self::Spawn(detail) | Self::NotLoggedIn(detail) | Self::Incomplete(detail) => {
+                detail.clone()
+            }
             Self::Exit { args, code, stderr } => {
                 let code = code
                     .map(|c| c.to_string())
@@ -223,7 +228,8 @@ impl GhError {
 
     pub(super) fn state(&self) -> &'static str {
         match self {
-            Self::NotLoggedIn(_) => GH_STATE_LOGGED_OUT,
+            // 未登录与「凭据不完整」都意味着用户需要重新 `gh auth login`
+            Self::NotLoggedIn(_) | Self::Incomplete(_) => GH_STATE_LOGGED_OUT,
             _ => GH_STATE_FAILED,
         }
     }
@@ -386,7 +392,7 @@ fn resolve_identity(bin: &Path) -> Result<(String, String, String, Vec<String>, 
         .trim()
         .to_string();
     if token.is_empty() {
-        return Err(GhError::NotLoggedIn("gh auth token 返回空值".to_string()));
+        return Err(GhError::Incomplete("gh auth token 返回空值".to_string()));
     }
     let (organizations, organizations_error) =
         match run_gh_stdout(bin, &["api", "user/orgs?per_page=100"], NETWORK_TIMEOUT) {
@@ -487,7 +493,7 @@ fn gh_cli_credentials_impl() -> Result<(String, String), GhError> {
         .trim()
         .to_string();
     if token.is_empty() {
-        return Err(GhError::NotLoggedIn("gh auth token 返回空值".to_string()));
+        return Err(GhError::Incomplete("gh auth token 返回空值".to_string()));
     }
     Ok((login, token))
 }

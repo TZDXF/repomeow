@@ -297,6 +297,14 @@ mod tests {
     }
 
     #[test]
+    fn env_var_name_is_stable() {
+        // 环境变量名是外部契约(用户文档与排障都会用到),同时保证该常量
+        // 在非 macOS 的 lib-test 目标里也有引用(否则 `-D warnings` 判 dead_code)。
+        assert_eq!(APP_DIRS_ENV, "REPOMEOW_MAC_APP_DIRS");
+        assert!(APP_DIRS_ENV.starts_with("REPOMEOW_"));
+    }
+
+    #[test]
     fn env_dirs_are_appended_and_deduped() {
         let mut dirs = bundle_search_dirs(Some(Path::new("/Users/me")));
         extend_with_env_dirs(

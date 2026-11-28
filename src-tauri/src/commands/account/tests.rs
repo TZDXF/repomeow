@@ -103,6 +103,13 @@ fn gh_errors_map_to_distinct_codes_and_states() {
     let spawn = gh::GhError::Spawn("permission denied".into());
     assert_eq!(spawn.code(), ErrorCode::GhCliSpawnFailed);
     assert_eq!(spawn.state(), gh::GH_STATE_FAILED);
+
+    // 凭据不完整(gh auth token 返回空值):与「未登录」同属要让用户重新 gh auth login 的态,
+    // 错误码保留 gh_cli_incomplete_credentials(前端 i18n 已有该码)
+    let incomplete = gh::GhError::Incomplete("gh auth token 返回空值".into());
+    assert_eq!(incomplete.code(), ErrorCode::GhCliIncompleteCredentials);
+    assert_eq!(incomplete.state(), gh::GH_STATE_LOGGED_OUT);
+    assert_eq!(incomplete.detail(), "gh auth token 返回空值");
 }
 
 #[test]
