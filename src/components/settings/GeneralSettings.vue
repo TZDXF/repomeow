@@ -4,6 +4,7 @@ import { Separator } from "@/components/ui/separator";
 import ThemeSettings from "@/components/settings/ThemeSettings.vue";
 import MdThemeSettings from "@/components/settings/MdThemeSettings.vue";
 import LanguageSettings from "@/components/settings/LanguageSettings.vue";
+import ZoomSettings from "@/components/settings/ZoomSettings.vue";
 import OpenWithSettings from "@/components/settings/OpenWithSettings.vue";
 import TerminalSettings from "@/components/settings/TerminalSettings.vue";
 import WorktreeSettings from "@/components/settings/WorktreeSettings.vue";
@@ -34,6 +35,8 @@ onMounted(async () => {
     <TraySettings />
     <Separator />
     <LanguageSettings />
+    <Separator />
+    <ZoomSettings />
     <Separator />
     <DeveloperSettings />
     <AutostartSettings />

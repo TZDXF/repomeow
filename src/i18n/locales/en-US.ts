@@ -1702,6 +1702,16 @@ export default {
       title: "Developer mode",
       hint: "F12 toggles DevTools; Ctrl+Shift+E locates component source for an element.",
     },
+    zoom: {
+      title: "Interface zoom",
+      description:
+        "Whole-page zoom (equivalent to browser page zoom); the last zoom level is restored after a restart",
+      current: "Current zoom {percent}%",
+      hint: "{modifier} + - to zoom out, {modifier} + = / + to zoom in, {modifier} + 0 to reset to 100%; the built-in terminal and the tray popup do not follow",
+      zoomIn: "Zoom in",
+      zoomOut: "Zoom out",
+      reset: "Reset to 100%",
+    },
     about: {
       title: "About",
       description: "A local dev project manager",

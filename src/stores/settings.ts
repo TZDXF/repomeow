@@ -6,6 +6,7 @@ import { join } from "@tauri-apps/api/path";
 import { cmd } from "@/lib/tauri";
 import { setI18nLocale, type SupportedLocale } from "@/i18n";
 import { isOpenWithId, normalizeOpenWithOrder } from "@/lib/open-with";
+import { DEFAULT_UI_ZOOM_PERCENT, clampUiZoomPercent, parseUiZoomPercent } from "@/lib/zoom";
 import type { CustomOpenWith, JdkConfig, OpenWithId } from "@/types";
 
 /** 主题相关设置变更的跨窗口广播:通知托盘弹窗等其它窗口同步重渲自身 DOM */
@@ -95,7 +96,9 @@ export const useSettingsStore = defineStore("settings", () => {
     /** 默认 JDK 的 id(项目未单独选择时使用;空 = 不注入,走系统 PATH) */
     defaultJdkId = ref(""),
     /** 按项目选择的 JDK(projectId -> jdk id;缺省 = 跟随默认 JDK) */
-    projectJdkMap = ref<Record<string, string>>({});
+    projectJdkMap = ref<Record<string, string>>({}),
+    /** 整页界面缩放百分比(50–200,步长 10,默认 100);权威来源是 settings.json */
+    uiZoomPercent = ref<number>(DEFAULT_UI_ZOOM_PERCENT);
 
   let fileStore: Store | null = null,
     initPromise: Promise<void> | null = null;
@@ -383,6 +386,7 @@ export const useSettingsStore = defineStore("settings", () => {
         enableGhCli: "false",
         worktreeDirTemplate: ".worktrees/{branch}",
         developerMode: "false",
+        uiZoomPercent: String(DEFAULT_UI_ZOOM_PERCENT),
       },
     });
     const savedTheme = await fileStore.get<ThemeMode>("theme");
@@ -449,6 +453,8 @@ export const useSettingsStore = defineStore("settings", () => {
     if (savedDeveloperMode === "true" || savedDeveloperMode === "false") {
       developerMode.value = savedDeveloperMode === "true";
     }
+    // 界面缩放百分比:非法/越界值由 parseUiZoomPercent 回退 100 并夹取到 50–200
+    uiZoomPercent.value = parseUiZoomPercent(await fileStore.get<unknown>("uiZoomPercent"));
     // Wiki 自动增量更新开关:存为字符串 "true"/"false",非法值回退 false
     const hiddenAgents = await fileStore.get<unknown>("hiddenResourceAgents");
     if (Array.isArray(hiddenAgents)) {
@@ -641,6 +647,16 @@ export const useSettingsStore = defineStore("settings", () => {
     await persist("developerMode", String(value));
   }
 
+  /** 设置整页缩放百分比(夹取到 50–200 并吸附步长);供快捷键与设置页共用 */
+  async function setUiZoomPercent(value: number) {
+    const next = clampUiZoomPercent(value);
+    if (next === uiZoomPercent.value) {
+      return;
+    }
+    uiZoomPercent.value = next;
+    await persist("uiZoomPercent", String(next));
+  }
+
   async function setWikiAutoUpdate(value: boolean) {
     wikiAutoUpdate.value = value;
     await persist("wikiAutoUpdate", String(value));
@@ -793,6 +809,7 @@ export const useSettingsStore = defineStore("settings", () => {
     projectsSortKey,
     autoCheckUpdate,
     developerMode,
+    uiZoomPercent,
     wikiAutoUpdate,
     hiddenResourceAgents,
     setHiddenResourceAgents,
@@ -823,6 +840,7 @@ export const useSettingsStore = defineStore("settings", () => {
     setProjectsSortKey,
     setAutoCheckUpdate,
     setDeveloperMode,
+    setUiZoomPercent,
     setWikiAutoUpdate,
     setCloseAction,
     setTerminal,
