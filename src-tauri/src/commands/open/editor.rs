@@ -22,19 +22,6 @@ pub(super) fn validate_cmd_path(path: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// 通过编辑器 CLI 打开目录(命令需在 PATH 中)
-pub(super) fn open_editor(cli: &str, path: &str) -> AppResult<()> {
-    #[cfg(windows)]
-    validate_cmd_path(path)?;
-    #[cfg(windows)]
-    hidden(Command::new("cmd"))
-        .args(["/C", cli, path])
-        .spawn()?;
-    #[cfg(not(windows))]
-    Command::new(cli).arg(path).spawn()?;
-    Ok(())
-}
-
 pub(crate) fn open_explorer(path: &str) -> AppResult<()> {
     #[cfg(windows)]
     Command::new("explorer").arg(path).spawn()?;
@@ -128,15 +115,12 @@ pub fn open_with(app: AppHandle, path: String, kind: EditorKind) -> AppResult<()
     match kind {
         EditorKind::Explorer => open_explorer(&path),
         EditorKind::Terminal => spawn_terminal(&path, "Terminal", None, resolve_shell(&app)),
-        other => match macos_open(other, &path) {
+        other => match open_in_kind(other, &path, None) {
             Some(result) => result,
-            None => match cli_command(other) {
-                Some(cli) => open_editor(cli, &path),
-                None => Err(AppError::coded(
-                    ErrorCode::OpenMethodUnknown,
-                    format!("{other:?}"),
-                )),
-            },
+            None => Err(AppError::coded(
+                ErrorCode::OpenMethodUnknown,
+                format!("{other:?}"),
+            )),
         },
     }
 }
@@ -171,30 +155,8 @@ pub fn open_in_editor(
             };
             spawn_terminal(dir, "Terminal", None, resolve_shell(&app))
         }
-        other => match cli_command(other) {
-            // macOS:CLI 不在 PATH 时按 bundle 打开(行号语法只对 CLI 成立,退化为仅打开文件)
-            Some(cli) if cfg!(target_os = "macos") && !command_on_path(cli) => {
-                match macos_app_bundle(other) {
-                    Some(bundle) => open_via_bundle(&bundle, &path),
-                    None => Err(AppError::coded(
-                        ErrorCode::OpenMethodUnknown,
-                        format!("{other:?}"),
-                    )),
-                }
-            }
-            Some(cli) => {
-                let args = editor_open_args(other, &path, line);
-                #[cfg(windows)]
-                {
-                    validate_cmd_path(&path)?;
-                    let mut full = vec!["/C".to_string(), cli.to_string()];
-                    full.extend(args);
-                    hidden(Command::new("cmd")).args(&full).spawn()?;
-                }
-                #[cfg(not(windows))]
-                Command::new(cli).args(&args).spawn()?;
-                Ok(())
-            }
+        other => match open_in_kind(other, &path, line) {
+            Some(result) => result,
             None => Err(AppError::coded(
                 ErrorCode::OpenMethodUnknown,
                 format!("{other:?}"),
@@ -254,7 +216,7 @@ pub(super) fn open_explorer_reveal(path: &str) -> AppResult<()> {
 /// 三个来源互补:应用目录覆盖「只装了 .app、CLI 不在 GUI 的 PATH」的绝大多数情况;
 /// CLI 覆盖 Homebrew/自定义安装且已在 PATH 的情况;AppleScript 覆盖装在非常规目录
 /// (外置盘、`~/Downloads` 里拖过的 app)。任一命中即视为可用。
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 pub(super) fn detect_editors_macos(env_app_dirs: Option<&str>) -> HashMap<String, bool> {
     let mut bundles = macos_app_bundles(env_app_dirs);
     let mut map = HashMap::new();
@@ -262,16 +224,15 @@ pub(super) fn detect_editors_macos(env_app_dirs: Option<&str>) -> HashMap<String
         // 应用目录优先:先看有没有 bundle;没有再看 PATH 上的 CLI;
         // 都没有时再用 AppleScript 问系统(最慢,只在前面都失败时跑);
         // AppleScript 命中的 bundle 并入清单,供后续 kind 复用(同一目录下的多个 IDE)
-        let found = if macos_apps::bundle_for_kind(*kind, &bundles).is_some() {
-            true
-        } else if command_on_path(cli) {
-            true
-        } else if let Some(bundle) = applescript_app_bundle(*kind) {
-            bundles = macos_apps::merge_bundles(&bundles, vec![bundle]);
-            true
-        } else {
-            false
-        };
+        let found =
+            if macos_apps::bundle_for_kind(*kind, &bundles).is_some() || command_on_path(cli) {
+                true
+            } else if let Some(bundle) = applescript_app_bundle(*kind) {
+                bundles = macos_apps::merge_bundles(&bundles, vec![bundle]);
+                true
+            } else {
+                false
+            };
         map.insert(id.to_string(), found);
     }
     map
@@ -279,7 +240,7 @@ pub(super) fn detect_editors_macos(env_app_dirs: Option<&str>) -> HashMap<String
 
 /// 枚举本机应用 bundle(标准目录 + `REPOMEOW_MAC_APP_DIRS` 追加目录)。
 /// 探测与「打开」共用这一个入口,避免两处目录清单不一致。
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn macos_app_bundles(env_app_dirs: Option<&str>) -> Vec<std::path::PathBuf> {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let mut dirs = macos_apps::bundle_search_dirs(home.as_deref());
@@ -318,22 +279,50 @@ fn open_via_bundle(bundle: &std::path::Path, path: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// macOS:优先 CLI(PATH 上),否则按应用目录里的 bundle 打开。
-/// 返回 None 表示两条路都不可用(由调用方报「未知的打开方式」)。
+/// 打开文件/目录的落地动作(explorer / terminal 之外)。
+///
+/// **平台分流必须是编译期 `#[cfg]`,不能用 `cfg!()`**:`cfg!()` 是运行时布尔值,
+/// 两个分支都会参与编译,于是只在 macOS 存在的 `macos_app_bundle` / `open_via_bundle`
+/// 会在 Windows 目标上变成未解析符号(CI 的 Rust job 正是在这里失败)。
+///
+/// macOS:CLI 在 PATH 上时走 CLI;否则按应用目录里的 bundle 打开
+/// (行号语法只对 CLI 成立,此时退化为仅打开文件)。
+/// 返回 None 表示该 kind 没有任何 CLI 登记(调用方报「未知的打开方式」)。
 #[cfg(target_os = "macos")]
-fn macos_open(kind: EditorKind, path: &str) -> Option<AppResult<()>> {
+fn open_in_kind(kind: EditorKind, path: &str, line: Option<u32>) -> Option<AppResult<()>> {
     if let Some(cli) = cli_command(kind) {
         if command_on_path(cli) {
-            return Some(open_editor(cli, path));
+            return Some(open_editor_cli(kind, cli, path, line));
         }
     }
-    macos_app_bundle(kind).map(|bundle| open_via_bundle(&bundle, path))
+    Some(match macos_app_bundle(kind) {
+        Some(bundle) => open_via_bundle(&bundle, path),
+        None => Err(AppError::coded(
+            ErrorCode::OpenMethodUnknown,
+            format!("{kind:?}"),
+        )),
+    })
 }
 
-/// 非 macOS:沿用原有纯 CLI 路径(没有 bundle 概念)
+/// 非 macOS:行为与修复前完全一致 —— 只用 CLI 直接 spawn,不探测应用目录。
 #[cfg(not(target_os = "macos"))]
-fn macos_open(_kind: EditorKind, _path: &str) -> Option<AppResult<()>> {
-    None
+fn open_in_kind(kind: EditorKind, path: &str, line: Option<u32>) -> Option<AppResult<()>> {
+    cli_command(kind).map(|cli| open_editor_cli(kind, cli, path, line))
+}
+
+/// 按 CLI 打开:Windows 经 `cmd /C` 且先校验路径,Unix 直接 spawn。
+fn open_editor_cli(kind: EditorKind, cli: &str, path: &str, line: Option<u32>) -> AppResult<()> {
+    let args = editor_open_args(kind, path, line);
+    #[cfg(windows)]
+    {
+        validate_cmd_path(path)?;
+        let mut full = vec!["/C".to_string(), cli.to_string()];
+        full.extend(args);
+        hidden(Command::new("cmd")).args(&full).spawn()?;
+    }
+    #[cfg(not(windows))]
+    Command::new(cli).args(&args).spawn()?;
+    Ok(())
 }
 
 /// AppleScript 兜底:问系统「这个 app 装在哪」,返回 bundle 路径。
@@ -356,12 +345,6 @@ fn applescript_app_bundle(kind: EditorKind) -> Option<std::path::PathBuf> {
         macos_apps::parse_applescript_bundle_path(&String::from_utf8_lossy(&output.stdout))
             .filter(|bundle| macos_apps::is_app_bundle(bundle))
     })
-}
-
-/// 非 macOS 没有 AppleScript 兜底
-#[cfg(not(target_os = "macos"))]
-fn applescript_app_bundle(_kind: EditorKind) -> Option<std::path::PathBuf> {
-    None
 }
 
 /// 探测所有命令类编辑器的可用性,结果以 JSON 缓存进 settings(仅首次真实探测)。

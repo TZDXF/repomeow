@@ -15,8 +15,13 @@ mod terminal;
 #[cfg(test)]
 mod tests;
 
+/// macOS 专用:按应用目录枚举定位 `.app`(图标提取与「打开」回退共用)。
+/// 必须与 editor.rs 中该函数的 `#[cfg(target_os = "macos")]` 门控严格一致,
+/// 否则非 macOS 目标(CI 的 Windows job)会因导入不存在的符号而编译失败。
+#[cfg(target_os = "macos")]
+pub(crate) use editor::macos_app_bundle;
+pub(crate) use editor::open_explorer;
 pub use editor::*;
-pub(crate) use editor::{macos_app_bundle, open_explorer};
 pub use path::*;
 pub use shell::*;
 pub(crate) use shell::{resolve_shell, resolve_shell_choice, ShellKind};

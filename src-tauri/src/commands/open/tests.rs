@@ -680,7 +680,7 @@ mod macos_apps_tests {
         std::fs::create_dir_all(&dir).unwrap();
         let own = make_bundle(&dir, "RepoMeow.app", Some("com.repomeow.app"));
         // 自身应用不应出现在候选里(否则「打开方式」会把自身当编辑器)
-        let bundles = collect_app_bundles(&[dir.clone()]);
+        let bundles = collect_app_bundles(std::slice::from_ref(&dir));
         assert!(!bundles.contains(&own));
         assert!(bundles.is_empty());
         std::fs::remove_dir_all(&root).ok();

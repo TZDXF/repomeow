@@ -390,7 +390,7 @@ mod tests {
         let toolbox = make_bundle(&y, "IntelliJ IDEA Ultimate.app", None);
         let pycharm = make_bundle(&y, "PyCharm CE.app", None);
         let zed_preview = make_bundle(&y, "Zed Preview.app", None);
-        let bundles = collect_app_bundles(&[y.clone()]);
+        let bundles = collect_app_bundles(std::slice::from_ref(&y));
 
         assert_eq!(bundle_for_kind(EditorKind::Vscode, &bundles), Some(code));
         // Toolbox / CE 后缀走前缀匹配
@@ -422,12 +422,77 @@ mod tests {
         let same_id_b = make_bundle(&dir_b, "Cursor.app", Some("com.todesktop.230313mzl4w4u92"));
         let extra = make_bundle(&dir_b, "Zed.app", None);
 
-        let merged = merge_bundles(&[same_id_a.clone()], vec![same_id_b, extra.clone()]);
+        let merged = merge_bundles(
+            std::slice::from_ref(&same_id_a),
+            vec![same_id_b, extra.clone()],
+        );
         assert_eq!(merged, vec![same_id_a, extra]);
         // 路径归一化后相同(尾斜杠)也去重
-        let merged = merge_bundles(&[dir_a.join("Cursor.app")], vec![dir_a.join("Cursor.app/")]);
+        let merged = merge_bundles(
+            std::slice::from_ref(&dir_a.join("Cursor.app")),
+            vec![dir_a.join("Cursor.app/")],
+        );
         assert_eq!(merged.len(), 1);
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    // 下面两项必须留在本模块内(而不是 tests.rs 的 macOS 专用用例):
+    // `macos_apps` 在 `cfg(any(target_os="macos", test))` 下编译,Windows/Linux 的
+    // lib-test 目标(CI 的 clippy --all-targets)里这两个函数没有任何非测试调用方,
+    // 若没有模块内测试覆盖就会变成 dead_code,`-D warnings` 直接报错。
+    #[test]
+    fn display_names_match_bundle_candidates() {
+        // 显示名(AppleScript 查询用)必须与 bundle 候选名一一对应,
+        // 否则「探测说没有、打开也找不到」这类不一致会重新出现
+        assert_eq!(display_names(EditorKind::Vscode), &["Visual Studio Code"]);
+        assert!(display_names(EditorKind::Idea).contains(&"IntelliJ IDEA Ultimate"));
+        assert_eq!(display_names(EditorKind::Explorer), &[] as &[&str]);
+        assert_eq!(display_names(EditorKind::Terminal), &[] as &[&str]);
+        // 每个显示名都能在候选名里找到对应项(大小写无关)
+        for kind in [
+            EditorKind::Vscode,
+            EditorKind::Cursor,
+            EditorKind::Windsurf,
+            EditorKind::Trae,
+            EditorKind::Vscodium,
+            EditorKind::Zed,
+            EditorKind::Sublime,
+            EditorKind::Idea,
+            EditorKind::Webstorm,
+            EditorKind::Goland,
+            EditorKind::Pycharm,
+            EditorKind::Clion,
+            EditorKind::Rustrover,
+        ] {
+            let candidates = app_name_candidates(kind);
+            assert!(!candidates.is_empty(), "{kind:?} 缺少 bundle 候选名");
+            for name in display_names(kind) {
+                let expected = format!("{}.app", name.to_lowercase());
+                assert!(
+                    candidates.contains(&expected.as_str()),
+                    "{kind:?}: {expected} 不在候选名里"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn applescript_path_parsing_variants() {
+        // osascript 的 `POSIX path of (path to application ...)` 带尾斜杠
+        assert_eq!(
+            parse_applescript_bundle_path("/Applications/Visual Studio Code.app/\n"),
+            Some(PathBuf::from("/Applications/Visual Studio Code.app"))
+        );
+        // 多行输出里取第一条绝对路径(忽略警告与空行)
+        assert_eq!(
+            parse_applescript_bundle_path("warning: x\n\n/Volumes/Work/Apps/Zed.app/"),
+            Some(PathBuf::from("/Volumes/Work/Apps/Zed.app"))
+        );
+        // 只有错误文本 → None
+        assert_eq!(
+            parse_applescript_bundle_path("execution error: -1728"),
+            None
+        );
     }
 
     #[test]
