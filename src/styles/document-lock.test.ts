@@ -24,15 +24,45 @@ function declarationsOf(css: string, selector: string): string[] {
     .map(({ groups }) => groups!.body!);
 }
 
+/**
+ * 某声明块里是否存在「属性名与值都精确匹配」的单条声明。
+ *
+ * 先按 `;` 切开、trim 后逐条比对属性名，不用未锚定的正则：
+ * `/height:\s*100%/` 会被 `min-height: 100%` 命中，那样守卫就成了永远绿——
+ * `#app` 写 `min-height` 时它会跟着内容长高，再被文档层的 `overflow:hidden`
+ * 静默裁掉（看不到也够不着），而守卫声称保护的正是这个退化。
+ */
+function hasDeclaration(block: string, property: string, value: string): boolean {
+  const wanted = value.replace(/\s+/gu, "");
+  return block
+    .split(";")
+    .map((declaration) => declaration.trim())
+    .some((declaration) => {
+      const colon = declaration.indexOf(":");
+      if (colon <= 0) {
+        return false;
+      }
+      if (declaration.slice(0, colon).trim() !== property) {
+        return false;
+      }
+      return (
+        declaration
+          .slice(colon + 1)
+          .replace(/\s+/gu, "")
+          .replace(/!important$/u, "") === wanted
+      );
+    });
+}
+
 describe("document layer scroll lock", () => {
   it("pins html/body to the viewport and disables document overflow + rubber-band", () => {
     for (const selector of ["html", "body"]) {
       const blocks = declarationsOf(styleCss, selector);
       const locked = blocks.some(
         (body) =>
-          /height:\s*100%/u.test(body) &&
-          /overflow:\s*hidden/u.test(body) &&
-          /overscroll-behavior:\s*none/u.test(body),
+          hasDeclaration(body, "height", "100%") &&
+          hasDeclaration(body, "overflow", "hidden") &&
+          hasDeclaration(body, "overscroll-behavior", "none"),
       );
       expect(
         locked,
@@ -43,7 +73,7 @@ describe("document layer scroll lock", () => {
 
   it("sizes #app from the viewport instead of content", () => {
     const blocks = declarationsOf(styleCss, "#app");
-    expect(blocks.some((body) => /height:\s*100%/u.test(body))).toBe(true);
+    expect(blocks.some((body) => hasDeclaration(body, "height", "100%"))).toBe(true);
   });
 
   it("leaves inner scroll containers scrolling", () => {
