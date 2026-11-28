@@ -1669,7 +1669,7 @@ export default {
         "UI translations will take effect in a future release; for now, only the preference is saved.",
       openWith: "Default open with",
       openWithDescription:
-        "Default action of the Open button on the project detail page. You can switch from the dropdown anytime; drag to reorder. Only editors that are installed and have their command on PATH are listed.",
+        "Default action of the Open button on the project detail page. You can switch from the dropdown anytime; drag to reorder. Only installed editors are listed (macOS detects .app bundles in /Applications and similar folders; other platforms check whether the command is on PATH).",
       worktreeDir: "Default worktree directory",
       worktreeDirDescription:
         "Default directory template for new worktrees. Supports the {branch} placeholder and relative paths (relative to the repository root), e.g. .worktrees/{branch}",
@@ -1888,9 +1888,7 @@ export default {
       ghUnknown: "gh status not probed yet",
       ghRefresh: "Probe again",
       ghPath: "gh path",
-      ghVersion: "Version",
       ghLogin: "Signed-in account",
-      ghName: "Account name",
       ghNameMissing: "(not set)",
       ghOrganizations: "Organizations",
       ghOrganizationsEmpty: "(no organizations)",

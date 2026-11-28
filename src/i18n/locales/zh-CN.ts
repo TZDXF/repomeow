@@ -1603,7 +1603,7 @@ export default {
       languageNote: "界面翻译将在后续版本生效,目前仅保存偏好设置。",
       openWith: "默认打开方式",
       openWithDescription:
-        "项目详情页「打开」按钮的默认方式,可随时从下拉菜单切换;可拖拽调整顺序,只展示已安装且命令加入 PATH 的编辑器",
+        "项目详情页「打开」按钮的默认方式,可随时从下拉菜单切换;可拖拽调整顺序,只展示本机已安装的编辑器(macOS 按 /Applications 等应用目录里的 .app 识别,其他平台按命令是否在 PATH 上)",
       worktreeDir: "Worktree 默认目录",
       worktreeDirDescription:
         "新建 worktree 时的默认目录模板,支持 {branch} 占位符与相对路径(相对仓库根目录),例如 .worktrees/{branch}",
@@ -1808,9 +1808,7 @@ export default {
       ghUnknown: "尚未探测 gh 状态",
       ghRefresh: "重新探测",
       ghPath: "gh 路径",
-      ghVersion: "版本",
       ghLogin: "登录账号",
-      ghName: "账号名称",
       ghNameMissing: "（未设置）",
       ghOrganizations: "组织归属",
       ghOrganizationsEmpty: "（无组织）",
