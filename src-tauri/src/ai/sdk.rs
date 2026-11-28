@@ -131,25 +131,106 @@ const BODY_SUMMARY_LIMIT: usize = 300;
 /// 先按完整值替换,再兜底处理常见的 key 形态,保证任何路径都不泄露 key。
 fn mask_secret(message: &str, secret: &str) -> String {
     let mut out = message.to_string();
+
+    // 1) 配置值本身:不设长度门槛,一律替换。短 key(< 8 字符)整段替换虽然会牵连
+    //    句中偶发的同名词,但漏一个真实 key 的代价远高于多抹几个字。
     let secret = secret.trim();
-    if secret.len() >= 8 {
+    if !secret.is_empty() {
         out = out.replace(secret, "***(redacted)");
+        // 服务商常只回显 key 的片段(如 "…sk-abcd***"),再把片段也当作独立串替换
+        for fragment in secret_fragments(secret) {
+            out = out.replace(&fragment, "***");
+        }
     }
-    for prefix in ["sk-", "ghp_", "gho_", "ghs_", "xai-", "AIza", "Bearer "] {
-        while let Some(position) = out.find(prefix) {
-            let token_start = position + prefix.len();
-            // 前缀与形态本身也一起抹掉,避免只留 "sk-***" 这类可拼接的半截信息
-            let token_end = out[token_start..]
-                .find(|c: char| {
-                    c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ')' | ';')
-                })
-                .map_or(out.len(), |offset| token_start + offset);
-            out.replace_range(position..token_end, "***");
-            if token_end == out.len() {
-                break;
+
+    // 2) 已知前缀形态:前缀与形态一起抹掉,避免只留 "sk-***" 这类可拼接的半截信息
+    for prefix in [
+        "sk-",
+        "sk_",
+        "ghp_",
+        "gho_",
+        "ghs_",
+        "ghu_",
+        "ghr_",
+        "xai-",
+        "AIza",
+        "Bearer ",
+        "token=",
+        "api_key=",
+        "api-key=",
+        "access_token=",
+    ] {
+        out = mask_prefixed_token(&out, prefix);
+    }
+
+    // 3) 兜底:未知前缀的长 token 片段。服务商的错误串里常见
+    //    "bad key proxy_ABCDEF1234567890" 这种自定义命名,靠前缀清单覆盖不到;
+    //    对「≥16 字符的连续字母数字/下划线/短横线」整体替换。URL 与路径里的
+    //    单段超长串也会被一并抹掉,这在错误展示场景是可接受的代价。
+    mask_long_tokens(&out)
+}
+
+/// 从配置值里切出可信的片段(去掉常见前缀后的主体),用于替换服务商回显的半截 key。
+fn secret_fragments(secret: &str) -> Vec<String> {
+    let mut fragments = Vec::new();
+    for prefix in ["sk-", "sk_", "ghp_", "gho_", "ghs_", "ghu_", "ghr_", "xai-"] {
+        if let Some(rest) = secret.strip_prefix(prefix) {
+            let rest = rest.trim();
+            if rest.len() >= 4 {
+                fragments.push(rest.to_string());
             }
         }
     }
+    fragments
+}
+
+/// 抹掉 `prefix` 之后紧跟的一段 token(直到空白/引号/分隔符)
+fn mask_prefixed_token(message: &str, prefix: &str) -> String {
+    let mut out = message.to_string();
+    while let Some(position) = out.find(prefix) {
+        let token_start = position + prefix.len();
+        let token_end = out[token_start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ')' | ';'))
+            .map_or(out.len(), |offset| token_start + offset);
+        out.replace_range(position..token_end, "***");
+        if token_end == out.len() {
+            break;
+        }
+    }
+    out
+}
+
+/// 兜底:把孤立的「长 token 片段」整体替换(≥16 字符的连续字母数字/`_`/`-`)。
+/// 不碰已经含 `/` `:` `.` 的 URL 与路径主体,只抹单个可疑词组。
+fn mask_long_tokens(message: &str) -> String {
+    const MIN_LEN: usize = 16;
+    let mut out = String::with_capacity(message.len());
+    let mut current = String::new();
+    let flush = |token: &mut String, out: &mut String| {
+        if token.is_empty() {
+            return;
+        }
+        let suspicious = token.chars().count() >= MIN_LEN
+            && token
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if suspicious {
+            out.push_str("***");
+        } else {
+            out.push_str(token);
+        }
+        token.clear();
+    };
+    for c in message.chars() {
+        // 允许的 token 字符累积,其余字符冲刷;URL/路径里的 `/` `:` `.` 会自然断词
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            current.push(c);
+            continue;
+        }
+        flush(&mut current, &mut out);
+        out.push(c);
+    }
+    flush(&mut current, &mut out);
     out
 }
 
@@ -213,9 +294,34 @@ fn looks_unreachable(lower: &str) -> bool {
 /// 把适配器/传输层的错误文案映射成错误码。
 /// 顺序有讲究:先判定「是不是超时/不可达」再判定状态码,避免 4xx 文案里的
 /// 数字被误当成传输错误;同一状态码(401/403/404/429/5xx)各有独立文案。
+/// 错误串开头的 HTTP 状态码(形如 `401: …`),非状态码错误返回 None。
+/// 有状态码时**一律按状态码分类**:服务端的 401 正文里可能恰好含 `proxy`、`certificate`
+/// 这类词(如 "rejected by proxy"),先跑传输层启发式会把「key 无效」误判成「网络不可达」。
+fn leading_status(message: &str) -> Option<u16> {
+    let head = message.trim_start();
+    let digits: String = head.chars().take_while(char::is_ascii_digit).collect();
+    if digits.len() != 3 {
+        return None;
+    }
+    head.chars()
+        .nth(3)
+        .filter(|c| *c == ':')
+        .and_then(|_| digits.parse::<u16>().ok())
+}
+
 fn map_assistant_error(message: &str) -> AppError {
     let lower = message.to_ascii_lowercase();
-    let code = if lower.starts_with("timeout") || lower.contains("timed out") {
+    let code = if let Some(status) = leading_status(message) {
+        // 有明确状态码:按状态码分类,不再看正文里的词
+        match status {
+            401 | 403 => ErrorCode::AiAuthFailed,
+            404 => ErrorCode::AiEndpointNotFound,
+            429 => ErrorCode::AiRateLimited,
+            408 | 409 => ErrorCode::AiServiceUnavailable,
+            500..=599 => ErrorCode::AiServiceUnavailable,
+            _ => ErrorCode::AiResponseError,
+        }
+    } else if lower.starts_with("timeout") || lower.contains("timed out") {
         ErrorCode::AiTimeout
     } else if looks_unreachable(&lower) {
         ErrorCode::AiNetworkUnreachable
@@ -923,6 +1029,66 @@ mod tests {
             "chat 总超时未生效: {elapsed:?}"
         );
         assert!(format!("{error:?}").contains("500ms"), "{error:?}");
+    }
+
+    /// 状态码优先于传输层启发式:401 正文里出现 "proxy" 之类词时仍要判成鉴权失败
+    #[test]
+    fn status_code_wins_over_transport_heuristics() {
+        assert_eq!(
+            leading_status("401: Invalid token: *** rejected by proxy"),
+            Some(401)
+        );
+        assert_eq!(leading_status("503: upstream unavailable"), Some(503));
+        assert_eq!(leading_status("timeout: request timed out"), None);
+        assert_eq!(leading_status("Connect error: refused"), None);
+        // 关键回归:正文含 proxy / certificate 但状态码是 401 → 鉴权失败
+        for message in [
+            "401: Invalid token: abc rejected by proxy",
+            "403: certificate not authorized for this key",
+        ] {
+            assert!(
+                map_assistant_error(message).is_code(ErrorCode::AiAuthFailed),
+                "{message}"
+            );
+        }
+        // 404 同理
+        assert!(map_assistant_error("404: proxy route not found")
+            .is_code(ErrorCode::AiEndpointNotFound));
+        // 没有状态码时启发式照旧生效
+        assert!(
+            map_assistant_error("connect error: error sending request: proxy connect failed")
+                .is_code(ErrorCode::AiNetworkUnreachable)
+        );
+    }
+
+    /// B4 回归:复审给出的两条原始样例必须被抹掉
+    #[test]
+    fn secrets_cover_custom_prefix_and_short_values() {
+        // 配置值正好是样例里的短串(< 8 字符):不设门槛,整段替换
+        let config = config_with_key("abc123");
+        assert_eq!(
+            scrub("Invalid token: abc123 rejected by proxy", &config),
+            "Invalid token: ***(redacted) rejected by proxy"
+        );
+        // 自定义前缀(不在任何已知清单里):靠「长 token 片段」兜底抹掉
+        let config = config_with_key("proxy_ABCDEF1234567890");
+        assert_eq!(
+            scrub("bad key proxy_ABCDEF1234567890", &config),
+            "bad key ***(redacted)"
+        );
+        // 即使是别的配置、错误里只回显了这个自定义形态,兜底也要命中
+        let config = config_with_key("unrelated-key");
+        assert_eq!(
+            scrub("bad key proxy_ABCDEF1234567890", &config),
+            "bad key ***"
+        );
+        // 不误伤:短词、URL 路径不被抹
+        let config = config_with_key("");
+        assert_eq!(
+            scrub("GET https://api.example.com/v1/models failed", &config),
+            "GET https://api.example.com/v1/models failed"
+        );
+        assert_eq!(scrub("model not found", &config), "model not found");
     }
 
     /// B3 回归:响应头之后 body 停滞也必须被整体超时打断
