@@ -76,6 +76,42 @@ export function listAccountRepos(accountId: number): Promise<RemoteRepo[]> {
 }
 
 /**
+ * GitHub CLI(gh)探测状态。后端把「未找到 gh / 未登录 / 调用失败」分别映射成 state,
+ * 前端据此渲染可读状态,不再把三者统一显示为空列表。
+ */
+export type GhCliState = "available" | "not_found" | "logged_out" | "failed";
+
+export interface GhCliStatus {
+  state: GhCliState;
+  /** 实际使用的 gh 绝对路径(未找到时为空) */
+  ghPath: string;
+  /** `gh --version` 首行 */
+  version: string;
+  /** `gh api user` 的 login */
+  login: string;
+  /** `gh api user` 的 name(可能为空) */
+  name: string;
+  /** 当前登录账号所属组织 */
+  organizations: string[];
+  /** 组织列表单独拉取失败的原因(不影响 state=available) */
+  organizationsError: string;
+  /** token 脱敏预览(末四位) */
+  tokenPreview: string;
+  /** 失败时的错误码,成功为空 */
+  errorCode: string;
+  /** 失败时的技术细节(stderr 尾部),不含 token */
+  errorMessage: string;
+}
+
+/**
+ * 探测 gh 完整状态(路径/版本/登录账号/组织)。
+ * 探测本身失败(如 blocking 任务 panic)抛错,由调用方降级为「未知」。
+ */
+export function getGhCliStatus(): Promise<GhCliStatus> {
+  return cmd<GhCliStatus>("get_gh_cli_status");
+}
+
+/**
  * 探测 GitHub CLI(gh)虚拟账号:已安装且已登录时返回(id 固定为 0),
  * 否则返回 null;由「账号仓库」下拉并入,不落库、不出现在设置页账号列表
  */

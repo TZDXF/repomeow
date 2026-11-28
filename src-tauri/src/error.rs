@@ -89,8 +89,16 @@ pub enum ErrorCode {
     GitlabBaseUrlInvalidScheme,
     AccountTokenRequired,
     AccountTokenInvalid,
+    /// 未在候选绝对路径与 PATH 中找到 gh 可执行文件
     GhCliNotFound,
+    /// gh 进程启动失败(权限、超时等)
     GhCliSpawnFailed,
+    /// gh 已安装但未登录(或 token 已失效,需重新 `gh auth login`)
+    GhCliNotLoggedIn,
+    /// gh 退出码非零(已排除「未登录」)
+    GhCliCommandFailed,
+    /// gh 退出码为 0 但输出不是预期 JSON
+    GhCliOutputParseFailed,
     GhCliIncompleteCredentials,
     GhCliDetectFailed,
     GhCliCredentialsFailed,
@@ -272,6 +280,9 @@ impl ErrorCode {
             Self::AccountTokenInvalid => "account_token_invalid",
             Self::GhCliNotFound => "gh_cli_not_found",
             Self::GhCliSpawnFailed => "gh_cli_spawn_failed",
+            Self::GhCliNotLoggedIn => "gh_cli_not_logged_in",
+            Self::GhCliCommandFailed => "gh_cli_command_failed",
+            Self::GhCliOutputParseFailed => "gh_cli_output_parse_failed",
             Self::GhCliIncompleteCredentials => "gh_cli_incomplete_credentials",
             Self::GhCliDetectFailed => "gh_cli_detect_failed",
             Self::GhCliCredentialsFailed => "gh_cli_credentials_failed",
