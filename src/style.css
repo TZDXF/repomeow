@@ -331,6 +331,29 @@
   * {
     @apply border-border outline-ring/50;
   }
+
+  /* ===== 文档层滚动锁(触屏手势防护)===== */
+  /* TNT go 的单指拖拽被驱动以「带 phase 的连续滚动事件」注入,在 macOS 上
+     与触控板两指滚动不可区分(见 tntgo-mac EventPoster.emitScroll:
+     scrollWheelEvent2Source + isContinuous=1 + phase/momentum 字段)。
+     窗口里所有滚动都该由内层滚动容器承接,文档层一条都不应该滚:
+     - height + overflow:hidden 让 html/body 的 scrollHeight 恰好等于视口,
+       注入的滚动没有可滚的空间,也就没有可链式上卷的祖先;
+     - overscroll-behavior:none 额外关掉滚动链与边界弹性(rubber-band),
+       避免到底/到顶后继续注入时把整页内容当刚体平移;
+     - #app 撑满视口,让根节点按视口高度而不是内容高度定尺寸。
+     内层滚动容器(文件树、diff、终端、项目详情、AiFileDrawer、tab 条等)
+     各自仍是 overflow-auto/overflow-y-auto,行为不变。 */
+  html,
+  body {
+    height: 100%;
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+  #app {
+    height: 100%;
+  }
+
   body {
     @apply bg-background text-foreground;
     @apply font-sans;
