@@ -131,8 +131,8 @@ fn unpack(bytes: &[u8]) -> RlResult<Vec<(String, Vec<u8>)>> {
         if entry.is_dir() || entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) {
             continue;
         }
-        let (_, path) = entry
-            .name()
+        let name = entry.name().map_err(|e| invalid(e.to_string()))?;
+        let (_, path) = name
             .split_once('/')
             .ok_or_else(|| invalid("invalid archive root"))?;
         if !is_safe_relative_path(path) {
