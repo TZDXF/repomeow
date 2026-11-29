@@ -1,5 +1,5 @@
 -- App version: 0.1.13
--- Status: in development
+-- Status: released
 
 -- AI 模型用量日志:每条记录一次 LLM 调用(任务类型 + token 消耗)。
 -- 覆盖三条链路:前端内置 API(ai.ts)、Rust 定时报告(scheduler.rs)、

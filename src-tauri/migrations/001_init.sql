@@ -1,5 +1,5 @@
 -- App version: 0.1.0
--- Status: in development
+-- Status: released
 
 CREATE TABLE IF NOT EXISTS projects (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,

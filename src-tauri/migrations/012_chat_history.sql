@@ -1,5 +1,5 @@
 -- App version: 0.2.11
--- Status: in development
+-- Status: released
 
 -- 展示时间线与完整 Agent 上下文一并保存,按归一化项目路径隔离。
 CREATE TABLE IF NOT EXISTS chat_history (

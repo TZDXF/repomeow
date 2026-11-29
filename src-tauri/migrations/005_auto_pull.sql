@@ -1,5 +1,5 @@
 -- App version: 0.1.12
--- Status: in development
+-- Status: released
 
 -- 项目「跟踪更新」开关:开启后后台循环定时 fetch,远端有更新(落后 upstream)时
 -- 尝试 `git merge --ff-only @{u}` 快进;分叉/本地改动会被覆盖等无法快进的情形
