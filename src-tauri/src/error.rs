@@ -89,8 +89,16 @@ pub enum ErrorCode {
     GitlabBaseUrlInvalidScheme,
     AccountTokenRequired,
     AccountTokenInvalid,
+    /// 未在候选绝对路径与 PATH 中找到 gh 可执行文件
     GhCliNotFound,
+    /// gh 进程启动失败(权限、超时等)
     GhCliSpawnFailed,
+    /// gh 已安装但未登录(或 token 已失效,需重新 `gh auth login`)
+    GhCliNotLoggedIn,
+    /// gh 退出码非零(已排除「未登录」)
+    GhCliCommandFailed,
+    /// gh 退出码为 0 但输出不是预期 JSON
+    GhCliOutputParseFailed,
     GhCliIncompleteCredentials,
     GhCliDetectFailed,
     GhCliCredentialsFailed,
@@ -185,7 +193,16 @@ pub enum ErrorCode {
 
     // ── AI ────────────────────────────────────────────────────────────
     AiNotConfigured,
+    /// 传输层失败(DNS、拒绝连接、证书、代理等无 status 的错误)
     AiRequestFailed,
+    /// 服务商拒绝鉴权:API Key 无效或无权限(HTTP 401/403)
+    AiAuthFailed,
+    /// 接口路径不存在(HTTP 404):多为 baseUrl 版本段写错
+    AiEndpointNotFound,
+    /// 网络不可达(DNS 解析失败 / 连接被拒 / 证书不被信任)
+    AiNetworkUnreachable,
+    /// 请求超时(等待响应头超时或传输层 timeout)
+    AiTimeout,
     AiRateLimited,
     AiServiceUnavailable,
     AiResponseError,
@@ -272,6 +289,9 @@ impl ErrorCode {
             Self::AccountTokenInvalid => "account_token_invalid",
             Self::GhCliNotFound => "gh_cli_not_found",
             Self::GhCliSpawnFailed => "gh_cli_spawn_failed",
+            Self::GhCliNotLoggedIn => "gh_cli_not_logged_in",
+            Self::GhCliCommandFailed => "gh_cli_command_failed",
+            Self::GhCliOutputParseFailed => "gh_cli_output_parse_failed",
             Self::GhCliIncompleteCredentials => "gh_cli_incomplete_credentials",
             Self::GhCliDetectFailed => "gh_cli_detect_failed",
             Self::GhCliCredentialsFailed => "gh_cli_credentials_failed",
@@ -344,6 +364,10 @@ impl ErrorCode {
             // AI
             Self::AiNotConfigured => "ai_not_configured",
             Self::AiRequestFailed => "ai_request_failed",
+            Self::AiAuthFailed => "ai_auth_failed",
+            Self::AiEndpointNotFound => "ai_endpoint_not_found",
+            Self::AiNetworkUnreachable => "ai_network_unreachable",
+            Self::AiTimeout => "ai_timeout",
             Self::AiRateLimited => "ai_rate_limited",
             Self::AiServiceUnavailable => "ai_service_unavailable",
             Self::AiResponseError => "ai_response_error",
@@ -465,6 +489,17 @@ mod tests {
         );
         assert_eq!(ErrorCode::InvalidPath.as_str(), "invalid_path");
         assert_eq!(ErrorCode::AiNotConfigured.as_str(), "ai_not_configured");
+        // AI 失败细分:前端 i18n key 依赖这些值,重构时不能手抖
+        assert_eq!(ErrorCode::AiAuthFailed.as_str(), "ai_auth_failed");
+        assert_eq!(
+            ErrorCode::AiEndpointNotFound.as_str(),
+            "ai_endpoint_not_found"
+        );
+        assert_eq!(
+            ErrorCode::AiNetworkUnreachable.as_str(),
+            "ai_network_unreachable"
+        );
+        assert_eq!(ErrorCode::AiTimeout.as_str(), "ai_timeout");
     }
 
     #[test]

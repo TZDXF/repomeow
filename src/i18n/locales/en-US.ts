@@ -160,8 +160,13 @@ export default {
     account_token_required: "Token is required",
     account_token_invalid:
       "Token is invalid or expired. Please go to Settings → Accounts to update the token.",
-    gh_cli_not_found: "GitHub CLI (gh) is not authenticated. Run gh auth login first",
-    gh_cli_spawn_failed: "Failed to start gh (not installed?)",
+    gh_cli_not_found:
+      "GitHub CLI (gh) not found. Install gh or make sure it is at /opt/homebrew/bin or /usr/local/bin",
+    gh_cli_spawn_failed: "Failed to start gh",
+    gh_cli_not_logged_in:
+      "gh was found but is not logged in (or its token expired). Run gh auth login in a terminal",
+    gh_cli_command_failed: "gh call failed",
+    gh_cli_output_parse_failed: "gh returned content that could not be parsed",
     gh_cli_incomplete_credentials: "GitHub CLI (gh) returned incomplete credentials",
     gh_cli_detect_failed: "Failed to detect GitHub CLI",
     gh_cli_credentials_failed: "Failed to get GitHub CLI credentials",
@@ -234,6 +239,14 @@ export default {
     // AI
     ai_not_configured: "Configure the AI API key in Settings first",
     ai_request_failed: "AI request failed",
+    ai_auth_failed:
+      "API key invalid or not authorized (provider returned 401/403). Check the key and that it matches this platform",
+    ai_endpoint_not_found:
+      "Endpoint not found (404). Check whether the Base URL is missing or has an extra version path (e.g. /v1)",
+    ai_network_unreachable:
+      "Network unreachable: DNS lookup failed, connection refused, or the certificate/proxy is not trusted. Check your network, proxy and certificates",
+    ai_timeout:
+      "Request timed out: the provider did not respond in time. Check your network or retry later",
     ai_rate_limited: "Too many AI requests; the provider rate limit was reached",
     ai_service_unavailable: "The AI service is temporarily unavailable; try again later",
     ai_response_error: "AI returned an error",
@@ -1656,7 +1669,7 @@ export default {
         "UI translations will take effect in a future release; for now, only the preference is saved.",
       openWith: "Default open with",
       openWithDescription:
-        "Default action of the Open button on the project detail page. You can switch from the dropdown anytime; drag to reorder. Only editors that are installed and have their command on PATH are listed.",
+        "Default action of the Open button on the project detail page. You can switch from the dropdown anytime; drag to reorder. Only installed editors are listed (macOS detects .app bundles in /Applications and similar folders; other platforms check whether the command is on PATH).",
       worktreeDir: "Default worktree directory",
       worktreeDirDescription:
         "Default directory template for new worktrees. Supports the {branch} placeholder and relative paths (relative to the repository root), e.g. .worktrees/{branch}",
@@ -1882,6 +1895,20 @@ export default {
       enableGhCli: "GitHub CLI (gh)",
       enableGhCliHint:
         'When enabled, a logged-in `gh` CLI appears as an account in the "Add Project → Account Repositories" dropdown.',
+      ghUnknown: "gh status not probed yet",
+      ghRefresh: "Probe again",
+      ghPath: "gh path",
+      ghLogin: "Signed-in account",
+      ghNameMissing: "(not set)",
+      ghOrganizations: "Organizations",
+      ghOrganizationsEmpty: "(no organizations)",
+      ghNotInstalled: "gh is not installed",
+      ghNotInstalledHint:
+        "gh was not found at /opt/homebrew/bin, /usr/local/bin, /usr/bin or on PATH. Install with: brew install gh",
+      ghLoggedOutHint:
+        "gh is installed but not logged in. Run gh auth login in a terminal, then click Probe again",
+      ghFailedHint: "gh call failed. Check the output of `gh api user` in a terminal",
+      ghOrganizationError: "Failed to fetch organizations: {error}",
       tokenInvalid: "Token invalid",
       tokenInvalidHint:
         "This account's token is invalid or expired. Please edit the account to update the token.",

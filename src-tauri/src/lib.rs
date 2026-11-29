@@ -235,6 +235,7 @@ pub fn run() {
             commands::account::remove_git_account,
             commands::account::list_account_repos,
             commands::account::get_gh_cli_account,
+            commands::account::get_gh_cli_status,
             commands::open::open_with,
             commands::open::open_with_custom_command,
             commands::open::open_in_editor,

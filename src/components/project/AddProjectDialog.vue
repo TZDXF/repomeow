@@ -29,14 +29,21 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import {
-  getGhCliAccount,
+  getGhCliStatus,
   listAccountRepos,
   listGitAccounts,
   listProjectRemoteUrls,
   normalizeRemoteUrl,
+  type GhCliStatus,
   type GitAccount,
   type RemoteRepo,
 } from "@/lib/accounts";
+import {
+  GH_CLI_ACCOUNT_ID,
+  ghCliAccountFromStatus,
+  ghStatusDetail,
+  ghStatusHint,
+} from "@/lib/gh-cli";
 import { formatIsoDate } from "@/lib/format";
 import { useProjectsStore } from "@/stores/projects";
 import { useSettingsStore } from "@/stores/settings";
@@ -95,6 +102,10 @@ const cloneDescription = ref(""),
   repos = ref<RemoteRepo[]>([]),
   reposLoading = ref(false),
   reposError = ref(""),
+  // gh 探测状态:启用 gh 时未安装 / 未登录 / 调用失败各有独立提示,不再只显示空列表
+  ghStatus = ref<GhCliStatus | null>(null),
+  ghHint = computed(() => ghStatusHint(ghStatus.value)),
+  ghDetail = computed(() => ghStatusDetail(ghStatus.value)),
   repoSearch = ref(""),
   selectedOwner = ref(""),
   ownerPickerOpen = ref(false),
@@ -141,8 +152,13 @@ async function ensureAccountsLoaded() {
   accountsLoading.value = true;
   try {
     const [accs, remoteUrls] = await Promise.all([listGitAccounts(), listProjectRemoteUrls()]),
-      // 设置页开启 GitHub CLI 集成时才探测 gh;探测失败静默降级(下拉不显示该项)
-      ghAccount = settingsStore.enableGhCli ? await getGhCliAccount().catch(() => null) : null;
+      // 设置页启用 GitHub CLI 集成时才探测 gh:状态探测给出可读失败态,
+      // 仅 state=available 才并入虚拟账号(其 id 固定为 0,仓库/克隆沿用同一份登录信息)
+      status = settingsStore.enableGhCli ? await getGhCliStatus().catch(() => null) : null,
+      ghAccount = settingsStore.enableGhCli
+        ? ghCliAccountFromStatus(status, GH_CLI_ACCOUNT_ID)
+        : null;
+    ghStatus.value = status;
     accounts.value = ghAccount ? [...accs, ghAccount] : accs;
     addedRemotes.value = new Set(remoteUrls.map(normalizeRemoteUrl));
     if (accounts.value.length > 0 && selectedAccountId.value == null) {
@@ -481,6 +497,21 @@ function switchMode(m: "local" | "clone" | "account") {
       </form>
 
       <div v-else-if="mode === 'account'" class="flex min-w-0 flex-col gap-3">
+        <!-- gh 已启用但不可用:未安装 / 未登录 / 调用失败分别给可读提示,不显示成空仓库列表 -->
+        <div
+          v-if="settingsStore.enableGhCli && ghHint"
+          class="flex flex-col gap-1 rounded-md border border-dashed px-3 py-2.5"
+        >
+          <p
+            role="alert"
+            class="text-sm font-medium"
+            :class="ghHint.tone === 'error' ? 'text-destructive' : 'text-amber-600'"
+          >
+            {{ t(ghHint.titleKey) }}
+          </p>
+          <p class="text-xs text-muted-foreground">{{ t(ghHint.hintKey) }}</p>
+          <p v-if="ghDetail" class="text-xs break-all text-muted-foreground">{{ ghDetail }}</p>
+        </div>
         <div
           v-if="accountsLoading"
           class="flex items-center justify-center gap-2 rounded-md border border-dashed px-3 py-6 text-sm text-muted-foreground"

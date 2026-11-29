@@ -23,6 +23,7 @@
 //!   其余按蓝本缺省行为实现。
 
 use std::collections::{HashMap, HashSet};
+#[cfg(test)]
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
@@ -2373,13 +2374,11 @@ async fn send_responses_request(
         &mut headers,
     );
 
-    let http = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|error| {
-            // 客户端构造失败与环境相关,重试无意义
-            failure(format!("failed to build HTTP client: {error}"), false)
-        })?;
+    // 与 completions 同一套超时口径(含读停滞上界,B3)
+    let http = super::build_http_client(super::DEFAULT_STALL_TIMEOUT).map_err(|error| {
+        // 客户端构造失败与环境相关,重试无意义
+        failure(format!("failed to build HTTP client: {error}"), false)
+    })?;
     let url = format!("{}/responses", model.base_url.trim_end_matches('/'));
     let response = super::send_with_header_timeout(
         http.post(&url).headers(headers).json(body),
