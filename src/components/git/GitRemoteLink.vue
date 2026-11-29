@@ -10,6 +10,7 @@ import GiteeIcon from "@/components/icons/GiteeIcon.vue";
 import GitlabIcon from "@/components/icons/GitlabIcon.vue";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cmd } from "@/lib/tauri";
+import { safeLinkHref } from "@/lib/markdown";
 import { parseGitRemote, type GitProvider, type GitRemoteInfo } from "@/lib/git-remote";
 import type { GitRemote, Project } from "@/types";
 
@@ -70,8 +71,15 @@ const primary = computed(
 );
 
 async function openRemote(entry: RemoteEntry) {
+  // remote URL 来自 .git/config(恶意/被篡改的仓库可写任意内容)。parseGitRemote
+  // 的输出本应恒为 http(s),这里按与 Markdown 链接一致的白名单兜底,防止解析层
+  // 回归时把 javascript:/file: 等协议交给 opener。
+  const url = safeLinkHref(entry.info.url);
+  if (!url || !/^https?:\/\//i.test(url)) {
+    return;
+  }
   try {
-    await openUrl(entry.info.url);
+    await openUrl(url);
   } catch (e) {
     toast.error(String(e));
   }

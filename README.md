@@ -125,7 +125,7 @@ src-tauri/
   src/cli/              内置 CLI(首参数子命令进入,JSON 输出;技能文本在仓库根 skills/)
   src/scheduler/        定时任务调度引擎(日历 / 配置 / 执行 / 运行时)
   src/db/               SQLite 连接与迁移执行器(rusqlite)
-  migrations/           SQL 迁移 NNN_name.sql(按 user_version 幂等应用,001~011)
+  migrations/           SQL 迁移 NNN_name.sql(按 user_version 幂等应用,清单以目录为准)
 scripts/                release/(发布流程)
 skills/repomeow/        内置技能(SKILL.md 入口 + references/ 细分,随二进制打包)
 ```

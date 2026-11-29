@@ -1,5 +1,5 @@
 -- App version: 0.1.13
--- Status: in development
+-- Status: released
 
 -- AI 用量日志增加「缓存命中 tokens」列:OpenAI 兼容接口的
 -- prompt_tokens_details.cached_tokens(ACP 为 cachedReadTokens),
