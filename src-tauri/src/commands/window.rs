@@ -44,8 +44,9 @@ pub fn toggle_devtools(window: tauri::WebviewWindow) -> AppResult<()> {
 ///
 /// 做法(与 Electron 的 trafficLightPosition 同期语义一致):容器高度设成标题栏的
 /// 渲染高度(逻辑 pt),`origin.y` 贴窗口顶边,三个按钮的 `origin.y` 取容器内居中,
-/// x 与间距保持 tao 已算好的值。按钮必须留在容器内:AppKit 对容器外区域的按钮既不
-/// 绘制也不派发点击(实测容器 34pt、按钮下移到容器外时 `hitTest` 命中的是 contentView)。
+/// x 与间距按配置值写回(窗口尺寸变化会让 AppKit 把按钮复位到 x=9 的默认位置)。
+/// 按钮必须留在容器内:AppKit 对容器外区域的按钮既不绘制也不派发点击
+/// (实测容器 34pt、按钮下移到容器外时 `hitTest` 命中的是 contentView)。
 ///
 /// `height` 由前端按「`--titlebar-height` 的 CSS px × 当前缩放倍率」算好后传入(pt)。
 #[tauri::command]
