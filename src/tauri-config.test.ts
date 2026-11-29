@@ -75,6 +75,35 @@ const stripDecorationKeys = (window: WindowConfig): WindowConfig =>
     Object.entries(window).filter(([key]) => !WINDOW_DECORATION_KEYS.includes(key)),
   );
 
+// 整页界面缩放由前端自己实现(见 src/lib/zoom.ts 与 src/composables/useUiZoom.ts),
+// 原生 zoomHotkeysEnabled 必须保持关闭:Windows 上它会打开 WebView2 自己的
+// Ctrl +/- 与 Ctrl+滚轮缩放,macOS 上注入每次启动回到 100% 的 polyfill,
+// 两边同时生效会让一次按键走两格,且与「重启保留倍率」的验收互斥。
+describe("整页缩放快捷键由前端接管", () => {
+  const allWindows = [
+    ...readWindows("src-tauri/tauri.conf.json"),
+    ...readWindows("src-tauri/tauri.macos.conf.json"),
+  ];
+
+  it("两份配置都显式关闭 zoomHotkeysEnabled", () => {
+    for (const window of allWindows) {
+      expect(window.zoomHotkeysEnabled).toBe(false);
+    }
+  });
+
+  it("capability 授予 set_webview_zoom(前端 setZoom 依赖它)", () => {
+    const cap = readRepoJson("src-tauri/capabilities/default.json") as {
+      permissions: (string | { identifier: string })[];
+    };
+    const granted = cap.permissions.some((permission) =>
+      typeof permission === "string"
+        ? permission === "core:webview:allow-set-webview-zoom"
+        : permission.identifier === "core:webview:allow-set-webview-zoom",
+    );
+    expect(granted).toBe(true);
+  });
+});
+
 describe("平台覆盖配置与主配置的窗口一致性", () => {
   const mainWindows = readWindows("src-tauri/tauri.conf.json"),
     macOSWindows = readWindows("src-tauri/tauri.macos.conf.json");

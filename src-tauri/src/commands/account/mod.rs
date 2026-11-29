@@ -336,7 +336,9 @@ async fn fetch_all_repos(row: &AccountRow) -> AppResult<Vec<RemoteRepo>> {
 /// 一次拉取账号下全部仓库(前端只做客户端搜索过滤)
 #[tauri::command]
 pub async fn list_account_repos(db: State<'_, Db>, account_id: i64) -> AppResult<Vec<RemoteRepo>> {
-    // GitHub CLI 虚拟账号:不查库,token 取自 gh(进程调用放 blocking 线程)
+    // GitHub CLI 虚拟账号:不查库,token 取自 gh(进程调用放 blocking 线程)。
+    // gh 相关失败已按「未找到 / 未登录 / 调用失败 / 输出无法解析」分类返回,
+    // 不再让前端只看到空列表。
     if account_id == GH_CLI_ACCOUNT_ID {
         let row = tokio::task::spawn_blocking(gh_cli_account_row)
             .await

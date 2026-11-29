@@ -16,7 +16,8 @@
           "y": 20
         },
         "visible": false,
-        "dragDropEnabled": false
+        "dragDropEnabled": false,
+        "zoomHotkeysEnabled": false
       }
     ]
   }

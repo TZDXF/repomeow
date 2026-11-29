@@ -14,6 +14,7 @@ import { cmd, onListen } from "@/lib/tauri";
 import { applyCliRevisions, onCliDataChanged, type CliRevisions } from "@/lib/cli-sync";
 import { scheduleHourly } from "@/lib/hourly-scheduler";
 import { useStreamMarkdownWheelZoom } from "@/composables/useStreamMarkdownWheelZoom";
+import { useUiZoom } from "@/composables/useUiZoom";
 import { useWindowFocusSignal } from "@/composables/git/useGitFocusRefresh";
 import { usePinsStore } from "@/stores/pins";
 import { useBackgroundTasksStore } from "@/stores/background-tasks";
@@ -45,6 +46,10 @@ const router = useRouter(),
 
 // markdown 全屏弹窗(teleport 到 body)内直接滚轮缩放 mermaid/图片,无需 ctrl
 useStreamMarkdownWheelZoom();
+
+// 整页界面缩放:Ctrl/Cmd + (- / = / + / 0),倍率持久化到 settings.json 并在启动恢复;
+// 托盘迷你弹窗窗口(另一个 webview)内部自动跳过。
+useUiZoom();
 
 // 主窗口唯一实例订阅窗口焦点:失焦→重新聚焦时递增聚焦版本号,页面侧的
 // useGitFocusRefresh 据此重查当前工作区的 Git 状态;托盘迷你弹窗内部自动跳过。
