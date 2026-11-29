@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { onCliDataChanged } from "@/lib/cli-sync";
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
-import { GitBranch, Loader2, Pencil, Plus, Trash2 } from "@lucide/vue";
+import { CircleAlert, GitBranch, Loader2, Pencil, Plus, RefreshCw, Trash2 } from "@lucide/vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,18 +19,28 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import {
   addGitAccount,
+  getGhCliStatus,
   listGitAccounts,
   removeGitAccount,
   updateGitAccount,
+  type GhCliStatus,
   type GitAccount,
   type Provider,
 } from "@/lib/accounts";
+import { ghStatusDetail, ghStatusHint } from "@/lib/gh-cli";
 import { useSettingsStore } from "@/stores/settings";
 
 const { t } = useI18n(),
   settingsStore = useSettingsStore(),
   accounts = ref<GitAccount[]>([]),
   loading = ref(false),
+  // gh 识别状态:启用 gh 时展示「是否找到 / 版本 / 登录账号 / 组织归属」,
+  // 并把未安装、未登录、调用失败分别讲清楚,便于成员确认 gh 是否真被识别
+  ghStatus = ref<GhCliStatus | null>(null),
+  ghLoading = ref(false),
+  ghProbeError = ref(""),
+  ghHint = computed(() => ghStatusHint(ghStatus.value)),
+  ghDetail = computed(() => ghStatusDetail(ghStatus.value)),
   enableGhCli = computed({
     get: () => settingsStore.enableGhCli,
     set: (v: boolean) => settingsStore.setEnableGhCli(v),
@@ -44,6 +54,38 @@ const { t } = useI18n(),
 function providerLabel(p: Provider): string {
   return PROVIDERS.find((x) => x.value === p)?.label ?? p;
 }
+
+/** 探测 gh 状态(启用 gh 时才调用);探测失败保留上一份结果并提示 */
+async function probeGh() {
+  if (!settingsStore.enableGhCli) {
+    ghStatus.value = null;
+    ghProbeError.value = "";
+    return;
+  }
+  ghLoading.value = true;
+  ghProbeError.value = "";
+  try {
+    ghStatus.value = await getGhCliStatus();
+  } catch (e) {
+    ghProbeError.value = String(e);
+  } finally {
+    ghLoading.value = false;
+  }
+}
+
+// 启用 gh 时立即探测,便于成员确认 gh 是否真被识别;关闭时清空结果
+watch(
+  () => settingsStore.enableGhCli,
+  (enabled) => {
+    if (enabled) {
+      probeGh();
+    } else {
+      ghStatus.value = null;
+      ghProbeError.value = "";
+    }
+  },
+  { immediate: true },
+);
 
 async function reload() {
   loading.value = true;
@@ -166,6 +208,86 @@ onCliDataChanged(["account"], reload);
         </span>
       </div>
       <Switch v-model="enableGhCli" />
+    </div>
+
+    <!-- 启用 gh 时的识别结果:路径 / 版本 / 登录账号 / 组织归属,失败时给出可读原因 -->
+    <div
+      v-if="enableGhCli"
+      class="mt-2 rounded-lg border px-3 py-2.5 text-sm"
+      data-setting="settings.accounts.ghStatus"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-medium">{{ t("settings.accounts.enableGhCli") }}</span>
+        <Button
+          variant="ghost"
+          size="sm"
+          class="h-7 gap-1.5"
+          :disabled="ghLoading"
+          @click="probeGh"
+        >
+          <RefreshCw class="h-3 w-3" :class="ghLoading && 'animate-spin'" />
+          {{ t("settings.accounts.ghRefresh") }}
+        </Button>
+      </div>
+
+      <div v-if="ghLoading && !ghStatus" class="flex items-center gap-2 py-2 text-muted-foreground">
+        <Loader2 class="h-3.5 w-3.5 animate-spin" />
+        {{ t("common.loading") }}
+      </div>
+
+      <template v-else>
+        <!-- 可用:显示登录账号与组织归属,让成员确认 gh 真被识别 -->
+        <div v-if="ghStatus && ghStatus.state === 'available'" class="mt-1.5 flex flex-col gap-1">
+          <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <template v-if="ghStatus.ghPath">
+              <span>{{ t("settings.accounts.ghPath") }}: {{ ghStatus.ghPath }}</span>
+              <template v-if="ghStatus.version">
+                <span>·</span>
+                <span>{{ ghStatus.version }}</span>
+              </template>
+            </template>
+          </p>
+          <p class="text-xs text-muted-foreground">
+            <span>{{ t("settings.accounts.ghLogin") }}: </span>
+            <span class="font-medium text-foreground">@{{ ghStatus.login }}</span>
+            <template v-if="ghStatus.name">
+              <span> ({{ ghStatus.name }}) </span>
+            </template>
+            <template v-else>
+              <span> {{ t("settings.accounts.ghNameMissing") }} </span>
+            </template>
+          </p>
+          <p class="flex flex-wrap items-start gap-1 text-xs text-muted-foreground">
+            <span>{{ t("settings.accounts.ghOrganizations") }}: </span>
+            <span v-if="ghStatus.organizations.length" class="text-foreground">
+              {{ ghStatus.organizations.join(", ") }}
+            </span>
+            <span v-else>{{ t("settings.accounts.ghOrganizationsEmpty") }}</span>
+          </p>
+          <p v-if="ghStatus.organizationsError" class="text-xs break-all text-amber-600">
+            {{ t("settings.accounts.ghOrganizationError", { error: ghStatus.organizationsError }) }}
+          </p>
+        </div>
+
+        <!-- 不可用:未安装 / 未登录 / 调用失败分别展示,并附技术细节 -->
+        <div v-else-if="ghHint" class="mt-1.5 flex flex-col gap-1">
+          <p
+            role="alert"
+            class="flex items-center gap-1.5 text-xs font-medium"
+            :class="ghHint.tone === 'error' ? 'text-destructive' : 'text-amber-600'"
+          >
+            <CircleAlert class="h-3.5 w-3.5 shrink-0" />
+            {{ t(ghHint.titleKey) }}
+          </p>
+          <p class="text-xs text-muted-foreground">{{ t(ghHint.hintKey) }}</p>
+          <p v-if="ghDetail" class="text-xs break-all text-muted-foreground">{{ ghDetail }}</p>
+        </div>
+
+        <!-- 探测命令本身失败(非常规路径):直接展示错误,不假装 gh 正常 -->
+        <p v-if="ghProbeError" role="alert" class="mt-1.5 text-xs break-all text-destructive">
+          {{ ghProbeError }}
+        </p>
+      </template>
     </div>
 
     <div class="mt-4 flex flex-col gap-2">

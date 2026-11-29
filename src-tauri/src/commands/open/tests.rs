@@ -4,6 +4,7 @@ use super::terminal::*;
 use super::*;
 use crate::db;
 use rusqlite::Connection;
+use std::collections::HashMap;
 
 #[cfg(windows)]
 fn cmd_tools() -> ShellTools<'static> {
@@ -323,7 +324,10 @@ fn start_cmdline_gitbash_wraps_command_in_quoted_c_payload() {
     // -c 负载整体包双引号,外层 cmd 不会切分引号内的 & 元字符
     assert_eq!(
         s,
-        format!(r#"/C start "t" /D "D:\code\foo" "C:\Program Files\Git\bin\bash.exe" --login -i -c "{}""#, encode_bash_command("npm run dev & echo done"))
+        format!(
+            r#"/C start "t" /D "D:\code\foo" "C:\Program Files\Git\bin\bash.exe" --login -i -c "{}""#,
+            encode_bash_command("npm run dev & echo done")
+        )
     );
 }
 
@@ -336,7 +340,9 @@ fn powershell_encoded_command_roundtrips_utf16le() {
         .decode(encoded)
         .unwrap();
     let units: Vec<u16> = bytes
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| u16::from_le_bytes([c[0], c[1]]))
         .collect();
     let script = String::from_utf16(&units).unwrap();
@@ -587,7 +593,12 @@ fn clean_str_for_test(s: &str) -> String {
 
 #[test]
 fn system_open_rejects_unc_paths_before_filesystem_access() {
-    for path in [r"\\server\share\file.txt", "//server/share/file.txt", r"\\?\UNC\server\share\file.txt", r"\\.\PhysicalDrive0"] {
+    for path in [
+        r"\\server\share\file.txt",
+        "//server/share/file.txt",
+        r"\\?\UNC\server\share\file.txt",
+        r"\\.\PhysicalDrive0",
+    ] {
         assert!(super::path::validate_open_path(path).is_err(), "{path}");
     }
 }
@@ -596,7 +607,188 @@ fn system_open_rejects_unc_paths_before_filesystem_access() {
 #[test]
 fn cmd_paths_reject_shell_metacharacters() {
     assert!(validate_cmd_path(r"C:\safe folder\project").is_ok());
-    for path in [r"C:\a&whoami", r"C:\%PATH%", r"C:\a!b", "C:\\a\"&whoami", "C:\\a\nwhoami"] {
+    for path in [
+        r"C:\a&whoami",
+        r"C:\%PATH%",
+        r"C:\a!b",
+        "C:\\a\"&whoami",
+        "C:\\a\nwhoami",
+    ] {
         assert!(validate_cmd_path(path).is_err(), "{path}");
+    }
+}
+
+// ── macOS 应用目录枚举(TZD-169 第 3 项)───────────────────────────────
+
+// ── 探测缓存失效(TZD-169 B2)────────────────────────────────────────
+// 旧版本(纯 PATH 探测)写过 `editors_available`,老用户升级后若沿用旧缓存,
+// 新的「应用目录优先」口径永远不生效 —— 界面照旧整排空。这里用假探测函数
+// 覆盖「旧缓存存在 → 新探测生效 → 新缓存落库」的完整路径。
+
+#[test]
+fn legacy_editor_cache_is_invalidated_and_reprobed() {
+    let conn = Connection::open_in_memory().unwrap();
+    db::init(&conn).unwrap();
+    // 旧版本留下的结果(把 vscode 判成未安装,正是升级后仍看不到修复的成因)
+    db::set_setting(
+        &conn,
+        "editors_available",
+        r#"{"vscode":false,"cursor":false}"#,
+    )
+    .unwrap();
+
+    let map = detect_editors_with(&conn, || {
+        let mut map = HashMap::new();
+        map.insert("vscode".to_string(), true);
+        map
+    })
+    .unwrap();
+    // 新探测生效:不再返回旧缓存里的 false
+    assert_eq!(map.get("vscode"), Some(&true));
+    // 旧键被清掉,新键写的是新口径的结果
+    assert_eq!(db::get_setting(&conn, "editors_available").unwrap(), None);
+    assert_eq!(
+        db::get_setting(&conn, EDITORS_SETTING_KEY)
+            .unwrap()
+            .as_deref(),
+        Some(r#"{"vscode":true}"#)
+    );
+}
+
+#[test]
+fn new_editor_cache_is_reused_without_reprobing() {
+    let conn = Connection::open_in_memory().unwrap();
+    db::init(&conn).unwrap();
+    db::set_setting(&conn, EDITORS_SETTING_KEY, r#"{"zed":true}"#).unwrap();
+    let mut probed = false;
+    let map = detect_editors_with(&conn, || {
+        probed = true;
+        HashMap::new()
+    })
+    .unwrap();
+    assert!(!probed, "命中新键缓存时不应再探测");
+    assert_eq!(map.get("zed"), Some(&true));
+
+    // 缓存损坏时回落到真实探测并覆盖写回
+    db::set_setting(&conn, EDITORS_SETTING_KEY, "not json").unwrap();
+    let map = detect_editors_with(&conn, || {
+        let mut map = HashMap::new();
+        map.insert("cursor".to_string(), true);
+        map
+    })
+    .unwrap();
+    assert_eq!(map.get("cursor"), Some(&true));
+    assert_eq!(
+        db::get_setting(&conn, EDITORS_SETTING_KEY)
+            .unwrap()
+            .as_deref(),
+        Some(r#"{"cursor":true}"#)
+    );
+}
+
+#[cfg(target_os = "macos")]
+mod macos_apps_tests {
+    use super::super::editor::*;
+    use super::super::macos_apps::*;
+    use crate::models::EditorKind;
+    use std::path::{Path, PathBuf};
+
+    fn make_bundle(root: &Path, name: &str, identifier: Option<&str>) -> PathBuf {
+        let bundle = root.join(name);
+        std::fs::create_dir_all(bundle.join("Contents")).unwrap();
+        let plist = match identifier {
+            Some(id) => format!(
+                "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>{id}</string></dict></plist>"
+            ),
+            None => "<?xml version=\"1.0\"?><plist version=\"1.0\"><dict/></plist>".to_string(),
+        };
+        std::fs::write(bundle.join("Contents").join("Info.plist"), plist).unwrap();
+        bundle
+    }
+
+    fn temp_root(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "repomeow-open-apps-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn detect_prefers_app_dir_over_path_and_apple_script() {
+        let root = temp_root("detect");
+        let dir = root.join("Applications");
+        std::fs::create_dir_all(&dir).unwrap();
+        make_bundle(&dir, "Visual Studio Code.app", None);
+        make_bundle(&dir, "IntelliJ IDEA Ultimate.app", None);
+        // 缺少 bundle 的目录不能算「已安装」
+        std::fs::create_dir_all(dir.join("Goland.app")).unwrap();
+
+        let map = detect_editors_macos(Some(&dir.to_string_lossy()));
+        assert_eq!(map.get("vscode"), Some(&true));
+        assert_eq!(map.get("idea"), Some(&true));
+        // 只有空壳目录 → 应用目录未命中;PATH 上也没有 goland;AppleScript 在测试机上
+        // 不一定有 Goland,因此只断言「不是靠空壳目录判为可用」
+        assert_eq!(map.get("goland"), Some(&false));
+        // 未安装的编辑器一律 false,不会因为枚举出错而变成 true
+        assert_eq!(map.get("rustrover"), Some(&false));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn detect_excludes_own_app_bundle() {
+        let root = temp_root("own");
+        let dir = root.join("Applications");
+        std::fs::create_dir_all(&dir).unwrap();
+        let own = make_bundle(&dir, "RepoMeow.app", Some("com.repomeow.app"));
+        // 自身应用不应出现在候选里(否则「打开方式」会把自身当编辑器)
+        let bundles = collect_app_bundles(std::slice::from_ref(&dir));
+        assert!(!bundles.contains(&own));
+        assert!(bundles.is_empty());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn detect_merges_bundles_from_multiple_dirs_without_duplicates() {
+        let root = temp_root("merge-detect");
+        let app_dir = root.join("Applications");
+        let user_dir = root.join("UserApplications");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::create_dir_all(&user_dir).unwrap();
+        // 同一份安装出现在两个目录(用户目录是 /Applications 的副本/软链场景)
+        make_bundle(&app_dir, "Cursor.app", Some("com.todesktop.cursor"));
+        make_bundle(&user_dir, "Cursor.app", Some("com.todesktop.cursor"));
+        make_bundle(&user_dir, "Zed.app", Some("dev.zed.zed"));
+
+        let bundles = collect_app_bundles(&[app_dir.clone(), user_dir.clone()]);
+        assert_eq!(bundles.len(), 2, "{bundles:?}");
+        let cursor = bundle_for_kind(EditorKind::Cursor, &bundles).unwrap();
+        // 命中先出现的目录(/Applications 优先)
+        assert_eq!(cursor, app_dir.join("Cursor.app"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn applescript_output_parsing_strips_trailing_slash() {
+        // `POSIX path of (path to application ...)` 的输出带尾斜杠
+        assert_eq!(
+            parse_applescript_bundle_path("/Applications/Visual Studio Code.app/\n"),
+            Some(PathBuf::from("/Applications/Visual Studio Code.app"))
+        );
+        // 多行输出里取第一条绝对路径(忽略警告/空行)
+        assert_eq!(
+            parse_applescript_bundle_path("warning: x\n\n/Volumes/Work/Apps/Zed.app/"),
+            Some(PathBuf::from("/Volumes/Work/Apps/Zed.app"))
+        );
+        // 没有路径(报错文本)→ None
+        assert_eq!(
+            parse_applescript_bundle_path("execution error: -1728"),
+            None
+        );
     }
 }

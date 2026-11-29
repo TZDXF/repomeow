@@ -6,12 +6,20 @@ use std::os::windows::process::CommandExt;
 use crate::models::EditorKind;
 
 mod editor;
+/// macOS 应用目录枚举:优先从 .app bundle 识别已安装的打开方式
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod macos_apps;
 mod path;
 mod shell;
 mod terminal;
 #[cfg(test)]
 mod tests;
 
+/// macOS 专用:按应用目录枚举定位 `.app`(图标提取与「打开」回退共用)。
+/// 必须与 editor.rs 中该函数的 `#[cfg(target_os = "macos")]` 门控严格一致,
+/// 否则非 macOS 目标(CI 的 Windows job)会因导入不存在的符号而编译失败。
+#[cfg(target_os = "macos")]
+pub(crate) use editor::macos_app_bundle;
 pub(crate) use editor::open_explorer;
 pub use editor::*;
 pub use path::*;
@@ -22,7 +30,14 @@ pub(crate) use terminal::find_wt;
 pub use terminal::*;
 
 /// detect_editors 结果在 settings 表中的缓存 key(JSON: { "<kind>": bool })
-const EDITORS_SETTING_KEY: &str = "editors_available";
+///
+/// 带 schema 版本:探测口径本身变过(旧版只用 `which` 查 PATH,新版 macOS 优先枚举
+/// `/Applications` 等目录),老用户的旧结果必须失效,否则升级后界面照旧是空的。
+/// 版本号变动时把旧键写进 `LEGACY_EDITORS_SETTING_KEYS`,读取时清掉。
+const EDITORS_SETTING_KEY: &str = "editors_available_v2";
+
+/// 需要清理的历史缓存键(旧的纯 PATH 探测结果)
+const LEGACY_EDITORS_SETTING_KEYS: &[&str] = &["editors_available"];
 
 /// 命令类编辑器登记表:(kind, 前端 id, CLI 命令名)。
 /// 可用性只用 where/which 查 PATH,不扫描任何安装目录;

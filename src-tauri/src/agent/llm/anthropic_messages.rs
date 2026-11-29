@@ -1113,10 +1113,8 @@ fn request_url(model: &Model) -> String {
 }
 
 fn build_http_client(_options: Option<&SimpleStreamOptions>) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|error| format!("failed to build HTTP client: {error}"))
+    // 读停滞上界:响应头之后正文不再增长时及时失败,而不是无限挂住(B3)
+    super::build_http_client(super::DEFAULT_STALL_TIMEOUT)
 }
 
 /// HTTP 非 2xx 响应 → "status: message"(对齐 SDK APIError 的 message 形状)。

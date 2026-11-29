@@ -1456,11 +1456,14 @@ fn build_client(
         &mut headers,
     );
 
-    let mut builder = reqwest::Client::builder().connect_timeout(Duration::from_secs(15));
-    if !headers.is_empty() {
-        builder = builder.default_headers(headers);
+    // 有自定义 header 时必须走 client 级 default_headers;两种情况共用同一套超时
+    if headers.is_empty() {
+        return super::build_http_client(super::DEFAULT_STALL_TIMEOUT);
     }
-    builder
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(super::DEFAULT_STALL_TIMEOUT)
+        .default_headers(headers)
         .build()
         .map_err(|error| format!("failed to build HTTP client: {error}"))
 }
