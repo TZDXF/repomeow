@@ -1643,6 +1643,15 @@ export default {
       title: "开发者模式",
       hint: "F12 切换开发者工具，Ctrl+Shift+E 查看元素对应的组件源码位置",
     },
+    zoom: {
+      title: "界面缩放",
+      description: "整页界面缩放(等价浏览器「页面缩放」),重启后保留上次倍率",
+      current: "当前倍率 {percent}%",
+      hint: "{modifier} + - 缩小、{modifier} + = / + 放大、{modifier} + 0 回到 100%;内嵌终端与托盘弹窗不跟随",
+      zoomIn: "放大",
+      zoomOut: "缩小",
+      reset: "回到 100%",
+    },
     about: {
       title: "关于",
       description: "本地开发项目管理中心",
