@@ -219,7 +219,9 @@ fn sanitize_repo_name(service: &str) -> String {
 /// gzip 尾部只有显式 finish 才写出,所以封装成显式完成语义而不是靠 Drop 兜底
 enum ExportWriter {
     Plain(BufWriter<File>),
-    Gzip(flate2::write::GzEncoder<BufWriter<File>>),
+    // GzEncoder 比 BufWriter 大 200 字节以上(clippy::large_enum_variant 阈值),
+    // 且每个导出流程只建一个实例,额外一次堆分配可忽略,故装箱压小枚举本体
+    Gzip(Box<flate2::write::GzEncoder<BufWriter<File>>>),
 }
 
 impl Write for ExportWriter {
@@ -243,10 +245,10 @@ impl ExportWriter {
             .map_err(|e| AppError::coded(ErrorCode::DockerSaveFailed, e.to_string()))?;
         let buf = BufWriter::new(file);
         Ok(if compress {
-            ExportWriter::Gzip(flate2::write::GzEncoder::new(
+            ExportWriter::Gzip(Box::new(flate2::write::GzEncoder::new(
                 buf,
                 flate2::Compression::default(),
-            ))
+            )))
         } else {
             ExportWriter::Plain(buf)
         })
