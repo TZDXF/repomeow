@@ -9,9 +9,16 @@ import "katex/dist/katex.min.css";
  * 注册的扩展,不再随包内置。这里创建全局共享的单一实例组(扩展内部持有
  * Shiki 高亮器等单例资源,重复创建会重复 preload),由 SafeMarkdown 默认注入。
  */
+/**
+ * 渲染内容来自不可信 Markdown(README/Wiki/AI 输出);扩展默认 securityLevel:
+ * "loose" 会让 mermaid 跳过 DOMPurify 净化,这里强制 strict(禁用节点内 HTML
+ * 标签),不得放宽。导出常量供防回归测试钉住。
+ */
+export const mermaidSecurityConfig = { securityLevel: "strict" } as const;
+
 export const markdownExtensions = {
   code: code(),
-  mermaid: mermaid(),
+  mermaid: mermaid({ config: mermaidSecurityConfig }),
   math: math(),
 };
 

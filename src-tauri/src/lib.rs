@@ -79,7 +79,6 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -246,6 +245,7 @@ pub fn run() {
             commands::window::show_main_window,
             commands::window::hide_tray_popup,
             commands::window::toggle_devtools,
+            commands::window::sync_macos_traffic_lights,
             commands::cli::cli_install_builtin_skills,
             commands::cli::cli_get_path_status,
             commands::cli::cli_set_user_path,

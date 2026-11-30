@@ -1,6 +1,6 @@
 [package]
 name = "repomeow"
-version = "0.2.23"
+version = "0.2.24"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -31,7 +31,6 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2.12", features = ["protocol-asset", "tray-icon", "image-png", "devtools"] }
 tauri-plugin-opener = "2"
 tauri-plugin-dialog = "2"
-tauri-plugin-shell = "2"
 tauri-plugin-store = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
@@ -43,7 +42,8 @@ serde_yaml_ng = "0.10"
 ignore = "0.4"
 # walk 缓存的失效监听:项目内 package.json / yaml 变更时即时让目录遍历缓存失效
 notify = "8"
-rusqlite = { version = "0.40.2", features = ["bundled"] }
+# 0.43 解锁 libsqlite3-sys >=0.39(修复 RUSTSEC-2026-0459 的 bundled SQLite CVE)
+rusqlite = { version = "0.43", features = ["bundled"] }
 # codex/grokbuild 的 cc-switch settings_config 内嵌 TOML 文本
 toml = "1.1.6"
 # codex 项目 .codex/config.toml 的 MCP 服务器编辑:保格式(注释/排版不丢)
@@ -74,7 +74,8 @@ globset = "0.4"
 regex = "1"
 scraper = "0.27"
 # JDK 在线安装(install_jdk)解压发行包 zip;仅 deflate 即可覆盖 Adoptium/Zulu 的归档
-zip = { version = "8.6", default-features = false, features = ["deflate"] }
+# 9.x 修复系列 RUSTSEC(symlink 逃逸/SUID 保留/条目名不一致等);解压侧另有 enclosed_name + 拒绝符号链接兜底
+zip = { version = "9", default-features = false, features = ["deflate"] }
 # JDK 归档校验及有界 tar.gz 解压
 sha2 = "0.10"
 tar = "0.4"
@@ -108,8 +109,21 @@ url = "2"
 # 托盘双击判定要读系统双击间隔(macOS 托盘后端不派发 DoubleClick 事件),
 # NSEvent::doubleClickInterval 需要该 crate 的 NSEvent feature;
 # tauri 自身已按 macos 目标引入同版本 objc2-app-kit,这里不额外增加编译产物。
+# 界面缩放时把系统交通灯按标题栏中线重新定位(commands/window.rs)要读 NSWindow /
+# NSView / NSButton,故一并打开对应 feature(同一 crate 版本,feature 取并集)。
 [target.'cfg(target_os = "macos")'.dependencies]
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSEvent"] }
+# Retained(NSWindow 的持有型指针)来自 objc2 本身,tauri/wry 已引入同版本,这里显式声明
+# 才能在 commands/window.rs 里直接用(与 objc2-app-kit 必须同一版本,否则类型不通用)。
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = [
+  "std",
+  "NSEvent",
+  "NSButton",
+  "NSControl",
+  "NSResponder",
+  "NSView",
+  "NSWindow",
+] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"

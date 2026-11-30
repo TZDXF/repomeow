@@ -1,5 +1,5 @@
 -- App version: 0.1.5
--- Status: in development
+-- Status: released
 
 -- 常用命令标记:kind 区分来源(npm script / compose 文件 / compose 服务 / 自定义命令),
 -- target_key 在同一项目同一 kind 下唯一;label/command 为标记时快照,托盘弹窗直接执行

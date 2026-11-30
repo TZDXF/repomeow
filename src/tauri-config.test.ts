@@ -34,10 +34,26 @@ describe("tauri 配置安全基线", () => {
     for (const pattern of [
       "**/.repomeow/**",
       "**/.ssh/**",
+      "**/.aws/**",
+      "**/.gnupg/**",
+      "**/.config/gcloud/**",
       "**/.env",
+      "**/.env.*",
       "**/.npmrc",
+      "**/.netrc",
+      "**/.git-credentials",
+      "**/.gitcookies",
+      "**/.wgetrc",
+      "**/.msmtprc",
+      "**/.cloudflared/**",
+      "**/.orbstack/**",
+      "**/.colima/**",
       "**/*.pem",
       "**/*.key",
+      "**/*.ppk",
+      "**/*.p12",
+      "**/*.pfx",
+      "**/*.kdbx",
     ]) {
       expect(scope.deny).toContain(pattern);
     }

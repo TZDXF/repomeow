@@ -13,16 +13,42 @@
  *
  * 注意 `app.windows` 是数组,平台覆盖文件按 JSON Merge Patch(RFC 7396)整体替换数组元素,
  * 所以 `tauri.macos.conf.json` 里重述了尺寸等公共键;改动主配置的窗口尺寸时要同步这一份。
+ *
+ * 整页缩放(`composables/useUiZoom.ts` 的 `setZoom`)放大的是 WebView 里的 CSS px,
+ * 标题栏高度与左内边距都随之前后变化,而系统交通灯是固定 14pt 的逻辑尺寸、位置只由
+ * 构建期的 `trafficLightPosition` 决定(运行期 Tauri/JS 无入口)。所以这里额外给出
+ * 两个与缩放倍率相关的量:
+ * - {@link macosLeadInsetPx}:左内边距按倍率反算,保证内容永不压到交通灯右边缘;
+ * - {@link macosTitlebarHeightPt}:标题栏在屏幕上的实际高度(pt),交给后端
+ *   `sync_macos_traffic_lights` 把三个按钮垂直居中(见 commands/window.rs)。
+ * 按钮本体不缩放(成员已明确不需要):只调标题栏几何与按钮位置。
  */
 
 /** Windows 风格自绘标题栏的左内边距(12px,Tailwind 的 pl-3)。 */
 export const TITLEBAR_EDGE_INSET_PX = 12;
 
+/** 标题栏的 CSS 高度(px),与 `src/style.css` 的 `--titlebar-height: 2.25rem` 对应。 */
+export const TITLEBAR_HEIGHT_CSS_PX = 36;
+
 /**
- * macOS 上给原生交通灯预留的左侧间距(px)。
- * 实测(tauri.macos.conf.json 的 `trafficLightPosition: {x:16, y:20}`)三个按钮的窗口坐标:
- * close 16..30、mini 39..53、zoom 62..76,每个 14x14,纵向中心 18px 正好是 36px 标题栏的中线。
- * 留到 80px 让 tab 条从绿灯右侧 4px 起,不会被压住。
+ * macOS 交通灯的窗口坐标几何(逻辑 pt,由 `trafficLightPosition: {x:16, y:20}` 决定):
+ * close 16..30、mini 39..53、zoom 62..76,每个 14×14,按钮间距 23。
+ * 页面缩放不改变这些(pt),改变的是它们与 CSS px 的换算关系。
+ */
+export const MACOS_TRAFFIC_LIGHT_START_X_PT = 16,
+  MACOS_TRAFFIC_LIGHT_SPACING_PT = 23,
+  MACOS_TRAFFIC_LIGHT_SIZE_PT = 14,
+  /** 最后一个是 zoom,右边缘 = 起点 + 2×间距 + 按钮宽 = 16 + 46 + 14 */
+  MACOS_TRAFFIC_LIGHT_RIGHT_EDGE_PT =
+    MACOS_TRAFFIC_LIGHT_START_X_PT +
+    2 * MACOS_TRAFFIC_LIGHT_SPACING_PT +
+    MACOS_TRAFFIC_LIGHT_SIZE_PT;
+
+/**
+ * macOS 上给原生交通灯预留的最小左侧间距(px,100% 时的基准值)。
+ * 实测:交通灯右边缘 76pt,留到 80px 让 tab 条从绿灯右侧 4px 起,不会被压住。
+ * 100% 时就是它;更低倍率下 {@link macosLeadInsetPx} 会按 76pt 反算出更大的 CSS 值,
+ * 更高倍率下交通灯占的 CSS px 变少,仍保持 80px(不再收紧,留白更充裕)。
  * 全屏时不做收放:系统全屏下标题栏自动隐藏、鼠标移到顶边才浮出交通灯(位置不变),
  * 一旦收成 12px,浮出的交通灯就会盖住 tab 条;80px 的空隙在业务上没有成本。
  */
@@ -37,10 +63,52 @@ export interface TitleBarLayout {
   leadInsetPx: number;
 }
 
+/** 页面缩放倍率(1 = 100%);非法值按 100% 处理,避免把 NaN 传进布局与 IPC。 */
+function safeFactor(zoomPercent: number): number {
+  const factor = zoomPercent / 100;
+  return Number.isFinite(factor) && factor > 0 ? factor : 1;
+}
+
+/**
+ * macOS 标题栏的左内边距(CSS px):保证渲染后的 ≥ 交通灯右边缘(pt)。
+ *
+ * 页面缩放把 CSS px 放大了 `factor` 倍(1 CSS px = factor 个 pt),所以 100% 之外
+ * 80px 的固定留白在缩小档位会不够(50% 时只剩 40pt,压住 16..76pt 的交通灯);
+ * 这里按「右边缘 / 倍率」反算,50% → 152px、90% → 85px、100% 及以上 → 80px。
+ * 只改内边距,不反缩放 tab 条与图标按钮(成员明确否掉了那套方案)。
+ */
+export function macosLeadInsetPx(zoomPercent: number): number {
+  const needed = Math.ceil(MACOS_TRAFFIC_LIGHT_RIGHT_EDGE_PT / safeFactor(zoomPercent));
+  return Math.max(MACOS_TRAFFIC_LIGHT_INSET_PX, needed);
+}
+
+/**
+ * macOS 标题栏在屏幕上的实际高度(pt):`--titlebar-height` 的 CSS px × 缩放倍率。
+ * 后端 `sync_macos_traffic_lights` 用它设置交通灯容器高度并把按钮垂直居中。
+ */
+export function macosTitlebarHeightPt(zoomPercent: number): number {
+  return TITLEBAR_HEIGHT_CSS_PX * safeFactor(zoomPercent);
+}
+
+/**
+ * 交通灯垂直中心到标题栏顶边的距离(pt)。容器高度 = 标题栏高度、按钮在容器内居中,
+ * 因此两条中线必然重合(守护「缩放时不偏离中线」这条验收标准)。
+ */
+export function macosTrafficLightCenterFromTopPt(zoomPercent: number): number {
+  return macosTitlebarHeightPt(zoomPercent) / 2;
+}
+
 /**
  * @param macOS 运行平台是否为 macOS(见 `lib/platform.ts`)
+ * @param zoomPercent 整页界面缩放百分比(50–200,默认 100,见 `lib/zoom.ts`)
  */
-export function resolveTitleBarLayout({ macOS }: { macOS: boolean }): TitleBarLayout {
+export function resolveTitleBarLayout({
+  macOS,
+  zoomPercent = 100,
+}: {
+  macOS: boolean;
+  zoomPercent?: number;
+}): TitleBarLayout {
   if (!macOS) {
     return {
       showWindowControls: true,
@@ -54,6 +122,6 @@ export function resolveTitleBarLayout({ macOS }: { macOS: boolean }): TitleBarLa
     // Tauri 内置的 drag.js 在 macOS 上改为 mouseup 触发 internal_toggle_maximize
     // (鼠标移出拖拽区可取消,与系统行为一致);前端再调一次 toggleMaximize 会互相抵消
     handleDragRegionDblClick: false,
-    leadInsetPx: MACOS_TRAFFIC_LIGHT_INSET_PX,
+    leadInsetPx: macosLeadInsetPx(zoomPercent),
   };
 }

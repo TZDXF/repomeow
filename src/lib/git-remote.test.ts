@@ -133,4 +133,31 @@ describe("parseGitRemote", () => {
       expect(parseGitRemote("://broken")).toBeNull();
     });
   });
+
+  // 安全不变量:输出 url 交给 opener 打开(GitRemoteLink),必须恒为 http(s),
+  // 不得透传 javascript:/file:/ssh: 等协议(防回归,GitRemoteLink 另有白名单兜底)。
+  describe("输出协议白名单", () => {
+    it("恶意协议输入的输出仍必须是 http(s) 或 null", () => {
+      const hostile = [
+        // oxlint-disable-next-line no-script-url -- 测试载荷:恶意协议样例,不会被执行。
+        "javascript:alert(1)",
+        // oxlint-disable-next-line no-script-url -- 测试载荷:恶意协议样例,不会被执行。
+        "javascript://evil.com/payload",
+        "file:///etc/passwd",
+        "data:text/html,<script>alert(1)</script>",
+        "vbscript:msgbox(1)",
+      ];
+      for (const raw of hostile) {
+        const result = parseGitRemote(raw);
+        if (result) {
+          expect(result.url).toMatch(/^https?:\/\//i);
+        }
+      }
+    });
+
+    it("ssh/scp 地址归一化为 https", () => {
+      expect(parseGitRemote("git@github.com:owner/repo.git")?.url).toMatch(/^https:\/\//);
+      expect(parseGitRemote("ssh://git@gitlab.com/owner/repo")?.url).toMatch(/^https:\/\//);
+    });
+  });
 });

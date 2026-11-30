@@ -1,5 +1,5 @@
 -- App version: 0.1.13
--- Status: in development
+-- Status: released
 
 -- 项目级「Wiki 自动增量更新」开关:全局开关关闭时,仅勾选了此开关的项目参与
 -- wiki 自动更新全局开关打开时所有项目都参与,勾选被忽略。

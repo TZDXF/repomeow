@@ -108,7 +108,11 @@ fn extract_zip_with_limits(archive: &Path, dest: &Path, max_entries: usize, max_
             std::fs::create_dir_all(parent)?;
         }
         #[cfg(unix)]
-        let mode = entry.unix_mode();
+        let mode = entry.unix_mode().map(|m| {
+            // 保留常规权限与可执行位,但剥离 setuid/setgid/sticky 置位
+            // (RUSTSEC-2026-0367 纵深加固;归档来源已有 SHA-256 校验兜底)
+            m & !0o7000
+        });
         let mut outfile = std::fs::File::create(&out)?;
         let remaining = max_bytes - extracted;
         let copied = std::io::copy(&mut entry.take(remaining + 1), &mut outfile)?;

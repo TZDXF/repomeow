@@ -1,5 +1,5 @@
 -- App version: 0.1.13
--- Status: in development
+-- Status: released
 
 -- 应用内置定时任务配置。内置任务只允许启停和调整间隔，不允许删除。
 CREATE TABLE IF NOT EXISTS system_schedules (
