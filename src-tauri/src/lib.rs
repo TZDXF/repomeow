@@ -245,6 +245,7 @@ pub fn run() {
             commands::window::show_main_window,
             commands::window::hide_tray_popup,
             commands::window::toggle_devtools,
+            commands::window::sync_macos_traffic_lights,
             commands::cli::cli_install_builtin_skills,
             commands::cli::cli_get_path_status,
             commands::cli::cli_set_user_path,

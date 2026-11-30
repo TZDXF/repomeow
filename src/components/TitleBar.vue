@@ -11,6 +11,7 @@ import TitleTabs from "@/components/common/TitleTabs.vue";
 import UpdateDialog from "@/components/update/UpdateDialog.vue";
 import { isMacOS } from "@/lib/platform";
 import { resolveTitleBarLayout } from "@/lib/titlebar";
+import { useSettingsStore } from "@/stores/settings";
 import { useUpdateStore } from "@/stores/update";
 
 const { t } = useI18n(),
@@ -18,13 +19,15 @@ const { t } = useI18n(),
   route = useRoute(),
   router = useRouter(),
   isMaximized = ref(false),
+  settings = useSettingsStore(),
   updateStore = useUpdateStore();
 let unlistenResize: UnlistenFn | undefined;
 
 // macOS 走系统原生装饰(tauri.macos.conf.json):交通灯由系统画在左上角,
 // 前端不再重复渲染窗口按钮,也不再自己处理双击缩放(见 lib/titlebar.ts)。
+// 左内边距按当前缩放倍率反算(macosLeadInsetPx),保证 tab 条不会被交通灯压住。
 const macOS = isMacOS(),
-  layout = computed(() => resolveTitleBarLayout({ macOS }));
+  layout = computed(() => resolveTitleBarLayout({ macOS, zoomPercent: settings.uiZoomPercent }));
 
 // 报告/设置是标题栏右侧的固定导航图标,按当前路由高亮(资源库技能预览归属设置)
 const reportsActive = computed(() => route.path.startsWith("/report-history")),
