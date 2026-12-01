@@ -72,6 +72,10 @@
     "active": true,
     "targets": "nsis",
     "createUpdaterArtifacts": true,
+    "macOS": {
+      "infoPlist": "Info.plist",
+      "signingIdentity": "-"
+    },
     "resources": [
       "i18n/tray/*.json"
     ],

@@ -171,7 +171,7 @@ pub(crate) async fn fire_schedule(
     let (date_from, date_to) = if is_weekly {
         if schedule.weekly_workweek {
             // 工作周模式:工作周起始日(含前挂的调休周日)~ 今天
-            // (chinese-days 缓存在安装目录 data/,与 data_dir 分开解析)
+            // (chinese-days 缓存走 runtime_data_root,与持久化 data_dir 分开解析)
             let start = work_week_start(today, &workday::cache_root());
             (start.format("%Y-%m-%d").to_string(), today_str.clone())
         } else {
