@@ -13,7 +13,6 @@ mod feishu;
 mod tests;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -34,8 +33,6 @@ const EVENT_TEST: &str = "test";
 const KIND_FEISHU: &str = "feishu";
 /// 投递记录保留条数
 const MAX_LOG_ROWS: usize = 200;
-/// 已推送 HEAD 的记忆上限(防止内存无界增长)
-const MAX_NOTIFIED_HEADS: usize = 500;
 /// webhook 投递超时:后台通知不能长时间挂住调度/检查循环
 const SEND_TIMEOUT_SECS: u64 = 15;
 
@@ -654,40 +651,30 @@ pub(crate) fn report_message(
 
 // ── 代码更新事件 ───────────────────────────────────────────────────────
 
-fn notified_heads() -> &'static Mutex<Vec<String>> {
-    static HEADS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
-    HEADS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-/// 同一 (项目路径, HEAD) 只投递一次。返回 true 表示首次见到。
-pub(crate) fn mark_notified(path: &str, head: &str) -> bool {
-    let key = format!("{}|{head}", crate::path_util::clean_str(path));
-    let mut heads = notified_heads().lock().unwrap();
-    if heads.iter().any(|item| item == &key) {
-        return false;
-    }
-    heads.push(key);
-    let overflow = heads.len().saturating_sub(MAX_NOTIFIED_HEADS);
-    if overflow > 0 {
-        heads.drain(0..overflow);
-    }
-    true
-}
-
 /// 项目 HEAD 基线的 key(`notify_state` 表),按归一化路径隔离。
 fn pushed_head_key(path: &str) -> String {
     format!("head:{}", crate::path_util::clean_str(path))
 }
 
-/// 读取上次已推送(或上次观察)的 HEAD
-pub(crate) fn load_pushed_head(conn: &Connection, path: &str) -> AppResult<Option<String>> {
-    Ok(conn
+/// 读取上次已推送(或上次观察)的 HEAD。
+///
+/// 读失败(如旧库缺 `notify_state` 表)按「没有基线」处理并记日志:通知是旁路功能,
+/// 不能让一次 schema 意外把它变成永久静默失效。
+pub(crate) fn load_pushed_head(conn: &Connection, path: &str) -> Option<String> {
+    match conn
         .query_row(
             "SELECT value FROM notify_state WHERE key = ?1",
             params![pushed_head_key(path)],
             |row| row.get::<_, String>(0),
         )
-        .optional()?)
+        .optional()
+    {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("[notify] 读取 HEAD 基线失败({path}),按无基线处理: {error}");
+            None
+        }
+    }
 }
 
 /// 记录当前 HEAD 为基线(无新提交时也推进,避免下一次把同一批提交当成新增)
@@ -698,6 +685,44 @@ pub(crate) fn store_pushed_head(conn: &Connection, path: &str, head: &str) -> Ap
         params![pushed_head_key(path), head, crate::time_util::now_ts()],
     )?;
     Ok(())
+}
+
+/// 代码更新通知的决策(纯函数,不依赖 AppHandle,便于钉住「播种 vs 推送」顺序)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GitUpdateDecision {
+    /// 没有基线:只记录当前 HEAD 作为基线,不推送(存量提交不算更新)
+    Seed,
+    /// 基线就是当前 HEAD:没有变化
+    Unchanged,
+    /// 有基线且不同:需要比较「基线 → 当前 HEAD」的差集,差集非空才推送
+    Compare,
+}
+
+/// 决策顺序:先看有没有基线,再看是否同一 HEAD。
+/// 播种必须发生在「首次观察」而不是「首次 HEAD 变化」,否则每个项目的第一次
+/// 真实更新会被当成播种吞掉(见 F4):观察入口(`emit_project_changed`)每次都会
+/// 调用 `seed_head_baseline`,所以这里正常路径只会返回 Unchanged / Compare。
+pub(crate) fn decide_git_update(previous: Option<&str>, head: &str) -> GitUpdateDecision {
+    match previous {
+        None => GitUpdateDecision::Seed,
+        Some(previous) if previous == head => GitUpdateDecision::Unchanged,
+        Some(_) => GitUpdateDecision::Compare,
+    }
+}
+
+/// 每次 Git 检查都调用:没有基线就以当前 HEAD 播种(与是否有 HEAD 变化无关)。
+///
+/// 这样「项目被观察过一次」就有基线,第一次真实更新(拉取/本地提交)能正常差集推送;
+/// 应用重启后首次观察同样只播种不推送,避免把存量提交误报成更新。
+pub(crate) fn seed_head_baseline(app: &AppHandle, path: &str, head: &str) {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().unwrap();
+    if load_pushed_head(&conn, path).is_some() {
+        return;
+    }
+    if let Err(error) = store_pushed_head(&conn, path, head) {
+        eprintln!("[notify] 播种 HEAD 基线失败({path}): {error}");
+    }
 }
 
 /// Git 检查发现 HEAD 变化后派发代码更新通知(异步,不阻塞检查循环)。
@@ -717,31 +742,28 @@ pub(crate) fn spawn_git_update(
     branch: Option<&str>,
     head: &str,
 ) {
-    if !mark_notified(path, head) {
-        return;
-    }
     // 同步读写 SQLite 基线(短促,不跨 await)
     let previous = {
         let db = app.state::<Db>();
         let conn = db.0.lock().unwrap();
-        match load_pushed_head(&conn, path) {
-            Ok(Some(previous)) => previous,
-            Ok(None) => {
-                // 首次观察(含重启后首次):只播种基线,避免把存量提交误报成更新
-                if let Err(error) = store_pushed_head(&conn, path, head) {
-                    eprintln!("[notify] 写入 HEAD 基线失败({path}): {error}");
-                }
-                return;
-            }
-            Err(error) => {
-                eprintln!("[notify] 读取 HEAD 基线失败({path}): {error}");
-                return;
-            }
-        }
+        load_pushed_head(&conn, path)
     };
-    if previous == head {
-        return;
+    match decide_git_update(previous.as_deref(), head) {
+        // 正常路径不会到这里(emit_project_changed 每次都先播种);兜底播种不推送
+        GitUpdateDecision::Seed => {
+            let db = app.state::<Db>();
+            let conn = db.0.lock().unwrap();
+            if let Err(error) = store_pushed_head(&conn, path, head) {
+                eprintln!("[notify] 播种 HEAD 基线失败({path}): {error}");
+            }
+            return;
+        }
+        GitUpdateDecision::Unchanged => return,
+        GitUpdateDecision::Compare => {}
     }
+    let Some(previous) = previous else {
+        return;
+    };
 
     let app = app.clone();
     let name = name.to_string();

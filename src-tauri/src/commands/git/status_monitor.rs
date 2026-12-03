@@ -485,9 +485,13 @@ pub(super) fn emit_project_changed(
             wiki_auto_update: target.wiki_auto_update,
         },
     );
-    // HEAD 真的变了才派发代码更新通知(同一 HEAD 只推一次,由 notify 内部去重)
-    if head_changed {
-        if let (Some(name), Some(sha)) = (target.name.as_deref(), head_sha.as_deref()) {
+    // 通知只针对已登记项目(临时 worktree 的 path 范围没有 name,不建基线也不推送)
+    if let (Some(name), Some(sha)) = (target.name.as_deref(), head_sha.as_deref()) {
+        // 每次检查都尝试播种基线(与 head_changed 无关):只有「观察过一次」的项目
+        // 才会有可比的旧 HEAD,第一次真实更新才不会被播种吞掉。
+        crate::commands::notify::seed_head_baseline(app, &target.path, sha);
+        // HEAD 真的变了才派发代码更新通知;差集为空/非后代(切分支)由 notify 内部跳过
+        if head_changed {
             crate::commands::notify::spawn_git_update(
                 app,
                 name,

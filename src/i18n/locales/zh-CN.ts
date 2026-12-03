@@ -1196,7 +1196,8 @@ export default {
     clearSecret: "清除已保存的密钥",
     eventsLabel: "推送内容",
     eventGitUpdate: "项目代码更新",
-    eventGitUpdateHint: "Git 更新检查发现项目有新提交(HEAD 变化)时推送最新提交摘要",
+    eventGitUpdateHint:
+      "Git 更新检查发现项目有新增提交时推送本次新增提交摘要(切分支等无新增不推;项目首次只记录基线)",
     eventReport: "日报/周报",
     eventReportHint: "定时日报/周报生成后推送报告正文",
     eventsRequired: "至少选择一项推送内容",
@@ -1216,7 +1217,6 @@ export default {
     logFailed: "失败",
     logEventTest: "测试",
     eventUnknown: "未知事件",
-    eventLabel: "事件",
   },
   openWith: {
     vscode: "VSCode",

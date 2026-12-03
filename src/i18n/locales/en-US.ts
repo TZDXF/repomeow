@@ -1250,7 +1250,8 @@ export default {
     clearSecret: "Clear the saved secret",
     eventsLabel: "Content to push",
     eventGitUpdate: "Project code updates",
-    eventGitUpdateHint: "Pushed when Git checks find new commits (HEAD changed)",
+    eventGitUpdateHint:
+      "Pushed with the new commits found by Git checks (no push when only the branch changed; the first check of a project only records a baseline)",
     eventReport: "Daily/weekly reports",
     eventReportHint: "Pushed after a scheduled report is generated",
     eventsRequired: "Select at least one content type",
@@ -1270,7 +1271,6 @@ export default {
     logFailed: "Failed",
     logEventTest: "Test",
     eventUnknown: "Unknown event",
-    eventLabel: "Event",
   },
   openWith: {
     vscode: "VSCode",

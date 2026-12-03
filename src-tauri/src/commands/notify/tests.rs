@@ -455,32 +455,53 @@ fn test_message_is_bilingual() {
         .contains("test notification"));
 }
 
+/// F4 的回归钉:决策顺序必须是「无基线 → 播种」「同 HEAD → 无变化」「有基线且不同 → 比较差集」。
+/// 播种若挂在「第一次 HEAD 变化」上,每个项目的第一次真实更新会被当成播种吞掉。
 #[test]
-fn mark_notified_is_idempotent_per_path_and_head() {
-    let path = "/tmp/notify-dedupe-repo";
-    assert!(mark_notified(path, "sha-1"));
-    assert!(!mark_notified(path, "sha-1"));
-    assert!(mark_notified(path, "sha-2"));
-    // 路径归一化后视为同一仓库(尾部分隔符无关)
-    assert!(!mark_notified(&format!("{path}/"), "sha-2"));
+fn decide_git_update_seeds_first_and_compares_afterwards() {
+    assert_eq!(decide_git_update(None, "sha-a"), GitUpdateDecision::Seed);
+    assert_eq!(
+        decide_git_update(Some("sha-a"), "sha-a"),
+        GitUpdateDecision::Unchanged
+    );
+    assert_eq!(
+        decide_git_update(Some("sha-a"), "sha-b"),
+        GitUpdateDecision::Compare
+    );
+
+    // 模拟用户首次使用路径:观察(A)→ 播种;拉取到 B → 比较(第一次更新就推)
+    let mut baseline: Option<String> = None;
+    let observed = "sha-a";
+    assert_eq!(decide_git_update(baseline.as_deref(), observed), GitUpdateDecision::Seed);
+    baseline = Some(observed.to_string());
+    // 同一 HEAD 的重复观察不推
+    assert_eq!(
+        decide_git_update(baseline.as_deref(), observed),
+        GitUpdateDecision::Unchanged
+    );
+    // 第一次真实更新:有基线 → 进入差集比较,不再被播种吞掉
+    assert_eq!(
+        decide_git_update(baseline.as_deref(), "sha-b"),
+        GitUpdateDecision::Compare
+    );
 }
 
 #[test]
 fn pushed_head_baseline_persists_and_overwrites() {
     let conn = test_conn();
     let path = "/tmp/notify-baseline-repo";
-    assert_eq!(load_pushed_head(&conn, path).unwrap(), None);
+    assert_eq!(load_pushed_head(&conn, path), None);
     store_pushed_head(&conn, path, "sha-1").unwrap();
-    assert_eq!(load_pushed_head(&conn, path).unwrap(), Some("sha-1".into()));
+    assert_eq!(load_pushed_head(&conn, path), Some("sha-1".into()));
     store_pushed_head(&conn, path, "sha-2").unwrap();
-    assert_eq!(load_pushed_head(&conn, path).unwrap(), Some("sha-2".into()));
+    assert_eq!(load_pushed_head(&conn, path), Some("sha-2".into()));
     // 路径归一化:尾部分隔符视为同一仓库
     assert_eq!(
-        load_pushed_head(&conn, &format!("{path}/")).unwrap(),
+        load_pushed_head(&conn, &format!("{path}/")),
         Some("sha-2".into())
     );
     // 不同仓库互不影响
-    assert_eq!(load_pushed_head(&conn, "/tmp/other-repo").unwrap(), None);
+    assert_eq!(load_pushed_head(&conn, "/tmp/other-repo"), None);
 }
 
 fn temp_repo_dir(tag: &str) -> std::path::PathBuf {
