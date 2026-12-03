@@ -74,7 +74,8 @@
     "createUpdaterArtifacts": true,
     "macOS": {
       "infoPlist": "Info.plist",
-      "signingIdentity": "-"
+      "signingIdentity": "-",
+      "hardenedRuntime": true
     },
     "resources": [
       "i18n/tray/*.json"
