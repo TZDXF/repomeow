@@ -4,20 +4,13 @@
 
 ## macOS 安装
 
-从 [Releases](https://github.com/TZDXF/repomeow/releases/latest) 下载 `.dmg` 后按三步安装：
+从 [Releases](https://github.com/TZDXF/repomeow/releases/latest) 下载与机器架构对应的 `.dmg`：
 
-1. 双击 `.dmg` 装载，把 `RepoMeow.app` **拖进**「应用程序」（`/Applications`）。不要在下载目录或 dmg 里直接双击打开——那样系统会以只读的 AppTranslocation 路径运行。
-2. 打开「终端」执行（**不需要 `sudo`**，应用归安装它的用户所有，`/Applications` 对 `admin` 组可写）：
+1. Apple Silicon（M 系列芯片）下载 `aarch64.dmg`，Intel Mac 下载 `x64.dmg`。
+2. 双击 `.dmg` 装载，把 `RepoMeow.app` 拖进「应用程序」（`/Applications`）。
+3. 推出磁盘映像，从「应用程序」正常打开 RepoMeow。
 
-   ```bash
-   xattr -cr /Applications/RepoMeow.app
-   ```
-
-3. 回访达双击 `RepoMeow.app` 即可打开。若系统仍提示「无法验证开发者」，到「系统设置 → 隐私与安全性」点「仍要打开」。
-
-**为什么要这一步**：发布产物没有做 Apple 公证（需要付费开发者账号），浏览器下载的文件会被 macOS 打上 `com.apple.quarantine` 标记，Gatekeeper 因此拒绝启动并提示「已损坏，无法打开」。`xattr -cr` 只清除该标记，不改变应用内容——应用本身并没有损坏。
-
-**什么时候要再执行一次**：每次从浏览器重新下载并拖进 `/Applications` 时都要再执行一次第 2 步。应用内自动更新通常不会重新带上 quarantine 标记（Tauri 自己的下载器不写该属性）；如果更新后又出现同样的提示，重复第 2 步即可。
+正式发布包使用 **Developer ID Application** 证书签名，`.app` 与 `.dmg` 均提交 Apple 公证并装订票据，不需要执行 `xattr`、关闭 Gatekeeper 或选择「仍要打开」。不要从 dmg 内直接运行应用。
 
 ## 功能特性
 
@@ -52,6 +45,7 @@
 
 - **报告生成**：按项目与日期生成日报/周报（AI 汇总提交与变更），报告历史归档
 - **定时任务**：内置调度引擎，定时报告计划，结合中国工作日历跳过节假日
+- **通知渠道**：把日报/周报与项目代码更新推送到飞书群（自定义机器人 webhook，支持签名校验与测试发送）
 - **Console CLI**：安装包提供独立 `repomeow-cli`，支持原生管道、重定向和退出码；通过 CLI 写入后，同数据目录的 GUI 自动刷新。配套内置 `repomeow` 技能可导入资源库并部署到各 agent，详见 [CLI.md](CLI.md)
 
 ### 桌面体验

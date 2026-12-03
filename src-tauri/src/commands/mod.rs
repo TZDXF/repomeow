@@ -9,6 +9,7 @@ pub mod files;
 pub mod git;
 pub mod hidden;
 pub mod java;
+pub mod notify;
 pub mod open;
 pub mod overview;
 pub mod pin;

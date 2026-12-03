@@ -36,12 +36,25 @@ pub(crate) fn app_data_dir(app: &tauri::AppHandle) -> error::AppResult<std::path
     Ok(home.join(APP_DATA_DIR_NAME))
 }
 
-/// 运行期缓存根目录:安装目录(exe 所在目录)下的 `data/` 子目录,
+/// 运行期缓存根目录:通常位于安装目录(exe 所在目录)下的 `data/` 子目录,
 /// 用于编辑器图标提取产物(icons/)与 chinese-days 缓存等可再生的运行期文件。
 /// 安装目录不可写时缓存写入静默失败,功能按既有降级语义处理
 /// (图标回退 lucide 通用图标、chinese-days 每次重新拉取)。
 /// dev 模式(tauri dev)下 exe 位于 target/debug/,缓存随之落在 target/debug/data/。
+/// macOS 正式包的签名会封装应用目录,运行期写入会使签名失效,因此缓存改放到
+/// `REPOMEOW_DATA_DIR/data`(未设置时为 `~/.repomeow/data`)。
 pub(crate) fn runtime_data_root() -> std::path::PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(root) = std::env::var_os("REPOMEOW_DATA_DIR").filter(|root| !root.is_empty()) {
+            return std::path::PathBuf::from(root).join("data");
+        }
+        if let Some(home) = std::env::var_os("HOME").filter(|home| !home.is_empty()) {
+            return std::path::PathBuf::from(home)
+                .join(APP_DATA_DIR_NAME)
+                .join("data");
+        }
+    }
     std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|dir| dir.join("data")))
@@ -307,6 +320,10 @@ pub fn run() {
             commands::report::list_report_schedules,
             commands::report::save_report_schedules,
             commands::report::run_report_schedule_now,
+            commands::notify::list_notify_channels,
+            commands::notify::save_notify_channels,
+            commands::notify::test_notify_channel,
+            commands::notify::list_notify_log,
             commands::git::list_system_schedules,
             commands::git::save_system_schedule,
             commands::wiki::get_wiki_dir,

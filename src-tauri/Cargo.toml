@@ -1,6 +1,6 @@
 [package]
 name = "repomeow"
-version = "0.2.24"
+version = "0.2.25"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -76,8 +76,10 @@ scraper = "0.27"
 # JDK 在线安装(install_jdk)解压发行包 zip;仅 deflate 即可覆盖 Adoptium/Zulu 的归档
 # 9.x 修复系列 RUSTSEC(symlink 逃逸/SUID 保留/条目名不一致等);解压侧另有 enclosed_name + 拒绝符号链接兜底
 zip = { version = "9", default-features = false, features = ["deflate"] }
-# JDK 归档校验及有界 tar.gz 解压
+# JDK 归档校验及有界 tar.gz 解压、飞书通知签名
 sha2 = "0.10"
+# 飞书自定义机器人签名校验(HmacSHA256);与 sha2 0.10 同属 digest 0.10 生态
+hmac = "0.12"
 tar = "0.4"
 # 提交内图片预览(git_commit_file_blob):git blob 内容 base64 编码后经 IPC 传前端拼 data: URL
 base64 = "0.23"

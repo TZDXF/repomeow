@@ -122,4 +122,27 @@ node --test scripts/release/sync-notes.test.mjs
 
 ## 面向用户的 macOS 安装提示
 
-`macos-install-note.md` 是面向用户的 macOS 安装说明片段（`xattr -cr` 那条），**发布时把它追加到 Release 正文与 `latest.json.notes` 末尾**，避免每次手写；写好后照常跑 `sync-notes.mjs`。背景与实测结论见 `README.md` 的「macOS 安装」一节和 `docs/build-and-test.md` 的「已知限制」。
+`macos-install-note.md` 是面向用户的 macOS 安装说明片段，**发布时把它追加到 Release 正文与 `latest.json.notes` 末尾**，避免每次手写；写好后照常跑 `sync-notes.mjs`。
+
+## macOS Developer ID 签名与公证
+
+正式 Release 的 macOS 两个 job 都要求 Apple Developer Program 账号，并完成以下流程：
+
+1. Tauri 从 `APPLE_CERTIFICATE` 导入 Developer ID 证书到一次性钥匙串，以 `APPLE_SIGNING_IDENTITY=Developer ID Application` 覆盖 `tauri.conf.json` 中仅供本地构建的 ad-hoc 身份。
+2. Tauri 以强化运行时签名 `.app`，提交 Apple 公证并装订票据；updater 的 `.app.tar.gz` 与 `.sig` 仍按原流程生成。
+3. `notarize-macos.sh` 检查 Developer ID authority、强化运行时、嵌套代码签名、`.app` 票据和 Gatekeeper 评估；随后单独公证 `.dmg`、装订并再次验证。
+4. workflow 用带公证票据的 `.dmg` 覆盖同一 draft Release 中 Tauri Action 刚上传的原资产。若任何签名、公证或验证失败，该 macOS job 失败，不得发布未公证安装包。
+
+在 GitHub **Settings → Environments → `update` → Environment secrets** 配置：
+
+| Secret | 内容 |
+| --- | --- |
+| `APPLE_CERTIFICATE` | 导出的 **Developer ID Application** `.p12`（必须包含私钥）的 Base64 全文；macOS 可用 `base64 -i certificate.p12 \| pbcopy` 复制 |
+| `APPLE_CERTIFICATE_PASSWORD` | 导出 `.p12` 时设置的密码 |
+| `APPLE_ID` | Apple Developer 账号邮箱 |
+| `APPLE_PASSWORD` | 在 [Apple 账号](https://account.apple.com/) 创建的** App 专用密码**，不是账号登录密码 |
+| `APPLE_TEAM_ID` | Apple Developer 账号 Membership 页面中的 10 位 Team ID |
+
+证书有效期、私钥导出权限与 App 专用密码由账号持有者管理。不要把 `.p12`、密码或 Base64 内容写入仓库、日志或 Release 正文。更换证书或公证凭据只需更新 Environment secrets，不需要改版本号；已有 Release 不会因此被重新签名。
+
+本地复现时，先在钥匙串中安装 Developer ID 证书，再设置 `APPLE_SIGNING_IDENTITY='Developer ID Application: …'` 与 `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`，运行 `pnpm tauri build --bundles dmg app`（Tauri 在此步公证 `.app`），最后运行 `bash scripts/release/notarize-macos.sh src-tauri/target/release/bundle` 公证 DMG。该脚本会真正向 Apple 提交公证，不是离线测试。只检查脚本语法可运行 `bash -n scripts/release/notarize-macos.sh`。

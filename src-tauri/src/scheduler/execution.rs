@@ -171,7 +171,7 @@ pub(crate) async fn fire_schedule(
     let (date_from, date_to) = if is_weekly {
         if schedule.weekly_workweek {
             // 工作周模式:工作周起始日(含前挂的调休周日)~ 今天
-            // (chinese-days 缓存在安装目录 data/,与 data_dir 分开解析)
+            // (chinese-days 缓存走 runtime_data_root,与持久化 data_dir 分开解析)
             let start = work_week_start(today, &workday::cache_root());
             (start.format("%Y-%m-%d").to_string(), today_str.clone())
         } else {
@@ -265,63 +265,73 @@ pub(crate) async fn fire_schedule(
 
     // 8. 一次性事务保存报告历史 + 关联 commits,失败回滚。
     // 复用 AppHandle 托管 Db 锁,避免与主线程独立连接产生毫秒级竞争窗口。
-    let db = app.state::<crate::db::Db>();
-    let mut conn = db.0.lock().unwrap();
-    let history_id = {
-        let tx = conn.transaction()?;
-        let now = crate::time_util::now_ts();
-        let project_ids: Vec<i64> = commits_by_project.iter().map(|(id, _, _, _)| *id).collect();
-        let ids_json = serde_json::to_string(&project_ids).unwrap_or_default();
+    // 整段包在独立作用域里:Db 锁是 std MutexGuard(非 Send),必须先释放,
+    // 后面第 11 步的通知投递才能 await。
+    let (history_id, mark_error) = {
+        let db = app.state::<crate::db::Db>();
+        let mut conn = db.0.lock().unwrap();
+        let history_id = {
+            let tx = conn.transaction()?;
+            let now = crate::time_util::now_ts();
+            let project_ids: Vec<i64> =
+                commits_by_project.iter().map(|(id, _, _, _)| *id).collect();
+            let ids_json = serde_json::to_string(&project_ids).unwrap_or_default();
 
-        tx.execute(
+            tx.execute(
             "INSERT INTO report_history (project_ids, date_from, date_to, range_label, author_mode, language, period_type, result, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             rusqlite::params![ids_json, date_from, date_to, range_label, &schedule.author_mode, language, schedule.report_type, result, now],
         )?;
-        let report_id = tx.last_insert_rowid();
+            let report_id = tx.last_insert_rowid();
 
-        for (pid, name, desc, commits) in &commits_by_project {
-            let commits_json = serde_json::to_string(commits).unwrap_or_default();
-            tx.execute(
+            for (pid, name, desc, commits) in &commits_by_project {
+                let commits_json = serde_json::to_string(commits).unwrap_or_default();
+                tx.execute(
                 "INSERT INTO report_commits (report_id, project_id, project_name, project_description, commit_data)
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 rusqlite::params![report_id, pid, name, desc, commits_json],
             )?;
-        }
+            }
 
-        // 用量日志与报告同事务落库;记录失败仅记日志,不影响报告保存
-        let usage_record = crate::models::AiUsageRecord {
-            task_type: "report".to_string(),
-            model: ai_config.ai_model.clone(),
-            input_tokens: ai_usage.as_ref().and_then(|usage| usage.input_tokens),
-            output_tokens: ai_usage.as_ref().and_then(|usage| usage.output_tokens),
-            total_tokens: ai_usage.as_ref().and_then(|usage| usage.total_tokens),
-            duration_ms: Some(ai_started.elapsed().as_millis() as i64),
-            cached_tokens: ai_usage.as_ref().and_then(|usage| usage.cached_tokens),
+            // 用量日志与报告同事务落库;记录失败仅记日志,不影响报告保存
+            let usage_record = crate::models::AiUsageRecord {
+                task_type: "report".to_string(),
+                model: ai_config.ai_model.clone(),
+                input_tokens: ai_usage.as_ref().and_then(|usage| usage.input_tokens),
+                output_tokens: ai_usage.as_ref().and_then(|usage| usage.output_tokens),
+                total_tokens: ai_usage.as_ref().and_then(|usage| usage.total_tokens),
+                duration_ms: Some(ai_started.elapsed().as_millis() as i64),
+                cached_tokens: ai_usage.as_ref().and_then(|usage| usage.cached_tokens),
+            };
+            if let Err(e) = crate::commands::usage::insert_usage_row(&tx, &usage_record, now) {
+                eprintln!("[scheduler] {schedule_name}: 用量日志写入失败: {e}");
+            }
+
+            tx.commit()?;
+            report_id
         };
-        if let Err(e) = crate::commands::usage::insert_usage_row(&tx, &usage_record, now) {
-            eprintln!("[scheduler] {schedule_name}: 用量日志写入失败: {e}");
-        }
 
-        tx.commit()?;
-        report_id
+        // 9. 更新 last_run_at;失败时清理已提交的历史并保留原始错误。
+        match mark_last_run(&conn, &schedule.id) {
+            Ok(()) => (history_id, None),
+            Err(mark_err) => {
+                match delete_report_history_row(&conn, history_id) {
+                    Ok(()) => eprintln!(
+                        "[scheduler] 清理孤儿历史成功: history_id={history_id}, schedule_id={}",
+                        schedule.id
+                    ),
+                    Err(cleanup_err) => eprintln!(
+                        "[scheduler] 清理孤儿历史失败: history_id={history_id}, cleanup_err={cleanup_err}; \
+                         保留原始 mark_last_run 错误继续上抛"
+                    ),
+                }
+                (history_id, Some(mark_err))
+            }
+        }
     };
-
-    // 9. 更新 last_run_at;失败时清理已提交的历史并保留原始错误。
-    if let Err(mark_err) = mark_last_run(&conn, &schedule.id) {
-        match delete_report_history_row(&conn, history_id) {
-            Ok(()) => eprintln!(
-                "[scheduler] 清理孤儿历史成功: history_id={history_id}, schedule_id={}",
-                schedule.id
-            ),
-            Err(cleanup_err) => eprintln!(
-                "[scheduler] 清理孤儿历史失败: history_id={history_id}, cleanup_err={cleanup_err}; \
-                 保留原始 mark_last_run 错误继续上抛"
-            ),
-        }
+    if let Some(mark_err) = mark_error {
         return Err(mark_err);
     }
-    drop(conn);
     background_task.set_completed(4);
 
     // 10. 通知前端
@@ -334,6 +344,21 @@ pub(crate) async fn fire_schedule(
     if let Err(e) = app.emit("report://generated", payload) {
         eprintln!("[scheduler] 发送前端通知失败: {e}");
     }
+
+    // 11. 通知渠道(飞书等)推送日报/周报。投递失败只写通知记录与日志,
+    // 不影响已落库的报告(通知是旁路)。
+    let project_names: Vec<String> = commits_by_project
+        .iter()
+        .map(|(_, name, _, _)| name.clone())
+        .collect();
+    crate::commands::notify::notify_report(
+        app,
+        &schedule_name,
+        &range_label,
+        &project_names,
+        &result,
+    )
+    .await;
 
     eprintln!("[scheduler] {schedule_name}: 报告已生成 (id={history_id})");
     Ok(history_id)
