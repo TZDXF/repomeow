@@ -468,6 +468,8 @@ pub(super) fn emit_project_changed(
 ) {
     let head_sha = head_sha(&target.path);
     let head_changed = observe_head(&target.path, head_sha.clone(), force_head_changed);
+    // 分支名在 status 被移入事件负载前拍下快照,供代码更新通知使用
+    let status_branch = status.branch.clone();
     let _ = app.emit(
         "git://project-changed",
         GitProjectChangedPayload {
@@ -475,7 +477,7 @@ pub(super) fn emit_project_changed(
             name: target.name.clone(),
             path: target.path.clone(),
             status,
-            head_sha,
+            head_sha: head_sha.clone(),
             head_changed,
             auto_pulled,
             pulled_commits,
@@ -483,6 +485,18 @@ pub(super) fn emit_project_changed(
             wiki_auto_update: target.wiki_auto_update,
         },
     );
+    // HEAD 真的变了才派发代码更新通知(同一 HEAD 只推一次,由 notify 内部去重)
+    if head_changed {
+        if let (Some(name), Some(sha)) = (target.name.as_deref(), head_sha.as_deref()) {
+            crate::commands::notify::spawn_git_update(
+                app,
+                name,
+                &target.path,
+                status_branch.as_deref(),
+                sha,
+            );
+        }
+    }
 }
 
 pub(super) fn target_for_path(app: &AppHandle, path: &str) -> GitCheckTarget {

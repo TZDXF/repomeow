@@ -1,0 +1,722 @@
+//! 通知渠道(飞书自定义机器人 webhook)的配置、投递与发送记录。
+//!
+//! - 渠道与订阅事件存 `notify_channels`,投递记录存 `notify_log`(仅保留最近若干条)
+//! - 事件订阅:
+//!   - `git_update`:Git 检查循环发现项目 HEAD 变化(拉取到新提交等)时触发
+//!   - `report`:定时日报/周报落库后触发;`test` 为设置页的测试发送
+//! - 投递失败只写记录与 stderr,不影响报告生成与 Git 检查主流程
+//! - webhook 地址与签名密钥都是凭据:不出现在错误串与投递记录里(见 `scrub`)
+
+mod feishu;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, OnceLock};
+use std::time::Duration;
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, State};
+
+use crate::db::Db;
+use crate::error::{AppError, AppResult, ErrorCode};
+use crate::models::GitCommitInfo;
+
+/// 项目代码更新事件
+pub(crate) const EVENT_GIT_UPDATE: &str = "git_update";
+/// 日报/周报生成事件
+pub(crate) const EVENT_REPORT: &str = "report";
+/// 设置页测试发送(不参与订阅匹配)
+const EVENT_TEST: &str = "test";
+/// 渠道类型:飞书自定义机器人。后续扩展新渠道时在此枚举
+const KIND_FEISHU: &str = "feishu";
+/// 投递记录保留条数
+const MAX_LOG_ROWS: usize = 200;
+/// 已推送 HEAD 的记忆上限(防止内存无界增长)
+const MAX_NOTIFIED_HEADS: usize = 500;
+/// webhook 投递超时:后台通知不能长时间挂住调度/检查循环
+const SEND_TIMEOUT_SECS: u64 = 15;
+
+// ── 类型 ───────────────────────────────────────────────────────────────
+
+/// 渠道完整配置(含密钥,仅后端使用)
+#[derive(Debug, Clone)]
+pub(crate) struct NotifyChannel {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub webhook_url: String,
+    pub secret: String,
+    pub enabled: bool,
+    pub events: Vec<String>,
+}
+
+/// 返回给前端的渠道视图:密钥只给「是否已设置」与末 4 位预览,
+/// 处理方式与 `git_accounts` 的 token 一致。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifyChannelView {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub webhook_url: String,
+    pub secret_set: bool,
+    pub secret_preview: String,
+    pub enabled: bool,
+    pub events: Vec<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+/// 前端提交的渠道配置。`secret` 为空表示保留原有密钥,`clearSecret` 为 true 时清空。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifyChannelInput {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default = "default_kind")]
+    pub kind: String,
+    pub webhook_url: String,
+    #[serde(default)]
+    pub secret: String,
+    #[serde(default)]
+    pub clear_secret: bool,
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub events: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifyLogItem {
+    pub id: i64,
+    pub channel_id: String,
+    pub channel_name: String,
+    pub event: String,
+    pub ok: bool,
+    pub http_status: Option<i64>,
+    pub detail: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifySendResult {
+    pub ok: bool,
+    pub http_status: Option<i64>,
+    /// 排障详情(已脱敏),成功时为 "success" 或飞书返回的 msg
+    pub detail: String,
+}
+
+/// 一条待投递的消息(标题 + 卡片标题色 + Markdown 正文)
+#[derive(Debug, Clone)]
+pub(crate) struct NotifyMessage {
+    pub title: String,
+    pub template: String,
+    pub markdown: String,
+}
+
+fn default_kind() -> String {
+    KIND_FEISHU.to_string()
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+// ── 存储 ───────────────────────────────────────────────────────────────
+
+const CHANNEL_COLS: &str =
+    "id, name, kind, webhook_url, secret, enabled, events, created_at, updated_at";
+
+fn map_channel_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(NotifyChannel, i64, i64)> {
+    let events_json: String = row.get(6)?;
+    Ok((
+        NotifyChannel {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            kind: row.get(2)?,
+            webhook_url: row.get(3)?,
+            secret: row.get(4)?,
+            enabled: row.get::<_, i64>(5)? != 0,
+            events: serde_json::from_str(&events_json).unwrap_or_default(),
+        },
+        row.get(7)?,
+        row.get(8)?,
+    ))
+}
+
+/// 读取全部渠道(含密钥),按创建顺序
+pub(crate) fn list_channels(conn: &Connection) -> AppResult<Vec<(NotifyChannel, i64, i64)>> {
+    let sql = format!("SELECT {CHANNEL_COLS} FROM notify_channels ORDER BY created_at, id");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map([], map_channel_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// 读取单个渠道;不存在返回 None
+pub(crate) fn get_channel(conn: &Connection, id: &str) -> AppResult<Option<NotifyChannel>> {
+    let sql = format!("SELECT {CHANNEL_COLS} FROM notify_channels WHERE id = ?1");
+    Ok(conn
+        .query_row(&sql, params![id], map_channel_row)
+        .optional()?
+        .map(|(channel, _, _)| channel))
+}
+
+/// 渠道视图:密钥脱敏(仅末 4 位)
+fn channel_view(channel: NotifyChannel, created_at: i64, updated_at: i64) -> NotifyChannelView {
+    let chars: Vec<char> = channel.secret.chars().collect();
+    let preview = if chars.is_empty() {
+        String::new()
+    } else {
+        let tail: String = chars[chars.len().saturating_sub(4)..].iter().collect();
+        format!("****{tail}")
+    };
+    NotifyChannelView {
+        id: channel.id,
+        name: channel.name,
+        kind: channel.kind,
+        webhook_url: channel.webhook_url,
+        secret_set: !chars.is_empty(),
+        secret_preview: preview,
+        enabled: channel.enabled,
+        events: channel.events,
+        created_at,
+        updated_at,
+    }
+}
+
+/// 渠道 webhook 地址校验:必须是 http(s) URL,且带非空 host。
+/// 只接受 http(s),拒绝 file:// 等协议,避免通知模块变成任意请求出口。
+pub(crate) fn validate_webhook_url(url: &str) -> AppResult<()> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_whitespace) {
+        return Err(AppError::coded(
+            ErrorCode::NotifyChannelInvalid,
+            "empty url",
+        ));
+    }
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("http://"));
+    let Some(rest) = rest else {
+        return Err(AppError::coded(
+            ErrorCode::NotifyChannelInvalid,
+            trimmed.chars().take(32).collect::<String>(),
+        ));
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if host.is_empty() {
+        return Err(AppError::coded(
+            ErrorCode::NotifyChannelInvalid,
+            trimmed.chars().take(32).collect::<String>(),
+        ));
+    }
+    Ok(())
+}
+
+/// 全量覆盖写入渠道配置(设置页整表保存)。
+///
+/// 密钥语义与 `update_account` 一致:`secret` 为空表示保留原密钥,
+/// `clear_secret` 为 true 表示显式清除。
+pub(crate) fn write_channels(
+    conn: &mut Connection,
+    inputs: &[NotifyChannelInput],
+) -> AppResult<()> {
+    // 先校验全部条目,避免写一半再报错
+    let mut seen: HashSet<String> = HashSet::new();
+    for input in inputs {
+        let id = input.id.trim();
+        if id.is_empty() {
+            return Err(AppError::coded(
+                ErrorCode::NotifyChannelInvalid,
+                "missing id",
+            ));
+        }
+        if !seen.insert(id.to_string()) {
+            return Err(AppError::coded(
+                ErrorCode::NotifyChannelInvalid,
+                format!("duplicate id: {id}"),
+            ));
+        }
+        validate_webhook_url(&input.webhook_url)?;
+        if input.kind.trim() != KIND_FEISHU {
+            return Err(AppError::coded(
+                ErrorCode::NotifyChannelInvalid,
+                format!("unsupported kind: {}", input.kind.trim()),
+            ));
+        }
+    }
+
+    let existing: HashMap<String, String> = list_channels(conn)?
+        .into_iter()
+        .map(|(channel, _, _)| (channel.id, channel.secret))
+        .collect();
+
+    let tx = conn.transaction()?;
+    let stale: Vec<String> = {
+        let mut stmt = tx.prepare("SELECT id FROM notify_channels")?;
+        let ids = stmt
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.into_iter().filter(|id| !seen.contains(id)).collect()
+    };
+    for id in stale {
+        tx.execute("DELETE FROM notify_channels WHERE id = ?1", params![id])?;
+    }
+
+    let now = crate::time_util::now_ts();
+    for input in inputs {
+        let id = input.id.trim().to_string();
+        let secret = if input.clear_secret {
+            String::new()
+        } else {
+            let trimmed = input.secret.trim();
+            if trimmed.is_empty() {
+                existing.get(&id).cloned().unwrap_or_default()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let name = if input.name.trim().is_empty() {
+            KIND_FEISHU.to_string()
+        } else {
+            input.name.trim().to_string()
+        };
+        let events = normalize_events(&input.events);
+        let events_json = serde_json::to_string(&events).unwrap_or_else(|_| "[]".to_string());
+        let webhook_url = input.webhook_url.trim().to_string();
+        if existing.contains_key(&id) {
+            tx.execute(
+                "UPDATE notify_channels SET name = ?1, kind = ?2, webhook_url = ?3, secret = ?4,
+                     enabled = ?5, events = ?6, updated_at = ?7 WHERE id = ?8",
+                params![
+                    name,
+                    KIND_FEISHU,
+                    webhook_url,
+                    secret,
+                    i64::from(input.enabled),
+                    events_json,
+                    now,
+                    id
+                ],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO notify_channels (id, name, kind, webhook_url, secret, enabled, events,
+                     created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    id,
+                    name,
+                    KIND_FEISHU,
+                    webhook_url,
+                    secret,
+                    i64::from(input.enabled),
+                    events_json,
+                    now,
+                    now
+                ],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// 只保留已知事件类型并去重(顺序按常量表)
+pub(crate) fn normalize_events(events: &[String]) -> Vec<String> {
+    [EVENT_GIT_UPDATE, EVENT_REPORT]
+        .into_iter()
+        .filter(|known| events.iter().any(|event| event == known))
+        .map(str::to_string)
+        .collect()
+}
+
+pub(crate) fn insert_log(
+    conn: &Connection,
+    channel: &NotifyChannel,
+    event: &str,
+    result: &NotifySendResult,
+) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO notify_log (channel_id, channel_name, event, ok, http_status, detail, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            channel.id,
+            channel.name,
+            event,
+            i64::from(result.ok),
+            result.http_status,
+            result.detail,
+            crate::time_util::now_ts()
+        ],
+    )?;
+    // 只保留最近 MAX_LOG_ROWS 条
+    conn.execute(
+        "DELETE FROM notify_log WHERE id NOT IN (
+             SELECT id FROM notify_log ORDER BY id DESC LIMIT ?1
+         )",
+        params![MAX_LOG_ROWS as i64],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn list_log(conn: &Connection, limit: usize) -> AppResult<Vec<NotifyLogItem>> {
+    let limit = limit.clamp(1, MAX_LOG_ROWS) as i64;
+    let mut stmt = conn.prepare(
+        "SELECT id, channel_id, channel_name, event, ok, http_status, detail, created_at
+         FROM notify_log ORDER BY id DESC LIMIT ?1",
+    )?;
+    let rows = stmt
+        .query_map(params![limit], |row| {
+            Ok(NotifyLogItem {
+                id: row.get(0)?,
+                channel_id: row.get(1)?,
+                channel_name: row.get(2)?,
+                event: row.get(3)?,
+                ok: row.get::<_, i64>(4)? != 0,
+                http_status: row.get(5)?,
+                detail: row.get(6)?,
+                created_at: row.get(7)?,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+// ── 命令 ───────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub fn list_notify_channels(db: State<'_, Db>) -> AppResult<Vec<NotifyChannelView>> {
+    let conn = db.0.lock().unwrap();
+    Ok(list_channels(&conn)?
+        .into_iter()
+        .map(|(channel, created_at, updated_at)| channel_view(channel, created_at, updated_at))
+        .collect())
+}
+
+#[tauri::command]
+pub fn save_notify_channels(
+    db: State<'_, Db>,
+    channels: Vec<NotifyChannelInput>,
+) -> AppResult<Vec<NotifyChannelView>> {
+    let mut conn = db.0.lock().unwrap();
+    write_channels(&mut conn, &channels)?;
+    Ok(list_channels(&conn)?
+        .into_iter()
+        .map(|(channel, created_at, updated_at)| channel_view(channel, created_at, updated_at))
+        .collect())
+}
+
+/// 测试发送:用已保存的渠道配置发一条测试消息,结果写投递记录。
+#[tauri::command]
+pub async fn test_notify_channel(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: String,
+) -> AppResult<NotifySendResult> {
+    let channel = {
+        let conn = db.0.lock().unwrap();
+        get_channel(&conn, &id)?
+            .ok_or_else(|| AppError::coded(ErrorCode::NotifyChannelNotFound, id.clone()))?
+    };
+    let language = crate::scheduler::load_language(&crate::workday::data_dir(&app));
+    let message = test_message(&language, &channel.name);
+    let result = send_message(&channel, &message).await;
+    let conn = db.0.lock().unwrap();
+    if let Err(error) = insert_log(&conn, &channel, EVENT_TEST, &result) {
+        eprintln!("[notify] 测试发送记录写入失败: {error}");
+    }
+    drop(conn);
+    if !result.ok {
+        return Err(AppError::coded(
+            ErrorCode::NotifySendFailed,
+            result.detail.clone(),
+        ));
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub fn list_notify_log(db: State<'_, Db>, limit: Option<usize>) -> AppResult<Vec<NotifyLogItem>> {
+    let conn = db.0.lock().unwrap();
+    list_log(&conn, limit.unwrap_or(20))
+}
+
+// ── 投递 ───────────────────────────────────────────────────────────────
+
+/// 把凭据从对外文本里抹掉(reqwest 的错误串会包含 URL)
+pub(crate) fn scrub(text: &str, channel: &NotifyChannel) -> String {
+    let mut out = text.replace(&channel.webhook_url, "<webhook>");
+    if let Some(token) = channel.webhook_url.trim_end_matches('/').rsplit('/').next() {
+        if token.len() >= 8 {
+            out = out.replace(token, "***");
+        }
+    }
+    out
+}
+
+/// 构造 webhook 请求并投递(飞书自定义机器人)
+pub(crate) async fn send_message(
+    channel: &NotifyChannel,
+    message: &NotifyMessage,
+) -> NotifySendResult {
+    if channel.kind != KIND_FEISHU {
+        return NotifySendResult {
+            ok: false,
+            http_status: None,
+            detail: format!("unsupported channel kind: {}", channel.kind),
+        };
+    }
+    let payload = feishu::build_payload(&channel.secret, crate::time_util::now_ts(), message);
+    let client = match reqwest::Client::builder()
+        .user_agent("repomeow")
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(SEND_TIMEOUT_SECS))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => {
+            return NotifySendResult {
+                ok: false,
+                http_status: None,
+                detail: scrub(&format!("build http client failed: {error}"), channel),
+            }
+        }
+    };
+    match client
+        .post(&channel.webhook_url)
+        .json(&payload)
+        .send()
+        .await
+    {
+        Ok(response) => {
+            let status = response.status().as_u16();
+            let body = response.text().await.unwrap_or_default();
+            let mut result = feishu::parse_response(status, &body);
+            result.detail = scrub(&result.detail, channel);
+            result
+        }
+        Err(error) => NotifySendResult {
+            ok: false,
+            http_status: None,
+            detail: scrub(&format!("request failed: {error}"), channel),
+        },
+    }
+}
+
+/// 事件分发:取启用且订阅了该事件的渠道逐个投递,并写投递记录。
+/// 无渠道/全部失败都不算错误(通知是旁路,不能反过来打断主流程)。
+pub(crate) async fn dispatch(
+    app: &AppHandle,
+    event: &str,
+    message: NotifyMessage,
+) -> AppResult<usize> {
+    let channels: Vec<NotifyChannel> = {
+        let db = app.state::<Db>();
+        let conn = db.0.lock().unwrap();
+        list_channels(&conn)?
+            .into_iter()
+            .map(|(channel, _, _)| channel)
+            .filter(|channel| channel.enabled && channel.events.iter().any(|item| item == event))
+            .collect()
+    };
+    let mut sent = 0;
+    for channel in &channels {
+        let result = send_message(channel, &message).await;
+        if result.ok {
+            sent += 1;
+        } else {
+            eprintln!(
+                "[notify] 渠道「{}」投递失败({event}): {}",
+                channel.name, result.detail
+            );
+        }
+        let db = app.state::<Db>();
+        let conn = db.0.lock().unwrap();
+        if let Err(error) = insert_log(&conn, channel, event, &result) {
+            eprintln!("[notify] 投递记录写入失败: {error}");
+        }
+    }
+    Ok(sent)
+}
+
+// ── 消息内容 ───────────────────────────────────────────────────────────
+
+fn is_en(language: &str) -> bool {
+    language == "en-US"
+}
+
+pub(crate) fn test_message(language: &str, channel_name: &str) -> NotifyMessage {
+    if is_en(language) {
+        NotifyMessage {
+            title: "RepoMeow · test notification".into(),
+            template: "grey".into(),
+            markdown: format!(
+                "This is a test message from RepoMeow for channel **{channel_name}**.\n\n\
+                 If you can see it, the webhook and signature are configured correctly."
+            ),
+        }
+    } else {
+        NotifyMessage {
+            title: "RepoMeow · 通知测试".into(),
+            template: "grey".into(),
+            markdown: format!(
+                "这是 RepoMeow 为渠道 **{channel_name}** 发送的测试消息。\n\n\
+                 看到这条消息说明 webhook 与签名配置正确。"
+            ),
+        }
+    }
+}
+
+/// 项目代码更新消息:分支 / HEAD + 最新提交列表
+pub(crate) fn git_update_message(
+    language: &str,
+    project_name: &str,
+    branch: &str,
+    head: &str,
+    commits: &[GitCommitInfo],
+) -> NotifyMessage {
+    let short_head: String = head.chars().take(8).collect();
+    let branch = if branch.is_empty() { "-" } else { branch };
+    let mut lines: Vec<String> = Vec::new();
+    if is_en(language) {
+        lines.push(format!("**Branch** `{branch}` · **HEAD** `{short_head}`"));
+        lines.push(String::new());
+        lines.push("**Latest commits**".to_string());
+    } else {
+        lines.push(format!("**分支** `{branch}` · **HEAD** `{short_head}`"));
+        lines.push(String::new());
+        lines.push("**最新提交**".to_string());
+    }
+    for commit in commits.iter().take(5) {
+        let short_hash: String = commit.hash.chars().take(8).collect();
+        lines.push(format!(
+            "- `{short_hash}` {} — {} ({})",
+            commit.subject, commit.author, commit.date
+        ));
+    }
+    NotifyMessage {
+        title: if is_en(language) {
+            format!("📦 {project_name} code updated")
+        } else {
+            format!("📦 {project_name} 代码更新")
+        },
+        template: "green".into(),
+        markdown: lines.join("\n"),
+    }
+}
+
+/// 日报/周报消息:任务名 + 覆盖区间 + 项目 + 报告正文
+pub(crate) fn report_message(
+    language: &str,
+    schedule_name: &str,
+    range_label: &str,
+    project_names: &[String],
+    result: &str,
+) -> NotifyMessage {
+    let projects = project_names.join("、");
+    let mut lines: Vec<String> = Vec::new();
+    if is_en(language) {
+        lines.push(format!("**Range** {range_label}"));
+        if !projects.is_empty() {
+            lines.push(format!("**Projects** {projects}"));
+        }
+    } else {
+        lines.push(format!("**区间** {range_label}"));
+        if !projects.is_empty() {
+            lines.push(format!("**项目** {projects}"));
+        }
+    }
+    lines.push(String::new());
+    lines.push("---".to_string());
+    lines.push(String::new());
+    lines.push(result.trim().to_string());
+    NotifyMessage {
+        title: format!("📝 {schedule_name}"),
+        template: "blue".into(),
+        markdown: lines.join("\n"),
+    }
+}
+
+// ── 代码更新事件 ───────────────────────────────────────────────────────
+
+fn notified_heads() -> &'static Mutex<Vec<String>> {
+    static HEADS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
+    HEADS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 同一 (项目路径, HEAD) 只投递一次。返回 true 表示首次见到。
+pub(crate) fn mark_notified(path: &str, head: &str) -> bool {
+    let key = format!("{}|{head}", crate::path_util::clean_str(path));
+    let mut heads = notified_heads().lock().unwrap();
+    if heads.iter().any(|item| item == &key) {
+        return false;
+    }
+    heads.push(key);
+    let overflow = heads.len().saturating_sub(MAX_NOTIFIED_HEADS);
+    if overflow > 0 {
+        heads.drain(0..overflow);
+    }
+    true
+}
+
+/// Git 检查发现 HEAD 变化后派发代码更新通知(异步,不阻塞检查循环)。
+/// 无新提交(如仅切换分支)时不推送,避免噪声。
+pub(crate) fn spawn_git_update(
+    app: &AppHandle,
+    name: &str,
+    path: &str,
+    branch: Option<&str>,
+    head: &str,
+) {
+    if !mark_notified(path, head) {
+        return;
+    }
+    let app = app.clone();
+    let name = name.to_string();
+    let path = path.to_string();
+    let branch = branch.unwrap_or_default().to_string();
+    let head = head.to_string();
+    let data_dir = crate::workday::data_dir(&app);
+    tauri::async_runtime::spawn(async move {
+        let commits = tokio::task::spawn_blocking({
+            let path = path.clone();
+            move || crate::commands::git::run_git_log(&path, None, None, Some(5), None)
+        })
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or_default();
+        if commits.is_empty() {
+            return;
+        }
+        let language = crate::scheduler::load_language(&data_dir);
+        let message = git_update_message(&language, &name, &branch, &head, &commits);
+        if let Err(error) = dispatch(&app, EVENT_GIT_UPDATE, message).await {
+            eprintln!("[notify] 代码更新通知派发失败: {error}");
+        }
+    });
+}
+
+/// 定时报告生成后派发日报/周报通知(在 scheduler 里 await,写清投递记录)
+pub(crate) async fn notify_report(
+    app: &AppHandle,
+    schedule_name: &str,
+    range_label: &str,
+    project_names: &[String],
+    result: &str,
+) {
+    let data_dir = crate::workday::data_dir(app);
+    let language = crate::scheduler::load_language(&data_dir);
+    let message = report_message(&language, schedule_name, range_label, project_names, result);
+    if let Err(error) = dispatch(app, EVENT_REPORT, message).await {
+        eprintln!("[notify] 报告通知派发失败: {error}");
+    }
+}

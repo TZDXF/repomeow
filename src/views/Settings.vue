@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
 import {
   Archive,
+  BellRing,
   Boxes,
   CalendarClock,
   Cable,
@@ -31,6 +32,7 @@ import AiSettings from "@/components/settings/AiSettings.vue";
 import AiUsageSettings from "@/components/settings/AiUsageSettings.vue";
 import AccountSettings from "@/components/settings/AccountSettings.vue";
 import PromptSettings from "@/components/settings/PromptSettings.vue";
+import NotifyChannelSettings from "@/components/settings/NotifyChannelSettings.vue";
 import ReportScheduleSettings from "@/components/settings/ReportScheduleSettings.vue";
 import ResourceLibrarySettings from "@/components/settings/ResourceLibrarySettings.vue";
 import AboutSettings from "@/components/settings/AboutSettings.vue";
@@ -108,6 +110,12 @@ const categories: Category[] = [
       icon: CalendarClock,
       component: ReportScheduleSettings,
     },
+    {
+      id: "notify",
+      labelKey: "settings.categories.notify",
+      icon: BellRing,
+      component: NotifyChannelSettings,
+    },
     { id: "about", labelKey: "settings.categories.about", icon: Info, component: AboutSettings },
   ],
   route = useRoute(),
@@ -137,6 +145,9 @@ const categories: Category[] = [
     { category: "aiUsage", labelKey: "settings.usage.trend" },
     { category: "aiUsage", labelKey: "settings.usage.distribution" },
     { category: "aiUsage", labelKey: "settings.usage.details" },
+    { category: "notify", labelKey: "notifyChannel.title" },
+    { category: "notify", labelKey: "notifyChannel.eventsLabel" },
+    { category: "notify", labelKey: "notifyChannel.logTitle" },
   ],
   categorySearchKeys: Record<string, string[]> = {
     general: [
@@ -162,6 +173,7 @@ const categories: Category[] = [
     prompts: ["settings.prompts"],
     resources: ["settings.resources"],
     schedule: ["reportSchedule"],
+    notify: ["notifyChannel"],
     about: ["settings.about", "settings.update", "update"],
   },
   query = ref(""),

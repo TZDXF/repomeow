@@ -75,6 +75,8 @@ mod tests {
             "system_schedules",
             "chat_history",
             "chat_active_sessions",
+            "notify_channels",
+            "notify_log",
         ] {
             let count: i64 = conn
                 .query_row(

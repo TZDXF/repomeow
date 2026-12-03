@@ -1,0 +1,469 @@
+//! 通知渠道单测:签名、请求体、响应判定、存储与消息内容。
+//! 真实 webhook 投递不在单测范围(需要飞书群凭据),由设置页「测试发送」验证。
+
+use super::*;
+use crate::db;
+
+fn test_conn() -> Connection {
+    let conn = Connection::open_in_memory().unwrap();
+    db::init(&conn).unwrap();
+    conn
+}
+
+fn channel_input(id: &str, url: &str) -> NotifyChannelInput {
+    NotifyChannelInput {
+        id: id.to_string(),
+        name: format!("channel-{id}"),
+        kind: KIND_FEISHU.to_string(),
+        webhook_url: url.to_string(),
+        secret: String::new(),
+        clear_secret: false,
+        enabled: true,
+        events: vec![EVENT_GIT_UPDATE.to_string(), EVENT_REPORT.to_string()],
+    }
+}
+
+fn commit(hash: &str, subject: &str) -> GitCommitInfo {
+    GitCommitInfo {
+        hash: hash.to_string(),
+        author: "Alice".to_string(),
+        date: "2026-12-03 09:00".to_string(),
+        subject: subject.to_string(),
+    }
+}
+
+// ── 飞书签名 ───────────────────────────────────────────────────────────
+
+#[test]
+fn sign_matches_feishu_documented_algorithm() {
+    // 期望值由飞书文档算法独立计算:
+    // Base64(HmacSHA256(key = "{timestamp}\n{secret}", data = ""))
+    assert_eq!(
+        feishu::sign(1599360473, "test-secret"),
+        "wSds2BzzFIIGf/WrhUO+NI1q/9j+FRJd3JNHKAq0NZY="
+    );
+    assert_eq!(
+        feishu::sign(1700000000, "abc123"),
+        "J0suvZQ7pBIXibHw5hyQvuZiXVa3ct5lilLN472FoLk="
+    );
+    // 同一密钥不同时间戳必须不同(时间戳参与密钥构造)
+    assert_ne!(
+        feishu::sign(1700000000, "abc123"),
+        feishu::sign(1700000001, "abc123")
+    );
+}
+
+#[test]
+fn payload_is_interactive_card_with_signature_only_when_secret_set() {
+    let message = NotifyMessage {
+        title: "标题".into(),
+        template: "blue".into(),
+        markdown: "正文".into(),
+    };
+    let unsigned = feishu::build_payload("", 1700000000, &message);
+    assert_eq!(unsigned["msg_type"], "interactive");
+    assert_eq!(unsigned["card"]["schema"], "2.0");
+    assert_eq!(unsigned["card"]["header"]["title"]["content"], "标题");
+    assert_eq!(unsigned["card"]["body"]["elements"][0]["content"], "正文");
+    assert!(unsigned.get("sign").is_none());
+    assert!(unsigned.get("timestamp").is_none());
+
+    let signed = feishu::build_payload("abc123", 1700000000, &message);
+    assert_eq!(signed["timestamp"], "1700000000");
+    assert_eq!(signed["sign"], feishu::sign(1700000000, "abc123"));
+}
+
+#[test]
+fn payload_truncates_overlong_markdown_by_chars() {
+    let message = NotifyMessage {
+        title: "t".into(),
+        template: "blue".into(),
+        markdown: "字".repeat(feishu::MAX_MARKDOWN_CHARS + 50),
+    };
+    let payload = feishu::build_payload("", 1, &message);
+    let content = payload["card"]["body"]["elements"][0]["content"]
+        .as_str()
+        .unwrap();
+    assert!(content.chars().count() > feishu::MAX_MARKDOWN_CHARS);
+    assert!(content.ends_with("完整内容请在 RepoMeow 内查看)"));
+    assert!(content.starts_with(&"字".repeat(100)));
+}
+
+#[test]
+fn parse_response_accepts_success_and_rejects_business_error() {
+    let ok = feishu::parse_response(200, r#"{"code":0,"msg":"success","data":{}}"#);
+    assert!(ok.ok);
+    assert_eq!(ok.http_status, Some(200));
+    assert_eq!(ok.detail, "success");
+
+    // 旧版响应只有 StatusCode 字段
+    let legacy = feishu::parse_response(200, r#"{"StatusCode":0,"StatusMessage":"success"}"#);
+    assert!(legacy.ok);
+
+    // 签名校验失败:HTTP 200 但业务码非 0,必须判失败
+    let sign_fail = feishu::parse_response(
+        200,
+        r#"{"code":19021,"msg":"sign match fail or timestamp is not within one hour from current time"}"#,
+    );
+    assert!(!sign_fail.ok);
+    assert!(sign_fail.detail.contains("19021"));
+    assert!(sign_fail.detail.contains("sign match fail"));
+
+    // HTTP 非 2xx(网关/限流)
+    let http_fail = feishu::parse_response(429, "too many requests");
+    assert!(!http_fail.ok);
+    assert_eq!(http_fail.http_status, Some(429));
+    assert!(http_fail.detail.contains("429"));
+}
+
+// ── 真实 HTTP 投递(本地回环服务器,不出网) ─────────────────────────────
+
+/// 读一个完整的 HTTP/1.1 请求(按 Content-Length 收完请求体),返回 (请求行+头, 体)
+fn read_http_request(stream: &mut std::net::TcpStream) -> (String, String) {
+    use std::io::Read;
+    let mut raw: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 1024];
+    loop {
+        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&raw[..pos]).to_string();
+            let content_length = head
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                })
+                .unwrap_or(0);
+            let body_start = pos + 4;
+            while raw.len() < body_start + content_length {
+                let read = stream.read(&mut buf).unwrap_or(0);
+                if read == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..read]);
+            }
+            return (
+                head,
+                String::from_utf8_lossy(&raw[body_start..]).to_string(),
+            );
+        }
+        let read = stream.read(&mut buf).unwrap_or(0);
+        if read == 0 {
+            return (String::new(), String::new());
+        }
+        raw.extend_from_slice(&buf[..read]);
+    }
+}
+
+#[tokio::test]
+async fn send_message_posts_signed_card_and_parses_success() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let (head, body) = read_http_request(&mut stream);
+        let response = r#"{"code":0,"msg":"success","data":{}}"#;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            response.len(),
+            response
+        );
+        (head, body)
+    });
+
+    let channel = NotifyChannel {
+        id: "c-local".into(),
+        name: "本地回环".into(),
+        kind: KIND_FEISHU.into(),
+        webhook_url: format!("http://127.0.0.1:{}/open-apis/bot/v2/hook/local", addr.port()),
+        secret: "local-secret".into(),
+        enabled: true,
+        events: vec![EVENT_GIT_UPDATE.to_string()],
+    };
+    let message = git_update_message(
+        "zh-CN",
+        "RepoMeow",
+        "dev",
+        "abcdef1234567890",
+        &[commit("abcdef1234567890", "新增通知渠道")],
+    );
+    let result = send_message(&channel, &message).await;
+    assert!(result.ok, "投递应成功: {:?}", result.detail);
+    assert_eq!(result.http_status, Some(200));
+
+    let (head, body) = server.join().unwrap();
+    assert!(head.starts_with("POST /open-apis/bot/v2/hook/local HTTP/1.1"), "{head}");
+    assert!(head.to_ascii_lowercase().contains("content-type: application/json"));
+    let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(payload["msg_type"], "interactive");
+    assert_eq!(payload["card"]["header"]["title"]["content"], "📦 RepoMeow 代码更新");
+    // 开启签名校验时请求体必须带 timestamp/sign,且签名与算法一致
+    let timestamp = payload["timestamp"].as_str().unwrap().parse::<i64>().unwrap();
+    assert_eq!(payload["sign"], feishu::sign(timestamp, "local-secret"));
+}
+
+#[tokio::test]
+async fn send_message_reports_feishu_business_error() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let _ = read_http_request(&mut stream);
+        let response = r#"{"code":19024,"msg":"Key Words Not Found"}"#;
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            response.len(),
+            response
+        );
+    });
+    let channel = NotifyChannel {
+        id: "c-local".into(),
+        name: "本地回环".into(),
+        kind: KIND_FEISHU.into(),
+        webhook_url: format!("http://127.0.0.1:{}/hook/local-token", addr.port()),
+        secret: String::new(),
+        enabled: true,
+        events: vec![],
+    };
+    let message = test_message("zh-CN", "本地回环");
+    let result = send_message(&channel, &message).await;
+    assert!(!result.ok);
+    assert!(result.detail.contains("19024"), "{}", result.detail);
+    // 详情里不能出现 webhook token
+    assert!(!result.detail.contains("local-token"));
+    server.join().unwrap();
+}
+
+// ── URL 校验与凭据脱敏 ─────────────────────────────────────────────────
+
+#[test]
+fn validate_webhook_url_accepts_http_and_rejects_other_schemes() {
+    assert!(validate_webhook_url("https://open.feishu.cn/open-apis/bot/v2/hook/abc").is_ok());
+    assert!(validate_webhook_url("http://127.0.0.1:8080/hook").is_ok());
+    for bad in [
+        "",
+        "   ",
+        "open.feishu.cn/open-apis/bot/v2/hook/abc",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "https://",
+        "https://open feishu.cn/hook",
+    ] {
+        assert!(validate_webhook_url(bad).is_err(), "应拒绝 {bad:?}");
+    }
+}
+
+#[test]
+fn scrub_removes_webhook_url_and_token_from_detail() {
+    let channel = NotifyChannel {
+        id: "c1".into(),
+        name: "飞书".into(),
+        kind: KIND_FEISHU.into(),
+        webhook_url: "https://open.feishu.cn/open-apis/bot/v2/hook/secret-token-1234".into(),
+        secret: "s".into(),
+        enabled: true,
+        events: vec![],
+    };
+    let detail = scrub(
+        "request failed for https://open.feishu.cn/open-apis/bot/v2/hook/secret-token-1234",
+        &channel,
+    );
+    assert!(!detail.contains("secret-token-1234"));
+    assert!(detail.contains("<webhook>"));
+}
+
+// ── 存储 ───────────────────────────────────────────────────────────────
+
+#[test]
+fn write_and_list_channels_roundtrip_with_secret_preservation() {
+    let mut conn = test_conn();
+    let url = "https://open.feishu.cn/open-apis/bot/v2/hook/abc";
+    let mut input = channel_input("c1", url);
+    input.secret = "my-secret".into();
+    write_channels(&mut conn, &[input]).unwrap();
+
+    let channels = list_channels(&conn).unwrap();
+    assert_eq!(channels.len(), 1);
+    assert_eq!(channels[0].0.secret, "my-secret");
+    assert_eq!(channels[0].0.events, vec![EVENT_GIT_UPDATE, EVENT_REPORT]);
+    // 视图里密钥脱敏
+    let view = channel_view(channels[0].0.clone(), channels[0].1, channels[0].2);
+    assert!(view.secret_set);
+    assert_eq!(view.secret_preview, "****cret");
+    assert!(!view.secret_preview.contains("my-secret"));
+
+    // 再次保存时空 secret = 保留原密钥
+    let update = channel_input("c1", url);
+    write_channels(&mut conn, &[update]).unwrap();
+    assert_eq!(list_channels(&conn).unwrap()[0].0.secret, "my-secret");
+
+    // clearSecret = 显式清除
+    let mut cleared = channel_input("c1", url);
+    cleared.clear_secret = true;
+    write_channels(&mut conn, &[cleared]).unwrap();
+    assert_eq!(list_channels(&conn).unwrap()[0].0.secret, "");
+}
+
+#[test]
+fn write_channels_validates_and_drops_removed_channels() {
+    let mut conn = test_conn();
+    let url = "https://open.feishu.cn/open-apis/bot/v2/hook/abc";
+    write_channels(
+        &mut conn,
+        &[channel_input("c1", url), channel_input("c2", url)],
+    )
+    .unwrap();
+    assert_eq!(list_channels(&conn).unwrap().len(), 2);
+    // 整表保存时未提交的渠道被删除
+    write_channels(&mut conn, &[channel_input("c2", url)]).unwrap();
+    let ids: Vec<String> = list_channels(&conn)
+        .unwrap()
+        .into_iter()
+        .map(|(c, _, _)| c.id)
+        .collect();
+    assert_eq!(ids, vec!["c2".to_string()]);
+
+    // 非法 webhook 整批拒绝,不写入任何条目
+    let bad = [
+        channel_input("c3", "file:///etc/passwd"),
+        channel_input("c4", url),
+    ];
+    assert!(write_channels(&mut conn, &bad).is_err());
+    assert!(list_channels(&conn)
+        .unwrap()
+        .into_iter()
+        .all(|(c, _, _)| c.id != "c3" && c.id != "c4"));
+
+    // 重复 id / 不支持的渠道类型 / 缺 id 都拒绝
+    assert!(write_channels(
+        &mut conn,
+        &[channel_input("x", url), channel_input("x", url)]
+    )
+    .is_err());
+    let mut unsupported = channel_input("k", url);
+    unsupported.kind = "slack".into();
+    assert!(write_channels(&mut conn, &[unsupported]).is_err());
+    let mut no_id = channel_input("", url);
+    no_id.id = String::new();
+    assert!(write_channels(&mut conn, &[no_id]).is_err());
+}
+
+#[test]
+fn normalize_events_keeps_known_values_in_stable_order() {
+    assert_eq!(
+        normalize_events(&[
+            EVENT_REPORT.to_string(),
+            "unknown".to_string(),
+            EVENT_GIT_UPDATE.to_string(),
+            EVENT_REPORT.to_string(),
+        ]),
+        vec![EVENT_GIT_UPDATE, EVENT_REPORT]
+    );
+    assert!(normalize_events(&[]).is_empty());
+}
+
+#[test]
+fn notify_log_is_capped_and_ordered_desc() {
+    let conn = test_conn();
+    let channel = NotifyChannel {
+        id: "c1".into(),
+        name: "飞书".into(),
+        kind: KIND_FEISHU.into(),
+        webhook_url: "https://open.feishu.cn/open-apis/bot/v2/hook/abc".into(),
+        secret: String::new(),
+        enabled: true,
+        events: vec![],
+    };
+    let result = NotifySendResult {
+        ok: true,
+        http_status: Some(200),
+        detail: "success".into(),
+    };
+    for _ in 0..(MAX_LOG_ROWS + 5) {
+        insert_log(&conn, &channel, EVENT_TEST, &result).unwrap();
+    }
+    let total: i64 = conn
+        .query_row("SELECT COUNT(*) FROM notify_log", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(total, MAX_LOG_ROWS as i64);
+    let log = list_log(&conn, 5).unwrap();
+    assert_eq!(log.len(), 5);
+    assert!(log[0].id > log[4].id);
+    assert!(log[0].ok);
+}
+
+// ── 消息内容 ───────────────────────────────────────────────────────────
+
+#[test]
+fn git_update_message_lists_branch_head_and_commits() {
+    let commits = vec![
+        commit("abcdef1234567890", "修复登录"),
+        commit("0123456789", "补充测试"),
+    ];
+    let zh = git_update_message("zh-CN", "RepoMeow", "dev", "abcdef1234567890", &commits);
+    assert_eq!(zh.title, "📦 RepoMeow 代码更新");
+    assert_eq!(zh.template, "green");
+    assert!(zh.markdown.contains("**分支** `dev`"));
+    assert!(zh.markdown.contains("**HEAD** `abcdef12`"));
+    assert!(zh.markdown.contains("`abcdef12` 修复登录"));
+    assert!(zh.markdown.contains("Alice"));
+
+    let en = git_update_message(
+        "en-US",
+        "RepoMeow",
+        "",
+        "abcdef1234567890",
+        &[commit("a", "fix")],
+    );
+    assert_eq!(en.title, "📦 RepoMeow code updated");
+    assert!(en.markdown.contains("**Branch** `-`"));
+    assert!(en.markdown.contains("**Latest commits**"));
+}
+
+#[test]
+fn report_message_contains_range_projects_and_body() {
+    let zh = report_message(
+        "zh-CN",
+        "日报定时任务",
+        "2026-12-02",
+        &["RepoMeow".to_string(), "Other".to_string()],
+        "## 今日完成\n- 修复 A",
+    );
+    assert_eq!(zh.title, "📝 日报定时任务");
+    assert_eq!(zh.template, "blue");
+    assert!(zh.markdown.contains("**区间** 2026-12-02"));
+    assert!(zh.markdown.contains("**项目** RepoMeow、Other"));
+    assert!(zh.markdown.contains("## 今日完成"));
+
+    let en = report_message("en-US", "Weekly", "12-01 ~ 12-07", &[], "done");
+    assert!(en.markdown.contains("**Range** 12-01 ~ 12-07"));
+    assert!(!en.markdown.contains("**Projects**"));
+}
+
+#[test]
+fn test_message_is_bilingual() {
+    assert!(test_message("zh-CN", "飞书群").title.contains("通知测试"));
+    assert!(test_message("en-US", "Lark")
+        .title
+        .contains("test notification"));
+}
+
+#[test]
+fn mark_notified_is_idempotent_per_path_and_head() {
+    let path = "/tmp/notify-dedupe-repo";
+    assert!(mark_notified(path, "sha-1"));
+    assert!(!mark_notified(path, "sha-1"));
+    assert!(mark_notified(path, "sha-2"));
+    // 路径归一化后视为同一仓库(尾部分隔符无关)
+    assert!(!mark_notified(&format!("{path}/"), "sha-2"));
+}
+
+#[test]
+fn get_channel_returns_none_for_unknown_id() {
+    let conn = test_conn();
+    assert!(get_channel(&conn, "nope").unwrap().is_none());
+}
