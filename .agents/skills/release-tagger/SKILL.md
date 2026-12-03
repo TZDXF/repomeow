@@ -13,7 +13,7 @@ description: 在此仓库（tzdxf/repomeow，Tauri 2 + Vue 3）发布新版本�
 
 - Node 18+、pnpm 11+（仓库 `packageManager` 已锁版本）
 - `gh` CLI 已登录 `TZDXF` 账号（用于查看历史发布、写入版本更新说明及验证；本机不再 `gh release create`）
-- 仓库 GitHub `update` Environment 已配置 `TAURI_SIGNING_PRIVATE_KEY`（CI 私钥；本机不需私钥）
+- 仓库 GitHub `update` Environment 已配置 `TAURI_SIGNING_PRIVATE_KEY`，以及 macOS 发布所需的 `APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` / `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`（含义与获取方式见 `scripts/release/README.md`；本机不需私钥）
 - `git push` 可达 `github.com/TZDXF/repomeow`（remotes `github` 或 `origin`，CI workflow 监听 `push: tags: v*`）
 
 ## 何时调用
@@ -146,7 +146,7 @@ CI 步骤概要（详见 `.github/workflows/release.yml`，四个平台 job 并�
 2. 设置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""`（规避 Tauri 2.11.4 signer 静默 bug）
 3. 装 Rust stable + 对应 target + cache（按 target 区分缓存键）；Linux job 额外装 WebKitGTK 4.1 / libayatana-appindicator 等 Tauri 系统依赖
 4. `pnpm install --frozen-lockfile`（安装前端依赖,发布构建前不再需要额外下载二进制）
-5. `tauri-action@v0` 用 `secrets.TAURI_SIGNING_PRIVATE_KEY` 签名、按 job 顺序合并生成 `latest.json`、上传各平台产物、创建 **draft** Release。产物名：`RepoMeow_<ver>_x64-setup.exe`、`RepoMeow_<ver>_aarch64.dmg` / `RepoMeow_<ver>_x64.dmg`、`RepoMeow_<ver>_aarch64.app.tar.gz(.sig)` / `RepoMeow_<ver>_x64.app.tar.gz(.sig)`、`repomeow_<ver>_amd64.deb`、`RepoMeow_<ver>_amd64.AppImage(.sig)`
+5. `tauri-action@v0` 用 `secrets.TAURI_SIGNING_PRIVATE_KEY` 签名、按 job 顺序合并生成 `latest.json`、上传各平台产物、创建 **draft** Release。macOS 额外使用 Developer ID 证书签名并由 Tauri 公证 `.app`，再由 `notarize-macos.sh` 验证、公证 `.dmg` 并覆盖 draft 中的 DMG。产物名：`RepoMeow_<ver>_x64-setup.exe`、`RepoMeow_<ver>_aarch64.dmg` / `RepoMeow_<ver>_x64.dmg`、`RepoMeow_<ver>_aarch64.app.tar.gz(.sig)` / `RepoMeow_<ver>_x64.app.tar.gz(.sig)`、`repomeow_<ver>_amd64.deb`、`RepoMeow_<ver>_amd64.AppImage(.sig)`
 
 耗时主要在 Rust release 编译（Windows 约 1–3 分钟；macOS/Linux 冷缓存约 10–25 分钟，命中缓存后明显加快）。`fail-fast: false`，任一平台失败 `gh run watch` 退出非 0、其余平台继续，把失败 job 的日志贴回用户并建议查 `.github/workflows/release.yml` 排错。
 
@@ -208,6 +208,9 @@ curl -sL https://github.com/TZDXF/repomeow/releases/latest/download/latest.json 
 | CI 报 "A public key has been found, but no private key" | 仓库 `update` Environment 缺 `TAURI_SIGNING_PRIVATE_KEY` | 中止；让用户去 GitHub Settings → Environments → update 配置密钥 |
 | CI 报 "Signing without password." 但没 .sig | Tauri 2.11.4 signer 静默 bug | 已通过强制 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""` 规避；如再现，检查 `.github/workflows/release.yml` 第 37–40 步是否被改掉 |
 | CI 报 "Public key mismatch" | `tauri.conf.json` 里的 pubkey 与新 `TAURI_SIGNING_PRIVATE_KEY` 不匹配 | 中止；让用户确认密钥来源一致后再重发 tag（需先 `git tag -d vX.Y.Z && git push github :refs/tags/vX.Y.Z` 删旧 tag） |
+| macOS 在 Validate Apple signing credentials 失败 | `update` Environment 缺少 Apple 证书或公证 secret | 按 `scripts/release/README.md` 配齐 5 项；不得绕过校验发布未公证包 |
+| macOS 报 certificate does not match / 找不到签名身份 | `.p12` 不是 Developer ID Application、未含私钥，或证书已失效 | 重新导出有效 Developer ID 证书与私钥并更新 Base64 secret |
+| notarytool 返回 Invalid / Gatekeeper 评估失败 | 公证详情中有具体签名或恶意组件检查问题 | 用脚本输出的 submission id 查询 notarytool log，修复后重新构建；不要上传未通过产物 |
 | `gh run watch` 失败 / `assets` 缺文件 | CI 编译/上传失败 | 中止；贴 CI 日志给用户，按 `release.yml` 排错后重发 tag（先删旧 tag） |
 | draft 已存在但本机没 tag | 之前发过又删了本地 tag | 中止；`gh release view vX.Y.Z` 看状态，必要时 `gh release delete` |
 
