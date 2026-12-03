@@ -244,6 +244,9 @@ async fn send_message_reports_feishu_business_error() {
 fn validate_webhook_url_accepts_http_and_rejects_other_schemes() {
     assert!(validate_webhook_url("https://open.feishu.cn/open-apis/bot/v2/hook/abc").is_ok());
     assert!(validate_webhook_url("http://127.0.0.1:8080/hook").is_ok());
+    // scheme 大小写不敏感:前端按小写比较,后端必须同样接受,否则前端通过、保存失败
+    assert!(validate_webhook_url("HTTPS://open.feishu.cn/open-apis/bot/v2/hook/abc").is_ok());
+    assert!(validate_webhook_url("Http://127.0.0.1:8080/hook").is_ok());
     for bad in [
         "",
         "   ",
@@ -421,7 +424,7 @@ fn git_update_message_lists_branch_head_and_commits() {
     );
     assert_eq!(en.title, "📦 RepoMeow code updated");
     assert!(en.markdown.contains("**Branch** `-`"));
-    assert!(en.markdown.contains("**Latest commits**"));
+    assert!(en.markdown.contains("**New commits**"));
 }
 
 #[test]
@@ -460,6 +463,113 @@ fn mark_notified_is_idempotent_per_path_and_head() {
     assert!(mark_notified(path, "sha-2"));
     // 路径归一化后视为同一仓库(尾部分隔符无关)
     assert!(!mark_notified(&format!("{path}/"), "sha-2"));
+}
+
+#[test]
+fn pushed_head_baseline_persists_and_overwrites() {
+    let conn = test_conn();
+    let path = "/tmp/notify-baseline-repo";
+    assert_eq!(load_pushed_head(&conn, path).unwrap(), None);
+    store_pushed_head(&conn, path, "sha-1").unwrap();
+    assert_eq!(load_pushed_head(&conn, path).unwrap(), Some("sha-1".into()));
+    store_pushed_head(&conn, path, "sha-2").unwrap();
+    assert_eq!(load_pushed_head(&conn, path).unwrap(), Some("sha-2".into()));
+    // 路径归一化:尾部分隔符视为同一仓库
+    assert_eq!(
+        load_pushed_head(&conn, &format!("{path}/")).unwrap(),
+        Some("sha-2".into())
+    );
+    // 不同仓库互不影响
+    assert_eq!(load_pushed_head(&conn, "/tmp/other-repo").unwrap(), None);
+}
+
+fn temp_repo_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "repomeow-notify-test-{tag}-{}-{}",
+        std::process::id(),
+        crate::time_util::now_ts_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// 用 git2 直接提交文件,不依赖系统 git CLI
+fn commit_file(repo: &git2::Repository, file: &str, message: &str) -> git2::Oid {
+    let workdir = repo.workdir().unwrap().to_path_buf();
+    std::fs::write(workdir.join(file), message).unwrap();
+    let mut index = repo.index().unwrap();
+    index.add_path(std::path::Path::new(file)).unwrap();
+    index.write().unwrap();
+    let tree_id = index.write_tree().unwrap();
+    let tree = repo.find_tree(tree_id).unwrap();
+    let sig = git2::Signature::now("Test", "test@example.com").unwrap();
+    let parents: Vec<git2::Commit> = match repo.head() {
+        Ok(head) => vec![head.peel_to_commit().unwrap()],
+        Err(_) => Vec::new(),
+    };
+    let parent_refs: Vec<&git2::Commit> = parents.iter().collect();
+    repo.commit(Some("HEAD"), &sig, &sig, message, &tree, &parent_refs)
+        .unwrap()
+}
+
+/// 核心缺陷 F1/F2 的复验:只有「基线 → 当前 HEAD」沿同一历史线前进才有新增提交;
+/// 切换分支(HEAD 移动但没有新增)与同一 HEAD 都不算代码更新。
+#[test]
+fn since_head_only_reports_commits_on_the_same_history_line() {
+    let dir = temp_repo_dir("since-head");
+    let path = dir.to_str().unwrap().to_string();
+    let repo = git2::Repository::init(&dir).unwrap();
+    let a = commit_file(&repo, "a.txt", "c1");
+    let b = commit_file(&repo, "b.txt", "c2");
+
+    let since = |previous: &git2::Oid, current: &git2::Oid| {
+        crate::commands::git::run_git_log_since_head(
+            &path,
+            &previous.to_string(),
+            &current.to_string(),
+            5,
+        )
+        .unwrap()
+    };
+
+    // 同一提交 → 没有新增提交
+    assert!(since(&b, &b).is_none());
+    // 前进一个提交 → 只报新增的那一个
+    let found = since(&a, &b).expect("前进应有新增提交");
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].subject, "c2");
+    assert_eq!(found[0].author, "Test");
+
+    // 从 a 分出 feature,再提交 c3,然后 checkout 到 feature
+    let a_commit = repo.find_commit(a).unwrap();
+    repo.branch("feature", &a_commit, false).unwrap();
+    repo.set_head("refs/heads/feature").unwrap();
+    repo.checkout_head(Some(git2::build::CheckoutBuilder::new().force()))
+        .unwrap();
+    let c = commit_file(&repo, "c.txt", "c3");
+
+    // 主干 b 不是 feature 的祖先 → 视为切分支,不推送
+    assert!(since(&b, &c).is_none());
+    // 同一线上 a → c 仍有新增提交(切分支后基线会推进到 c,后续照常推送)
+    let found = since(&a, &c).expect("同一历史线应有新增提交");
+    assert_eq!(found[0].subject, "c3");
+
+    // 非 git 目录 / 解析不了的版本号 → None(不推送,也不报错)
+    let empty = temp_repo_dir("not-a-repo");
+    assert!(crate::commands::git::run_git_log_since_head(
+        empty.to_str().unwrap(),
+        &a.to_string(),
+        &b.to_string(),
+        5
+    )
+    .unwrap()
+    .is_none());
+    assert!(crate::commands::git::run_git_log_since_head(&path, "not-a-sha", &b.to_string(), 5)
+        .unwrap()
+        .is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&empty);
 }
 
 #[test]

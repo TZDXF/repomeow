@@ -11,7 +11,7 @@ pub(crate) use commit_context::{ai_commit_context, AiCommitFileContext};
 #[cfg(test)]
 pub(crate) use commit_context::{ai_commit_context_blocking, commit_context_blocking};
 pub(crate) use history::build_graph_revwalk;
-pub(crate) use history::run_git_log;
+pub(crate) use history::{run_git_log, run_git_log_since_head};
 #[cfg(test)]
 pub(crate) use history::GraphDeco;
 #[cfg(test)]

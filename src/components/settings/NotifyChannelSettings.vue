@@ -2,7 +2,9 @@
 import { onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { BellRing, Plus } from "@lucide/vue";
+import { toast } from "vue-sonner";
 import { Button } from "@/components/ui/button";
+import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import { useNotifyChannels } from "@/composables/notify/useNotifyChannels";
 import NotifyChannelDialog from "./notify/NotifyChannelDialog.vue";
@@ -17,7 +19,10 @@ import type { NotifyChannel, NotifyChannelInput } from "@/types";
 const { t } = useI18n(),
   { channels, logs, loading, testingIds, load, upsert, toggle, remove, test } = useNotifyChannels(),
   dialogOpen = ref(false),
-  editing = ref<NotifyChannel | null>(null);
+  editing = ref<NotifyChannel | null>(null),
+  /** 待确认删除的渠道(删除会一并丢掉 webhook 与密钥,不能一点即删) */
+  pendingRemove = ref<NotifyChannel | null>(null),
+  removeConfirmOpen = ref(false);
 
 onMounted(() => {
   void load();
@@ -36,6 +41,20 @@ function openEdit(channel: NotifyChannel) {
 async function submit(data: NotifyChannelInput) {
   if (await upsert(data)) {
     dialogOpen.value = false;
+    toast.success(t("notifyChannel.saved"));
+  }
+}
+
+function openRemoveConfirm(channel: NotifyChannel) {
+  pendingRemove.value = channel;
+  removeConfirmOpen.value = true;
+}
+
+async function confirmRemove() {
+  const channel = pendingRemove.value;
+  pendingRemove.value = null;
+  if (channel) {
+    await remove(channel.id);
   }
 }
 </script>
@@ -69,7 +88,7 @@ async function submit(data: NotifyChannelInput) {
           :testing-ids="testingIds"
           @toggle="toggle"
           @edit="openEdit"
-          @remove="remove"
+          @remove="openRemoveConfirm"
           @test="test"
         />
 
@@ -82,5 +101,15 @@ async function submit(data: NotifyChannelInput) {
 
     <!-- create / edit dialog -->
     <NotifyChannelDialog v-model:open="dialogOpen" :editing="editing" @submit="submit" />
+
+    <!-- 删除确认:会一并删除 webhook 与签名密钥 -->
+    <ConfirmDialog
+      v-model:open="removeConfirmOpen"
+      :title="t('notifyChannel.delete')"
+      :description="t('notifyChannel.deleteConfirm')"
+      :confirm-text="t('common.delete')"
+      destructive
+      @confirm="confirmRemove"
+    />
   </section>
 </template>

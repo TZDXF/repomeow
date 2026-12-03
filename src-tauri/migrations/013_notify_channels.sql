@@ -31,3 +31,12 @@ CREATE TABLE IF NOT EXISTS notify_log (
     created_at   INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_notify_log_created ON notify_log (created_at DESC);
+
+-- 通知侧的项目 HEAD 基线:key = head:<归一化项目路径>,value = 上次已推送(或首次观察)的 HEAD sha。
+-- 持久化是为了应用重启后仍能判断「是否真的有新提交」:重启后首次观察只播种基线不推送,
+-- 否则重启后先做一次 pull/checkout 会把旧提交误报成代码更新。
+CREATE TABLE IF NOT EXISTS notify_state (
+    key        TEXT PRIMARY KEY,
+    value      TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);

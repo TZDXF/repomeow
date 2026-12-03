@@ -202,9 +202,16 @@ pub(crate) fn validate_webhook_url(url: &str) -> AppResult<()> {
             "empty url",
         ));
     }
-    let rest = trimmed
-        .strip_prefix("https://")
-        .or_else(|| trimmed.strip_prefix("http://"));
+    // scheme 按大小写不敏感匹配(browsers/其它工具常把 scheme 大写):与前端
+    // `isValidWebhookUrl` 的规则保持一致,避免前端通过、后端拒绝。
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if lower.starts_with("https://") {
+        Some(&trimmed["https://".len()..])
+    } else if lower.starts_with("http://") {
+        Some(&trimmed["http://".len()..])
+    } else {
+        None
+    };
     let Some(rest) = rest else {
         return Err(AppError::coded(
             ErrorCode::NotifyChannelInvalid,
@@ -575,7 +582,7 @@ pub(crate) fn test_message(language: &str, channel_name: &str) -> NotifyMessage 
     }
 }
 
-/// 项目代码更新消息:分支 / HEAD + 最新提交列表
+/// 项目代码更新消息:分支 / HEAD + 本次新增提交列表
 pub(crate) fn git_update_message(
     language: &str,
     project_name: &str,
@@ -589,11 +596,11 @@ pub(crate) fn git_update_message(
     if is_en(language) {
         lines.push(format!("**Branch** `{branch}` · **HEAD** `{short_head}`"));
         lines.push(String::new());
-        lines.push("**Latest commits**".to_string());
+        lines.push("**New commits**".to_string());
     } else {
         lines.push(format!("**分支** `{branch}` · **HEAD** `{short_head}`"));
         lines.push(String::new());
-        lines.push("**最新提交**".to_string());
+        lines.push("**新增提交**".to_string());
     }
     for commit in commits.iter().take(5) {
         let short_hash: String = commit.hash.chars().take(8).collect();
@@ -667,8 +674,42 @@ pub(crate) fn mark_notified(path: &str, head: &str) -> bool {
     true
 }
 
+/// 项目 HEAD 基线的 key(`notify_state` 表),按归一化路径隔离。
+fn pushed_head_key(path: &str) -> String {
+    format!("head:{}", crate::path_util::clean_str(path))
+}
+
+/// 读取上次已推送(或上次观察)的 HEAD
+pub(crate) fn load_pushed_head(conn: &Connection, path: &str) -> AppResult<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT value FROM notify_state WHERE key = ?1",
+            params![pushed_head_key(path)],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?)
+}
+
+/// 记录当前 HEAD 为基线(无新提交时也推进,避免下一次把同一批提交当成新增)
+pub(crate) fn store_pushed_head(conn: &Connection, path: &str, head: &str) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO notify_state (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![pushed_head_key(path), head, crate::time_util::now_ts()],
+    )?;
+    Ok(())
+}
+
 /// Git 检查发现 HEAD 变化后派发代码更新通知(异步,不阻塞检查循环)。
-/// 无新提交(如仅切换分支)时不推送,避免噪声。
+///
+/// 「代码更新」的判定不看 `head_changed`(那个标志给前端做「首见即刷新」,重启后
+/// 首次观察、切分支也会为真),而是与持久化的「上次已推送 HEAD」比较:
+/// - 没有基线(首次观察 / 重启后首次观察)→ 只播种基线,不推送;
+/// - 基线是当前 HEAD 的祖先(拉取/本地提交/快进合并)→ 推送新增提交差集;
+/// - 切分支、强推改写历史(基线不是祖先)→ 不推送;无新增提交同样不推。
+///
+/// 无论是否推送,都推进基线到当前 HEAD:否则切分支后基线永远停在旧分支,
+/// 新分支上真实的新提交会一直被判成「非后代」而永远不推。
 pub(crate) fn spawn_git_update(
     app: &AppHandle,
     name: &str,
@@ -679,6 +720,29 @@ pub(crate) fn spawn_git_update(
     if !mark_notified(path, head) {
         return;
     }
+    // 同步读写 SQLite 基线(短促,不跨 await)
+    let previous = {
+        let db = app.state::<Db>();
+        let conn = db.0.lock().unwrap();
+        match load_pushed_head(&conn, path) {
+            Ok(Some(previous)) => previous,
+            Ok(None) => {
+                // 首次观察(含重启后首次):只播种基线,避免把存量提交误报成更新
+                if let Err(error) = store_pushed_head(&conn, path, head) {
+                    eprintln!("[notify] 写入 HEAD 基线失败({path}): {error}");
+                }
+                return;
+            }
+            Err(error) => {
+                eprintln!("[notify] 读取 HEAD 基线失败({path}): {error}");
+                return;
+            }
+        }
+    };
+    if previous == head {
+        return;
+    }
+
     let app = app.clone();
     let name = name.to_string();
     let path = path.to_string();
@@ -686,21 +750,44 @@ pub(crate) fn spawn_git_update(
     let head = head.to_string();
     let data_dir = crate::workday::data_dir(&app);
     tauri::async_runtime::spawn(async move {
-        let commits = tokio::task::spawn_blocking({
+        // 只取「基线 → 当前 HEAD」之间的新增提交;切分支/改写历史返回 None
+        let diff = tokio::task::spawn_blocking({
             let path = path.clone();
-            move || crate::commands::git::run_git_log(&path, None, None, Some(5), None)
+            let previous = previous.clone();
+            let head = head.clone();
+            move || crate::commands::git::run_git_log_since_head(&path, &previous, &head, 5)
         })
         .await
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
-        if commits.is_empty() {
-            return;
+        .ok();
+        let commits = match diff {
+            Some(Ok(Some(commits))) if !commits.is_empty() => Some(commits),
+            Some(Ok(Some(_))) => None,
+            Some(Ok(None)) => {
+                eprintln!("[notify] {path}: HEAD {head} 不是基线的后代(切分支或改写历史),跳过推送");
+                None
+            }
+            Some(Err(error)) => {
+                eprintln!("[notify] {path}: 读取新增提交失败: {error}");
+                None
+            }
+            None => {
+                eprintln!("[notify] {path}: 读取新增提交的任务异常退出,跳过推送");
+                None
+            }
+        };
+        if let Some(commits) = commits {
+            let language = crate::scheduler::load_language(&data_dir);
+            let message = git_update_message(&language, &name, &branch, &head, &commits);
+            if let Err(error) = dispatch(&app, EVENT_GIT_UPDATE, message).await {
+                eprintln!("[notify] 代码更新通知派发失败: {error}");
+            }
         }
-        let language = crate::scheduler::load_language(&data_dir);
-        let message = git_update_message(&language, &name, &branch, &head, &commits);
-        if let Err(error) = dispatch(&app, EVENT_GIT_UPDATE, message).await {
-            eprintln!("[notify] 代码更新通知派发失败: {error}");
+        // 推进基线(推送成功与否都推进,避免同一批提交反复尝试)
+        if let Some(db) = app.try_state::<Db>() {
+            let conn = db.0.lock().unwrap();
+            if let Err(error) = store_pushed_head(&conn, &path, &head) {
+                eprintln!("[notify] 写入 HEAD 基线失败({path}): {error}");
+            }
         }
     });
 }

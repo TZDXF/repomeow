@@ -11,7 +11,8 @@ defineProps<{ channels: NotifyChannel[]; testingIds: string[] }>();
 const emit = defineEmits<{
   toggle: [channel: NotifyChannel];
   edit: [channel: NotifyChannel];
-  remove: [id: string];
+  /** 发出待删除的渠道对象:父组件要弹确认,需要名称等上下文 */
+  remove: [channel: NotifyChannel];
   test: [id: string];
 }>();
 const { t } = useI18n();
@@ -79,7 +80,7 @@ const { t } = useI18n();
           size="icon"
           class="h-7 w-7 text-destructive hover:text-destructive"
           :title="t('notifyChannel.delete')"
-          @click="emit('remove', c.id)"
+          @click="emit('remove', c)"
         >
           <Trash2 class="h-3.5 w-3.5" />
         </Button>
