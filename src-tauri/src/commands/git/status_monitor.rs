@@ -468,6 +468,8 @@ pub(super) fn emit_project_changed(
 ) {
     let head_sha = head_sha(&target.path);
     let head_changed = observe_head(&target.path, head_sha.clone(), force_head_changed);
+    // 分支名在 status 被移入事件负载前拍下快照,供代码更新通知使用
+    let status_branch = status.branch.clone();
     let _ = app.emit(
         "git://project-changed",
         GitProjectChangedPayload {
@@ -475,7 +477,7 @@ pub(super) fn emit_project_changed(
             name: target.name.clone(),
             path: target.path.clone(),
             status,
-            head_sha,
+            head_sha: head_sha.clone(),
             head_changed,
             auto_pulled,
             pulled_commits,
@@ -483,6 +485,22 @@ pub(super) fn emit_project_changed(
             wiki_auto_update: target.wiki_auto_update,
         },
     );
+    // 通知只针对已登记项目(临时 worktree 的 path 范围没有 name,不建基线也不推送)
+    if let (Some(name), Some(sha)) = (target.name.as_deref(), head_sha.as_deref()) {
+        // 每次检查都尝试播种基线(与 head_changed 无关):只有「观察过一次」的项目
+        // 才会有可比的旧 HEAD,第一次真实更新才不会被播种吞掉。
+        crate::commands::notify::seed_head_baseline(app, &target.path, sha);
+        // HEAD 真的变了才派发代码更新通知;差集为空/非后代(切分支)由 notify 内部跳过
+        if head_changed {
+            crate::commands::notify::spawn_git_update(
+                app,
+                name,
+                &target.path,
+                status_branch.as_deref(),
+                sha,
+            );
+        }
+    }
 }
 
 pub(super) fn target_for_path(app: &AppHandle, path: &str) -> GitCheckTarget {

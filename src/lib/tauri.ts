@@ -51,6 +51,8 @@ const GENERIC_DETAIL_CODES = new Set([
   "agent_prompt_failed",
   // 内嵌终端进程启动失败:message 携带底层 OS 错误(如 shell 路径不存在)
   "terminal_spawn_failed",
+  // 通知渠道:文案只有「通知发送失败」,message 里的飞书业务码 / HTTP 状态是排障关键
+  "notify_send_failed",
   // GitHub CLI:i18n 文案只有「gh 调用失败 / 返回内容无法解析」,
   // message 里带退出码与 stderr 尾部(账号仓库列表加载失败时尤其需要)
   "gh_cli_command_failed",

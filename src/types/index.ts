@@ -2,6 +2,7 @@ export * from "./ai-assets";
 export * from "./files";
 export * from "./git";
 export * from "./java";
+export * from "./notify";
 export * from "./open";
 export * from "./overview";
 export * from "./project";

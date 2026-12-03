@@ -191,6 +191,14 @@ pub enum ErrorCode {
     ScheduleNotFound,
     SchedulerNoCommits,
 
+    // ── 通知渠道 ──────────────────────────────────────────────────────
+    /// 渠道配置无效(缺 id、webhook 不是 http(s)、渠道类型不支持;message 携带片段)
+    NotifyChannelInvalid,
+    /// 渠道不存在(已删除或被其它窗口移除)
+    NotifyChannelNotFound,
+    /// 投递失败(HTTP 非 2xx 或飞书业务码非 0;message 携带已脱敏的详情)
+    NotifySendFailed,
+
     // ── AI ────────────────────────────────────────────────────────────
     AiNotConfigured,
     /// 传输层失败(DNS、拒绝连接、证书、代理等无 status 的错误)
@@ -361,6 +369,10 @@ impl ErrorCode {
             // 定时任务
             Self::ScheduleNotFound => "schedule_not_found",
             Self::SchedulerNoCommits => "scheduler_no_commits",
+            // 通知渠道
+            Self::NotifyChannelInvalid => "notify_channel_invalid",
+            Self::NotifyChannelNotFound => "notify_channel_not_found",
+            Self::NotifySendFailed => "notify_send_failed",
             // AI
             Self::AiNotConfigured => "ai_not_configured",
             Self::AiRequestFailed => "ai_request_failed",

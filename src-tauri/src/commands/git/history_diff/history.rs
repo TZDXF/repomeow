@@ -100,6 +100,60 @@ pub(crate) fn run_git_log(
     Ok(commits)
 }
 
+/// 读取「上次已推送 HEAD → 当前 HEAD」之间的新增提交(最多 max_count 条,时间倒序)。
+///
+/// 用途:通知渠道判断是否真的有代码更新。只有「上次 HEAD 是当前 HEAD 的祖先」
+/// (同一历史线向前推进:拉取到新提交、本地提交、快进合并)时才算更新并返回新提交;
+/// 切分支、强推改写历史等纯 HEAD 移动返回 None,调用方据此不推送。
+/// 非 git 仓库 / 版本号无法解析同样返回 None(视为没有可推送的新提交)。
+pub(crate) fn run_git_log_since_head(
+    path: &str,
+    previous_head: &str,
+    current_head: &str,
+    max_count: u32,
+) -> AppResult<Option<Vec<GitCommitInfo>>> {
+    let Some(repo) = open_repo(path)? else {
+        return Ok(None);
+    };
+    let Ok(previous) = repo.revparse_single(previous_head).map(|o| o.id()) else {
+        return Ok(None);
+    };
+    let Ok(current) = repo.revparse_single(current_head).map(|o| o.id()) else {
+        return Ok(None);
+    };
+    // 同一提交、或历史线已切换(上次 HEAD 不再是祖先)→ 没有「新增提交」
+    if previous == current || repo.merge_base(previous, current).ok() != Some(previous) {
+        return Ok(None);
+    }
+    let mut walk = repo
+        .revwalk()
+        .map_err(|e| AppError::coded(ErrorCode::GitLogFailed, e.to_string()))?;
+    walk.push(current)
+        .and_then(|_| walk.hide(previous))
+        .map_err(|e| AppError::coded(ErrorCode::GitLogFailed, e.to_string()))?;
+    walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)
+        .map_err(|e| AppError::coded(ErrorCode::GitLogFailed, e.to_string()))?;
+
+    let limit = max_count.max(1) as usize;
+    let mut commits = Vec::new();
+    for oid in walk.flatten() {
+        let Ok(commit) = repo.find_commit(oid) else {
+            continue;
+        };
+        let author_sig = commit.author();
+        commits.push(GitCommitInfo {
+            hash: short_hash(&commit),
+            author: author_sig.name().unwrap_or_default().to_string(),
+            date: format_git_time(author_sig.when()),
+            subject: commit.summary().ok().flatten().unwrap_or_default().to_string(),
+        });
+        if commits.len() >= limit {
+            break;
+        }
+    }
+    Ok(Some(commits))
+}
+
 /// 读取提交图谱数据(含合并提交与引用装饰),按拓扑序流式输出,支持全量历史。
 /// 拓扑排序保证子提交先于父提交,是前端泳道布局的前提;
 /// 非 git 仓库或尚无提交时仅推送一个 done 批次而非报错。
