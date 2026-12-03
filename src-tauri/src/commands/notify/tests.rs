@@ -68,9 +68,31 @@ fn payload_is_interactive_card_with_signature_only_when_secret_set() {
     assert!(unsigned.get("sign").is_none());
     assert!(unsigned.get("timestamp").is_none());
 
+    // 卡片 2.0 的 update_multi 必须为 true:false 会被飞书以业务码 11246 拒绝
+    // (真实群实测 `ErrMsg: update_multi is false`,HTTP 仍 200,表现为全部投递失败)
+    assert_eq!(unsigned["card"]["config"]["update_multi"], true);
+
     let signed = feishu::build_payload("abc123", 1700000000, &message);
     assert_eq!(signed["timestamp"], "1700000000");
     assert_eq!(signed["sign"], feishu::sign(1700000000, "abc123"));
+}
+
+/// F8(真机验收阻塞缺陷)的钉:卡片 2.0 的 `config.update_multi` 必须为 true。
+/// 传 false 时飞书自定义机器人返回 HTTP 200 + 业务码 11246
+/// (`ErrMsg: update_multi is false;`),test / git_update / report 三种事件共用
+/// 同一个 `build_payload`,会一起变成 100% 投递失败。
+#[test]
+fn payload_update_multi_must_be_true() {
+    let message = NotifyMessage {
+        title: "标题".into(),
+        template: "blue".into(),
+        markdown: "正文".into(),
+    };
+    let payload = feishu::build_payload("", 1, &message);
+    assert_eq!(
+        payload["card"]["config"]["update_multi"], true,
+        "update_multi=false 会被飞书以业务码 11246 拒绝"
+    );
 }
 
 #[test]
@@ -177,7 +199,10 @@ async fn send_message_posts_signed_card_and_parses_success() {
         id: "c-local".into(),
         name: "本地回环".into(),
         kind: KIND_FEISHU.into(),
-        webhook_url: format!("http://127.0.0.1:{}/open-apis/bot/v2/hook/local", addr.port()),
+        webhook_url: format!(
+            "http://127.0.0.1:{}/open-apis/bot/v2/hook/local",
+            addr.port()
+        ),
         secret: "local-secret".into(),
         enabled: true,
         events: vec![EVENT_GIT_UPDATE.to_string()],
@@ -194,13 +219,25 @@ async fn send_message_posts_signed_card_and_parses_success() {
     assert_eq!(result.http_status, Some(200));
 
     let (head, body) = server.join().unwrap();
-    assert!(head.starts_with("POST /open-apis/bot/v2/hook/local HTTP/1.1"), "{head}");
-    assert!(head.to_ascii_lowercase().contains("content-type: application/json"));
+    assert!(
+        head.starts_with("POST /open-apis/bot/v2/hook/local HTTP/1.1"),
+        "{head}"
+    );
+    assert!(head
+        .to_ascii_lowercase()
+        .contains("content-type: application/json"));
     let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(payload["msg_type"], "interactive");
-    assert_eq!(payload["card"]["header"]["title"]["content"], "📦 RepoMeow 代码更新");
+    assert_eq!(
+        payload["card"]["header"]["title"]["content"],
+        "📦 RepoMeow 代码更新"
+    );
     // 开启签名校验时请求体必须带 timestamp/sign,且签名与算法一致
-    let timestamp = payload["timestamp"].as_str().unwrap().parse::<i64>().unwrap();
+    let timestamp = payload["timestamp"]
+        .as_str()
+        .unwrap()
+        .parse::<i64>()
+        .unwrap();
     assert_eq!(payload["sign"], feishu::sign(timestamp, "local-secret"));
 }
 
@@ -472,7 +509,10 @@ fn decide_git_update_seeds_first_and_compares_afterwards() {
     // 模拟用户首次使用路径:观察(A)→ 播种;拉取到 B → 比较(第一次更新就推)
     let mut baseline: Option<String> = None;
     let observed = "sha-a";
-    assert_eq!(decide_git_update(baseline.as_deref(), observed), GitUpdateDecision::Seed);
+    assert_eq!(
+        decide_git_update(baseline.as_deref(), observed),
+        GitUpdateDecision::Seed
+    );
     baseline = Some(observed.to_string());
     // 同一 HEAD 的重复观察不推
     assert_eq!(
@@ -585,9 +625,11 @@ fn since_head_only_reports_commits_on_the_same_history_line() {
     )
     .unwrap()
     .is_none());
-    assert!(crate::commands::git::run_git_log_since_head(&path, "not-a-sha", &b.to_string(), 5)
-        .unwrap()
-        .is_none());
+    assert!(
+        crate::commands::git::run_git_log_since_head(&path, "not-a-sha", &b.to_string(), 5)
+            .unwrap()
+            .is_none()
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&empty);

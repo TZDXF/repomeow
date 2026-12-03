@@ -48,7 +48,11 @@ pub(crate) fn build_payload(secret: &str, timestamp: i64, message: &NotifyMessag
         "msg_type": "interactive",
         "card": {
             "schema": "2.0",
-            "config": { "update_multi": false },
+            // 卡片 2.0 的 update_multi 必须为 true:自定义机器人 webhook 传 false 会被
+            // 飞书以业务码 11246 拒绝(`ErrMsg: update_multi is false`),HTTP 仍为 200,
+            // 表现为「所有通知 100% 投递失败」。这里显式写 true 以固定意图,
+            // 由 `payload_update_multi_must_be_true` 单测钉住。
+            "config": { "update_multi": true },
             "header": {
                 "title": { "tag": "plain_text", "content": message.title },
                 "template": message.template,
