@@ -2,7 +2,10 @@
 //!
 //! - 渠道与订阅事件存 `notify_channels`,投递记录存 `notify_log`(仅保留最近若干条)
 //! - 事件订阅:
-//!   - `git_update`:Git 检查循环发现项目 HEAD 变化(拉取到新提交等)时触发
+//!   - `git_update`:「跟踪更新」在后台检查中快进拉取成功、且基线到 HEAD 有新增提交时触发
+//!     (手动 pull / 本地提交 / 切分支 / 合并只推进基线,不推送)
+//!   - `wiki_update`:Wiki 自动增量更新完成且确有页面更新时触发
+//!   - `app_update`:应用自身检测到新版本时推送该版本更新日志(同版本只推一次)
 //!   - `report`:定时日报/周报落库后触发;`test` 为设置页的测试发送
 //! - 投递失败只写记录与 stderr,不影响报告生成与 Git 检查主流程
 //! - webhook 地址与签名密钥都是凭据:不出现在错误串与投递记录里(见 `scrub`)
@@ -23,8 +26,12 @@ use crate::db::Db;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::GitCommitInfo;
 
-/// 项目代码更新事件
+/// 项目代码更新事件(仅限「跟踪更新」在后台拉取到的更新)
 pub(crate) const EVENT_GIT_UPDATE: &str = "git_update";
+/// Wiki 自动增量更新完成事件
+pub(crate) const EVENT_WIKI_UPDATE: &str = "wiki_update";
+/// 应用自身新版本事件(附带该版本更新日志)
+pub(crate) const EVENT_APP_UPDATE: &str = "app_update";
 /// 日报/周报生成事件
 pub(crate) const EVENT_REPORT: &str = "report";
 /// 设置页测试发送(不参与订阅匹配)
@@ -35,6 +42,10 @@ const KIND_FEISHU: &str = "feishu";
 const MAX_LOG_ROWS: usize = 200;
 /// webhook 投递超时:后台通知不能长时间挂住调度/检查循环
 const SEND_TIMEOUT_SECS: u64 = 15;
+/// 新版本去重状态在 `notify_state` 的 key,值为最后推送过的版本号
+const APP_UPDATE_STATE_KEY: &str = "app_update";
+/// Wiki 更新消息里最多列出的页面标题数
+const WIKI_UPDATE_PAGE_PREVIEW: usize = 8;
 
 // ── 类型 ───────────────────────────────────────────────────────────────
 
@@ -107,6 +118,13 @@ pub struct NotifySendResult {
     pub http_status: Option<i64>,
     /// 排障详情(已脱敏),成功时为 "success" 或飞书返回的 msg
     pub detail: String,
+}
+
+/// 「按需推送一次」类事件(如应用新版本)的返回:同版本已推过时 `sent = false`
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotifySentResult {
+    pub sent: bool,
 }
 
 /// 一条待投递的消息(标题 + 卡片标题色 + Markdown 正文)
@@ -334,12 +352,20 @@ pub(crate) fn write_channels(
 }
 
 /// 只保留已知事件类型并去重(顺序按常量表)
+///
+/// 前端新增的事件类型必须出现在这里:漏加会在保存渠道时被静默过滤掉,
+/// 表现为「设置页勾选了但永远收不到」。
 pub(crate) fn normalize_events(events: &[String]) -> Vec<String> {
-    [EVENT_GIT_UPDATE, EVENT_REPORT]
-        .into_iter()
-        .filter(|known| events.iter().any(|event| event == known))
-        .map(str::to_string)
-        .collect()
+    [
+        EVENT_GIT_UPDATE,
+        EVENT_WIKI_UPDATE,
+        EVENT_APP_UPDATE,
+        EVENT_REPORT,
+    ]
+    .into_iter()
+    .filter(|known| events.iter().any(|event| event == known))
+    .map(str::to_string)
+    .collect()
 }
 
 pub(crate) fn insert_log(
@@ -617,6 +643,93 @@ pub(crate) fn git_update_message(
     }
 }
 
+/// Wiki 自动增量更新完成消息:项目名 + 更新页数 + 前若干页标题
+pub(crate) fn wiki_update_message(
+    language: &str,
+    project_name: &str,
+    pages: &[String],
+) -> NotifyMessage {
+    let count = pages.len();
+    let mut lines: Vec<String> = Vec::new();
+    if is_en(language) {
+        lines.push(format!("**Pages updated** {count}"));
+    } else {
+        lines.push(format!("**更新页数** {count}"));
+    }
+    lines.push(String::new());
+    let preview = pages.len().min(WIKI_UPDATE_PAGE_PREVIEW);
+    for page in pages.iter().take(preview) {
+        lines.push(format!("- {page}"));
+    }
+    if count > preview {
+        if is_en(language) {
+            lines.push(format!("- …and {} more", count - preview));
+        } else {
+            lines.push(format!("- ……另有 {} 页", count - preview));
+        }
+    }
+    NotifyMessage {
+        title: if is_en(language) {
+            format!("📚 {project_name} wiki updated")
+        } else {
+            format!("📚 {project_name} Wiki 已更新")
+        },
+        template: "turquoise".into(),
+        markdown: lines.join("\n"),
+    }
+}
+
+/// 应用自身新版本消息:旧→新版本号 + 该版本更新日志
+///
+/// 更新日志的长度截断统一由 `feishu::truncate_markdown` 做,这里不再自己截。
+pub(crate) fn app_update_message(
+    language: &str,
+    version: &str,
+    current_version: &str,
+    notes: &str,
+) -> NotifyMessage {
+    let from = if current_version.trim().is_empty() {
+        "-"
+    } else {
+        current_version.trim()
+    };
+    let notes = notes.trim();
+    let mut lines: Vec<String> = Vec::new();
+    if is_en(language) {
+        lines.push(format!("**Version** {from} → {version}"));
+        lines.push(String::new());
+        if !notes.is_empty() {
+            lines.push("**Release notes**".to_string());
+            lines.push(String::new());
+            lines.push(notes.to_string());
+        }
+    } else {
+        lines.push(format!("**版本** {from} → {version}"));
+        lines.push(String::new());
+        if !notes.is_empty() {
+            lines.push("**更新日志**".to_string());
+            lines.push(String::new());
+            lines.push(notes.to_string());
+        }
+    }
+    if notes.is_empty() {
+        if is_en(language) {
+            lines.push("This release has no release notes.".to_string());
+        } else {
+            lines.push("该版本未提供更新日志。".to_string());
+        }
+    }
+    NotifyMessage {
+        title: if is_en(language) {
+            format!("🚀 RepoMeow {version} released")
+        } else {
+            format!("🚀 RepoMeow {version} 已发布")
+        },
+        template: "violet".into(),
+        markdown: lines.join("\n"),
+    }
+}
+
 /// 日报/周报消息:任务名 + 覆盖区间 + 项目 + 报告正文
 pub(crate) fn report_message(
     language: &str,
@@ -656,35 +769,44 @@ fn pushed_head_key(path: &str) -> String {
     format!("head:{}", crate::path_util::clean_str(path))
 }
 
-/// 读取上次已推送(或上次观察)的 HEAD。
+/// 读取 `notify_state` 里的一个键值。
 ///
-/// 读失败(如旧库缺 `notify_state` 表)按「没有基线」处理并记日志:通知是旁路功能,
+/// 读失败(如旧库缺 `notify_state` 表)按「没有记录」处理并记日志:通知是旁路功能,
 /// 不能让一次 schema 意外把它变成永久静默失效。
-pub(crate) fn load_pushed_head(conn: &Connection, path: &str) -> Option<String> {
+fn load_state(conn: &Connection, key: &str) -> Option<String> {
     match conn
         .query_row(
             "SELECT value FROM notify_state WHERE key = ?1",
-            params![pushed_head_key(path)],
+            params![key],
             |row| row.get::<_, String>(0),
         )
         .optional()
     {
         Ok(value) => value,
         Err(error) => {
-            eprintln!("[notify] 读取 HEAD 基线失败({path}),按无基线处理: {error}");
+            eprintln!("[notify] 读取通知状态失败({key}),按无记录处理: {error}");
             None
         }
     }
 }
 
-/// 记录当前 HEAD 为基线(无新提交时也推进,避免下一次把同一批提交当成新增)
-pub(crate) fn store_pushed_head(conn: &Connection, path: &str, head: &str) -> AppResult<()> {
+fn store_state(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
     conn.execute(
         "INSERT INTO notify_state (key, value, updated_at) VALUES (?1, ?2, ?3)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        params![pushed_head_key(path), head, crate::time_util::now_ts()],
+        params![key, value, crate::time_util::now_ts()],
     )?;
     Ok(())
+}
+
+/// 读取上次已推送(或上次观察)的 HEAD
+pub(crate) fn load_pushed_head(conn: &Connection, path: &str) -> Option<String> {
+    load_state(conn, &pushed_head_key(path))
+}
+
+/// 记录当前 HEAD 为基线(无新提交时也推进,避免下一次把同一批提交当成新增)
+pub(crate) fn store_pushed_head(conn: &Connection, path: &str, head: &str) -> AppResult<()> {
+    store_state(conn, &pushed_head_key(path), head)
 }
 
 /// 代码更新通知的决策(纯函数,不依赖 AppHandle,便于钉住「播种 vs 推送」顺序)。
@@ -725,12 +847,45 @@ pub(crate) fn seed_head_baseline(app: &AppHandle, path: &str, head: &str) {
     }
 }
 
+/// 观察到一次 HEAD 变化后的动作(纯函数,便于钉住推送策略,不依赖 AppHandle)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GitUpdateAction {
+    /// 首次观察:只播种基线
+    Seed,
+    /// 同一 HEAD:什么也不做
+    None,
+    /// 用户自己操作(手动 pull/本地提交/切分支/合并)带来的变化:只推进基线,不推送
+    AdvanceBaseline,
+    /// 「跟踪更新」快进拉取成功带来的变化:推进基线并推送新增提交
+    PushAndAdvance,
+}
+
+/// 推送策略:`auto_pulled` 才是「跟踪更新拉取到东西」的判据。
+///
+/// 不能退化成看项目的 `auto_pull` 开关——开关开着但本次没拉取到东西
+/// (差集为空/无法快进)时同样不推。
+pub(crate) fn plan_git_update(
+    previous: Option<&str>,
+    head: &str,
+    auto_pulled: bool,
+) -> GitUpdateAction {
+    match decide_git_update(previous, head) {
+        GitUpdateDecision::Seed => GitUpdateAction::Seed,
+        GitUpdateDecision::Unchanged => GitUpdateAction::None,
+        GitUpdateDecision::Compare if !auto_pulled => GitUpdateAction::AdvanceBaseline,
+        GitUpdateDecision::Compare => GitUpdateAction::PushAndAdvance,
+    }
+}
+
 /// Git 检查发现 HEAD 变化后派发代码更新通知(异步,不阻塞检查循环)。
 ///
 /// 「代码更新」的判定不看 `head_changed`(那个标志给前端做「首见即刷新」,重启后
 /// 首次观察、切分支也会为真),而是与持久化的「上次已推送 HEAD」比较:
 /// - 没有基线(首次观察 / 重启后首次观察)→ 只播种基线,不推送;
-/// - 基线是当前 HEAD 的祖先(拉取/本地提交/快进合并)→ 推送新增提交差集;
+/// - 本次不是「跟踪更新」快进拉取成功带来的变化(`auto_pulled == false`,
+///   即手动 pull / 本地提交 / 切分支 / 合并)→ 只推进基线,不推送
+///   (用户自己的操作不需要再重复告知,也不该攒到下一次后台拉取时一起推);
+/// - 跟踪更新拉取成功且基线是当前 HEAD 的祖先 → 推送新增提交差集;
 /// - 切分支、强推改写历史(基线不是祖先)→ 不推送;无新增提交同样不推。
 ///
 /// 无论是否推送,都推进基线到当前 HEAD:否则切分支后基线永远停在旧分支,
@@ -741,6 +896,7 @@ pub(crate) fn spawn_git_update(
     path: &str,
     branch: Option<&str>,
     head: &str,
+    auto_pulled: bool,
 ) {
     // 同步读写 SQLite 基线(短促,不跨 await)
     let previous = {
@@ -748,18 +904,18 @@ pub(crate) fn spawn_git_update(
         let conn = db.0.lock().unwrap();
         load_pushed_head(&conn, path)
     };
-    match decide_git_update(previous.as_deref(), head) {
-        // 正常路径不会到这里(emit_project_changed 每次都先播种);兜底播种不推送
-        GitUpdateDecision::Seed => {
+    match plan_git_update(previous.as_deref(), head, auto_pulled) {
+        // 首次观察播种;用户自己操作带来的变化只推进基线——两者都不推送
+        GitUpdateAction::Seed | GitUpdateAction::AdvanceBaseline => {
             let db = app.state::<Db>();
             let conn = db.0.lock().unwrap();
             if let Err(error) = store_pushed_head(&conn, path, head) {
-                eprintln!("[notify] 播种 HEAD 基线失败({path}): {error}");
+                eprintln!("[notify] 推进 HEAD 基线失败({path}): {error}");
             }
             return;
         }
-        GitUpdateDecision::Unchanged => return,
-        GitUpdateDecision::Compare => {}
+        GitUpdateAction::None => return,
+        GitUpdateAction::PushAndAdvance => {}
     }
     let Some(previous) = previous else {
         return;
@@ -812,6 +968,68 @@ pub(crate) fn spawn_git_update(
             }
         }
     });
+}
+
+/// 新版本是否需要推送(纯函数):同版本已推过就跳过
+pub(crate) fn should_push_app_update(previous: Option<&str>, version: &str) -> bool {
+    previous != Some(version)
+}
+
+/// Wiki 自动增量更新完成后派发通知(无更新页调用方不应调用,这里再兜一次底)
+pub(crate) async fn notify_wiki_update(app: &AppHandle, project_name: &str, pages: &[String]) {
+    if pages.is_empty() {
+        return;
+    }
+    let data_dir = crate::workday::data_dir(app);
+    let language = crate::scheduler::load_language(&data_dir);
+    let message = wiki_update_message(&language, project_name, pages);
+    if let Err(error) = dispatch(app, EVENT_WIKI_UPDATE, message).await {
+        eprintln!("[notify] Wiki 更新通知派发失败: {error}");
+    }
+}
+
+/// 应用自身检测到新版本时推送该版本的更新日志(前后端唯一入口)。
+///
+/// 去重靠 `notify_state` 的 `app_update` 键(值为最后推送过的版本号):每小时静默检查、
+/// 手动检查与重启都不会重复推送同一版本。
+#[tauri::command]
+pub async fn notify_app_update(
+    app: AppHandle,
+    db: State<'_, Db>,
+    version: String,
+    current_version: String,
+    notes: String,
+) -> AppResult<NotifySentResult> {
+    let version = version.trim().to_string();
+    // 版本号为空时不推:无法去重,也可能只是前端拿到了不完整数据
+    if version.is_empty() {
+        return Ok(NotifySentResult { sent: false });
+    }
+    {
+        let conn = db.0.lock().unwrap();
+        if !should_push_app_update(load_state(&conn, APP_UPDATE_STATE_KEY).as_deref(), &version) {
+            return Ok(NotifySentResult { sent: false });
+        }
+    }
+    let data_dir = crate::workday::data_dir(&app);
+    let language = crate::scheduler::load_language(&data_dir);
+    let message = app_update_message(&language, &version, &current_version, &notes);
+    let sent = match dispatch(&app, EVENT_APP_UPDATE, message).await {
+        Ok(sent) => sent > 0,
+        Err(error) => {
+            eprintln!("[notify] 新版本通知派发失败: {error}");
+            false
+        }
+    };
+    // 投递成功与否都记下版本号:通知是旁路,渠道长期不可用时不该每次检查都重试刷日志;
+    // 下一个版本仍会正常推送
+    {
+        let conn = db.0.lock().unwrap();
+        if let Err(error) = store_state(&conn, APP_UPDATE_STATE_KEY, &version) {
+            eprintln!("[notify] 记录已推送版本失败: {error}");
+        }
+    }
+    Ok(NotifySentResult { sent })
 }
 
 /// 定时报告生成后派发日报/周报通知(在 scheduler 里 await,写清投递记录)

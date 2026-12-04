@@ -490,7 +490,8 @@ pub(super) fn emit_project_changed(
         // 每次检查都尝试播种基线(与 head_changed 无关):只有「观察过一次」的项目
         // 才会有可比的旧 HEAD,第一次真实更新才不会被播种吞掉。
         crate::commands::notify::seed_head_baseline(app, &target.path, sha);
-        // HEAD 真的变了才派发代码更新通知;差集为空/非后代(切分支)由 notify 内部跳过
+        // HEAD 真的变了才派发代码更新通知;其中只有「跟踪更新」快进拉取成功带来的变化
+        // 才推送,手动 pull / 本地提交 / 切分支 / 合并只推进基线(见 spawn_git_update)
         if head_changed {
             crate::commands::notify::spawn_git_update(
                 app,
@@ -498,6 +499,7 @@ pub(super) fn emit_project_changed(
                 &target.path,
                 status_branch.as_deref(),
                 sha,
+                auto_pulled,
             );
         }
     }

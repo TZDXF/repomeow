@@ -74,6 +74,10 @@ export function eventLabelKey(event: string): string {
   switch (event) {
     case "git_update":
       return "notifyChannel.eventGitUpdate";
+    case "wiki_update":
+      return "notifyChannel.eventWikiUpdate";
+    case "app_update":
+      return "notifyChannel.eventAppUpdate";
     case "report":
       return "notifyChannel.eventReport";
     case "test":

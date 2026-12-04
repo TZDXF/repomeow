@@ -40,6 +40,16 @@ const events = computed<{ value: NotifyEvent; labelKey: string; hintKey: string 
     hintKey: "notifyChannel.eventGitUpdateHint",
   },
   {
+    value: "wiki_update",
+    labelKey: "notifyChannel.eventWikiUpdate",
+    hintKey: "notifyChannel.eventWikiUpdateHint",
+  },
+  {
+    value: "app_update",
+    labelKey: "notifyChannel.eventAppUpdate",
+    hintKey: "notifyChannel.eventAppUpdateHint",
+  },
+  {
     value: "report",
     labelKey: "notifyChannel.eventReport",
     hintKey: "notifyChannel.eventReportHint",

@@ -1172,7 +1172,7 @@ export default {
   },
   notifyChannel: {
     title: "通知渠道",
-    description: "把项目代码更新与日报周报推送到飞书群聊",
+    description: "把项目代码更新、Wiki 更新、应用新版本与日报周报推送到飞书群聊",
     create: "新建渠道",
     edit: "编辑渠道",
     delete: "删除渠道",
@@ -1197,7 +1197,11 @@ export default {
     eventsLabel: "推送内容",
     eventGitUpdate: "项目代码更新",
     eventGitUpdateHint:
-      "Git 更新检查发现项目有新增提交时推送本次新增提交摘要(切分支等无新增不推;项目首次只记录基线)",
+      "仅在「跟踪更新」后台检查拉取到新提交时推送(手动拉取、本地提交、切分支、合并不推;项目首次只记录基线)",
+    eventWikiUpdate: "Wiki 更新完成",
+    eventWikiUpdateHint: "Wiki 自动增量更新完成且确有页面更新时推送,含项目名与更新页数",
+    eventAppUpdate: "应用新版本",
+    eventAppUpdateHint: "RepoMeow 检测到新版本时推送该版本号与更新日志(同一版本只推一次)",
     eventReport: "日报/周报",
     eventReportHint: "定时日报/周报生成后推送报告正文",
     eventsRequired: "至少选择一项推送内容",
