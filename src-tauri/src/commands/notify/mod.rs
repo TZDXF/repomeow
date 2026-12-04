@@ -143,7 +143,6 @@ impl ChannelKind {
         )
     }
 
-
     /// 该 kind 的 `options` 白名单 key
     pub(crate) fn option_keys(self) -> &'static [&'static str] {
         match self {
@@ -582,6 +581,10 @@ fn validate_channel(
 ///
 /// 密钥语义与 `update_account` 一致:`secret` 为空表示保留原密钥,
 /// `clear_secret` 为 true 表示显式清除。
+///
+/// 不变量(服务端强制,不只靠前端):**kind 变了就不继承旧凭据**。
+/// 不同渠道的凭据互不相容(飞书签名密钥当成 telegram bot token 只会在投递时报鉴权失败),
+/// 所以「留空=保留」只在同一 kind 内生效。
 pub(crate) fn write_channels(
     conn: &mut Connection,
     inputs: &[NotifyChannelInput],
@@ -598,19 +601,34 @@ pub(crate) fn write_channels(
     }
 
     // 校验需要「已存密钥」判断留空语义,先读一次
-    let existing: HashMap<String, String> = list_channels(conn)?
+    let existing: HashMap<String, (String, String)> = list_channels(conn)?
         .into_iter()
-        .map(|(channel, _, _)| (channel.id, channel.secret))
+        .map(|(channel, _, _)| (channel.id, (channel.kind, channel.secret)))
         .collect();
 
     // 先校验全部条目,避免写一半再报错
     let mut validated: Vec<(&NotifyChannelInput, ValidatedChannel)> = Vec::new();
     for input in inputs {
         let id = input.id.trim();
+        let kind = ChannelKind::parse(input.kind.trim());
+        // 只有「同 kind 且未清除」才允许继承已存凭据
+        let inheritable = match (kind, existing.get(id)) {
+            (Some(kind), Some((stored_kind, _))) => {
+                ChannelKind::parse(stored_kind) == Some(kind) && !input.clear_secret
+            }
+            _ => false,
+        };
         let effective_secret = if input.clear_secret {
             String::new()
         } else if input.secret.trim().is_empty() {
-            existing.get(id).cloned().unwrap_or_default()
+            if inheritable {
+                existing
+                    .get(id)
+                    .map(|(_, secret)| secret.clone())
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            }
         } else {
             input.secret.trim().to_string()
         };
@@ -886,7 +904,8 @@ pub(crate) async fn send_message(
         }
     };
     // method 目前恒为 POST,仍按描述发请求,新增 GET 类渠道时无需改这里
-    let method = reqwest::Method::from_bytes(built.method.as_bytes()).unwrap_or(reqwest::Method::POST);
+    let method =
+        reqwest::Method::from_bytes(built.method.as_bytes()).unwrap_or(reqwest::Method::POST);
     let mut request = client.request(method, &built.url);
     for (name, value) in &built.headers {
         request = request.header(*name, value);
@@ -973,38 +992,92 @@ pub(crate) fn parse_response(
     }
 }
 
-/// 每种 kind 的正文长度上限(字符数,按渠道官方体积限制留余量)
-pub(crate) fn max_markdown_chars(kind: ChannelKind) -> usize {
-    match kind {
-        ChannelKind::Feishu => feishu::MAX_MARKDOWN_CHARS,
-        // 企业微信 markdown 内容上限 4096 字节,按保守字符数留余量
-        ChannelKind::Wecom => 4000,
-        ChannelKind::Dingtalk => 18000,
-        ChannelKind::Wechat => 8000,
-        ChannelKind::Qq => 2000,
-        ChannelKind::Telegram => 4000,
-        ChannelKind::Slack => 39000,
-        ChannelKind::Discord => 1900,
-        ChannelKind::Bark => 3000,
-        ChannelKind::Ntfy => 3800,
-        ChannelKind::Gotify => 8000,
-        ChannelKind::Generic => 8000,
+/// 正文长度上限的计量方式。
+///
+/// 渠道的体积限制分两类:按字符计数(Telegram / Discord / Slack)与按 UTF-8 字节
+/// 计数(企业微信 / ntfy / 钉钉)。中文 UTF-8 是 3 字节/字,把字节限制当字符限制用
+/// 会让「1500 字以上的中文日报」必被服务端拒绝(缺陷 F2)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkdownLimit {
+    /// 按字符数限制
+    Chars(usize),
+    /// 按 UTF-8 字节数限制
+    Bytes(usize),
+}
+
+impl MarkdownLimit {
+    /// 上限总量(单位由变体决定)
+    pub(crate) fn total(self) -> usize {
+        match self {
+            MarkdownLimit::Chars(total) | MarkdownLimit::Bytes(total) => total,
+        }
+    }
+
+    /// 按本限制的计量方式测量文本
+    pub(crate) fn measure(self, text: &str) -> usize {
+        match self {
+            MarkdownLimit::Chars(_) => text.chars().count(),
+            MarkdownLimit::Bytes(_) => text.len(),
+        }
     }
 }
 
-/// 按字符截断(避免切碎 UTF-8),并附中英双语提示
-pub(crate) fn truncate_markdown(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
+/// 每种 kind 的正文长度上限(含截断提示语本身),按渠道官方限制留余量
+pub(crate) fn markdown_limit(kind: ChannelKind) -> MarkdownLimit {
+    match kind {
+        ChannelKind::Feishu => MarkdownLimit::Chars(feishu::MAX_MARKDOWN_CHARS),
+        // 企业微信 markdown content 上限 4096 字节
+        ChannelKind::Wecom => MarkdownLimit::Bytes(4096),
+        // 钉钉 markdown text 按字节计;官方上限待核实,取保守 18000 字节
+        ChannelKind::Dingtalk => MarkdownLimit::Bytes(18000),
+        ChannelKind::Wechat => MarkdownLimit::Chars(8000),
+        ChannelKind::Qq => MarkdownLimit::Chars(2000),
+        // Telegram text 上限 4096 字符,留出与标题拼接的余量
+        ChannelKind::Telegram => MarkdownLimit::Chars(4000),
+        ChannelKind::Slack => MarkdownLimit::Chars(39000),
+        // Discord content 上限 2000 字符
+        ChannelKind::Discord => MarkdownLimit::Chars(2000),
+        ChannelKind::Bark => MarkdownLimit::Chars(3000),
+        // ntfy 默认 message-size-limit 为 4096 字节
+        ChannelKind::Ntfy => MarkdownLimit::Bytes(4096),
+        ChannelKind::Gotify => MarkdownLimit::Chars(8000),
+        ChannelKind::Generic => MarkdownLimit::Chars(8000),
+    }
+}
+
+/// 按上限截断并在字符边界收尾,同时附中英双语提示语。
+///
+/// 截断提示语**计入**上限(`reserved` 是同一消息里标题等其它内容已占用的额度),
+/// 避免「截断后仍然超限」:旧实现按字符截断 4000 字的中文正文是 12000 字节,
+/// 超过企业微信 4096 字节上限。
+pub(crate) fn truncate_markdown(text: &str, limit: MarkdownLimit, reserved: usize) -> String {
+    let total = limit.total();
+    if limit.measure(text) + reserved <= total {
         return text.to_string();
     }
-    let mut truncated: String = text.chars().take(max_chars).collect();
+    let suffix = limit.measure(TRUNCATION_SUFFIX);
+    let budget = total.saturating_sub(suffix.saturating_add(reserved));
+    let mut truncated = String::new();
+    let mut used = 0usize;
+    for ch in text.chars() {
+        // 按字节计量时用字符宽度累加:永远落在 UTF-8 字符边界上,不会切碎多字节字符
+        let width = match limit {
+            MarkdownLimit::Chars(_) => 1,
+            MarkdownLimit::Bytes(_) => ch.len_utf8(),
+        };
+        if used + width > budget {
+            break;
+        }
+        used += width;
+        truncated.push(ch);
+    }
     truncated.push_str(TRUNCATION_SUFFIX);
     truncated
 }
 
-/// 按 kind 取上限后截断
+/// 按 kind 取上限后截断(不预留标题额度)
 pub(crate) fn truncate_for(kind: ChannelKind, text: &str) -> String {
-    truncate_markdown(text, max_markdown_chars(kind))
+    truncate_markdown(text, markdown_limit(kind), 0)
 }
 
 // ── 请求/响应通用工具(各 kind 子模块复用) ────────────────────────────

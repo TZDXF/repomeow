@@ -6,8 +6,8 @@ use serde_json::json;
 
 use super::{
     business_result, deliver_result, http_ok, invalid, json_code, json_message, json_request,
-    parse_json, path_encode, text_request, truncate_for, BuiltRequest, ChannelKind, NotifyChannel,
-    NotifyMessage, NotifySendResult,
+    markdown_limit, parse_json, path_encode, text_request, truncate_for, truncate_markdown,
+    BuiltRequest, ChannelKind, NotifyChannel, NotifyMessage, NotifySendResult,
 };
 
 fn credential(channel: &NotifyChannel) -> Result<&str, crate::error::AppError> {
@@ -18,12 +18,17 @@ fn credential(channel: &NotifyChannel) -> Result<&str, crate::error::AppError> {
     Ok(secret)
 }
 
-/// 「标题 + 空行 + 正文」拼成纯文本(不支持 Markdown 的渠道用)
+/// 「标题 + 空行 + 正文」拼成纯文本(不支持 Markdown 的渠道用)。
+///
+/// Telegram 的 `text` 与 ntfy 的 body 都是**整条消息**计入上限,所以标题与空行也占额度,
+/// 截断时必须把它们预留出来,否则拼接后仍会超限。
 fn plain_text(message: &NotifyMessage, kind: ChannelKind) -> String {
+    let limit = markdown_limit(kind);
+    let reserved = limit.measure(&message.title) + 2;
     format!(
         "{}\n\n{}",
         message.title,
-        truncate_for(kind, &message.markdown)
+        truncate_markdown(&message.markdown, limit, reserved)
     )
 }
 

@@ -69,6 +69,8 @@ pub(crate) mod dingtalk {
     }
 
     /// `{"msgtype":"markdown","markdown":{"title","text"}}`;开启「加签」时 URL 附加签名
+    ///
+    /// 加签时间戳必须是**毫秒**(钉钉官方算法),与飞书用的秒级时间戳不同。
     pub(crate) fn build_request(
         channel: &NotifyChannel,
         message: &NotifyMessage,
@@ -78,7 +80,7 @@ pub(crate) mod dingtalk {
         let url = if channel.secret.trim().is_empty() {
             url.to_string()
         } else {
-            signed_url(url, crate::time_util::now_ts(), channel.secret.trim())
+            signed_url(url, crate::time_util::now_ms(), channel.secret.trim())
         };
         Ok(json_request(
             url,

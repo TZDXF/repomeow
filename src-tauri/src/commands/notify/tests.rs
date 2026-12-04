@@ -688,29 +688,27 @@ fn every_kind_fails_when_business_code_is_non_zero() {
 
 #[test]
 fn truncation_limits_are_per_kind_and_bilingual() {
-    let expected: [(ChannelKind, usize); 12] = [
-        (ChannelKind::Feishu, 3500),
-        (ChannelKind::Wecom, 4000),
-        (ChannelKind::Dingtalk, 18000),
-        (ChannelKind::Wechat, 8000),
-        (ChannelKind::Qq, 2000),
-        (ChannelKind::Telegram, 4000),
-        (ChannelKind::Slack, 39000),
-        (ChannelKind::Discord, 1900),
-        (ChannelKind::Bark, 3000),
-        (ChannelKind::Ntfy, 3800),
-        (ChannelKind::Gotify, 8000),
-        (ChannelKind::Generic, 8000),
+    // (kind, 上限计量方式);字节上限必须按字节量,否则中文正文会被服务端拒收
+    let expected: [(ChannelKind, MarkdownLimit); 12] = [
+        (ChannelKind::Feishu, MarkdownLimit::Chars(3500)),
+        (ChannelKind::Wecom, MarkdownLimit::Bytes(4096)),
+        (ChannelKind::Dingtalk, MarkdownLimit::Bytes(18000)),
+        (ChannelKind::Wechat, MarkdownLimit::Chars(8000)),
+        (ChannelKind::Qq, MarkdownLimit::Chars(2000)),
+        (ChannelKind::Telegram, MarkdownLimit::Chars(4000)),
+        (ChannelKind::Slack, MarkdownLimit::Chars(39000)),
+        (ChannelKind::Discord, MarkdownLimit::Chars(2000)),
+        (ChannelKind::Bark, MarkdownLimit::Chars(3000)),
+        (ChannelKind::Ntfy, MarkdownLimit::Bytes(4096)),
+        (ChannelKind::Gotify, MarkdownLimit::Chars(8000)),
+        (ChannelKind::Generic, MarkdownLimit::Chars(8000)),
     ];
     assert_eq!(expected.len(), ChannelKind::ALL.len());
     for (kind, limit) in expected {
-        assert_eq!(
-            max_markdown_chars(kind),
-            limit,
-            "{} 上限不符",
-            kind.as_str()
-        );
-        let long = "字".repeat(limit + 100);
+        assert_eq!(markdown_limit(kind), limit, "{} 上限不符", kind.as_str());
+        let total = limit.total();
+        // 中文长正文:字符数与字节数差 3 倍,正好暴露「按字符当字节」的缺陷
+        let long = "字".repeat(total + 100);
         let truncated = truncate_for(kind, &long);
         assert!(
             truncated.ends_with(TRUNCATION_SUFFIX),
@@ -718,9 +716,13 @@ fn truncation_limits_are_per_kind_and_bilingual() {
             kind.as_str(),
             truncated
         );
-        assert_eq!(
-            truncated.chars().count(),
-            limit + TRUNCATION_SUFFIX.chars().count()
+        // 截断提示语计入上限:输出总量(按该渠道的计量方式)不得超过上限
+        assert!(
+            limit.measure(&truncated) <= total,
+            "{} 截断后仍超限: {} / {}",
+            kind.as_str(),
+            limit.measure(&truncated),
+            total
         );
         // 未超长时原样返回
         assert_eq!(truncate_for(kind, "短正文"), "短正文");
@@ -728,6 +730,121 @@ fn truncation_limits_are_per_kind_and_bilingual() {
     // 截断提示必须中英双语
     assert!(TRUNCATION_SUFFIX.contains("已截断"));
     assert!(TRUNCATION_SUFFIX.contains("truncated"));
+}
+
+/// 缺陷 F2 的钉:企业微信 markdown content 上限 4096 **字节**。
+/// 旧实现按 4000 字符截断,4000 个汉字是 12000 字节,长中文日报必被 40058 拒收。
+#[test]
+fn wecom_content_never_exceeds_4096_bytes_for_chinese_reports() {
+    let mut channel = minimal_channel(ChannelKind::Wecom);
+    channel.webhook_url = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=abc".into();
+    for chars in [0usize, 100, 1300, 1365, 1366, 2000, 4000, 8000] {
+        let message = NotifyMessage {
+            title: "RepoMeow · 通知测试".into(),
+            template: "grey".into(),
+            markdown: "中".repeat(chars),
+            event: EVENT_TEST.into(),
+        };
+        let RequestBody::Json(payload) = build_request(&channel, &message).unwrap().body else {
+            panic!("企业微信必须是 JSON 请求体");
+        };
+        let content = payload["markdown"]["content"].as_str().unwrap();
+        assert!(
+            content.len() <= 4096,
+            "{chars} 字中文的 content 是 {} 字节,超过企业微信 4096 字节上限",
+            content.len()
+        );
+        // 没超限时一个字符都不能少
+        if chars <= 1300 {
+            assert_eq!(content, message.markdown, "{chars} 字不应被截断");
+        }
+    }
+}
+
+/// ntfy 的 message-size-limit 也是 4096 字节,且上限按**整条 body**(标题+正文)计
+#[test]
+fn ntfy_body_never_exceeds_4096_bytes_including_title() {
+    let channel = minimal_channel(ChannelKind::Ntfy);
+    for chars in [0usize, 1000, 1400, 2000, 4000, 8000] {
+        let message = NotifyMessage {
+            title: "📦 RepoMeow 代码更新".into(),
+            template: "green".into(),
+            markdown: "中".repeat(chars),
+            event: EVENT_GIT_UPDATE.into(),
+        };
+        let RequestBody::Text(body) = build_request(&channel, &message).unwrap().body else {
+            panic!("ntfy 必须是纯文本请求体");
+        };
+        assert!(
+            body.len() <= 4096,
+            "{chars} 字中文的 ntfy body 是 {} 字节",
+            body.len()
+        );
+        assert!(body.starts_with(&message.title));
+    }
+}
+
+/// Telegram 的 text 按字符计(上限 4096),标题与正文拼接后也必须在上限内
+#[test]
+fn telegram_text_stays_within_char_limit_including_title() {
+    let channel = minimal_channel(ChannelKind::Telegram);
+    let message = NotifyMessage {
+        title: "RepoMeow · 通知测试".into(),
+        template: "grey".into(),
+        markdown: "字".repeat(6000),
+        event: EVENT_TEST.into(),
+    };
+    let RequestBody::Json(payload) = build_request(&channel, &message).unwrap().body else {
+        panic!("Telegram 必须是 JSON 请求体");
+    };
+    let text = payload["text"].as_str().unwrap();
+    assert!(
+        text.chars().count() <= 4000,
+        "{} 字符",
+        text.chars().count()
+    );
+    assert!(text.ends_with(TRUNCATION_SUFFIX));
+}
+
+/// 缺陷 F1 的钉:钉钉加签时间戳必须是**毫秒**,与飞书的秒级时间戳不同。
+/// 只断言「URL 上有 timestamp」抓不到这个缺陷(秒级也能拼出合法 URL),
+/// 所以这里断言量级:URL 里的 timestamp 与 now_ms() 相差 < 60s。
+#[test]
+fn dingtalk_signed_url_uses_millisecond_timestamp() {
+    let mut channel = minimal_channel(ChannelKind::Dingtalk);
+    channel.secret = "SECtestsecret".into();
+    let before = crate::time_util::now_ms();
+    let built = build_request(&channel, &message()).unwrap();
+    let after = crate::time_util::now_ms();
+
+    let timestamp: i64 = built
+        .url
+        .split("timestamp=")
+        .nth(1)
+        .and_then(|rest| rest.split('&').next())
+        .and_then(|value| value.parse().ok())
+        .expect("加签 URL 必须带 timestamp");
+    assert!(
+        (before..=after).contains(&timestamp),
+        "timestamp={timestamp} 不在 [{before}, {after}] 区间:加签必须用毫秒时间戳"
+    );
+    assert!(timestamp > 1_000_000_000_000, "秒级时间戳 = 缺陷 F1");
+    // 同一毫秒内若 before == after,签名必须与按该毫秒值独立计算的结果一致
+    assert!(built.url.contains(&format!(
+        "sign={}",
+        webhook_bots::dingtalk::sign(timestamp, "SECtestsecret")
+    )));
+    // 飞书仍用秒级时间戳:不能被一起改成毫秒
+    let mut feishu = minimal_channel(ChannelKind::Feishu);
+    feishu.secret = "abc123".into();
+    let RequestBody::Json(payload) = build_request(&feishu, &message()).unwrap().body else {
+        panic!("飞书必须是 JSON 请求体");
+    };
+    let feishu_timestamp: i64 = payload["timestamp"].as_str().unwrap().parse().unwrap();
+    assert!(
+        feishu_timestamp < 100_000_000_000,
+        "飞书签名时间戳必须仍是秒: {feishu_timestamp}"
+    );
 }
 
 // ── options 归一 ───────────────────────────────────────────────────────
@@ -1108,6 +1225,105 @@ fn notify_log_is_capped_and_ordered_desc() {
     assert_eq!(log.len(), 5);
     assert!(log[0].id > log[4].id);
     assert!(log[0].ok);
+}
+
+/// kind 变化时不继承旧凭据(服务端不变量,不只靠前端 clearSecret):
+/// 把飞书渠道改成 telegram、secret 留空且未勾 clearSecret,旧签名密钥不能被当成 bot token。
+#[test]
+fn kind_change_never_inherits_old_secret() {
+    let mut conn = test_conn();
+    let mut feishu = channel_input("c1", "https://open.feishu.cn/open-apis/bot/v2/hook/abc");
+    feishu.secret = "feishu-sign-secret".into();
+    write_channels(&mut conn, &[feishu.clone()]).unwrap();
+    assert_eq!(
+        list_channels(&conn).unwrap()[0].0.secret,
+        "feishu-sign-secret"
+    );
+
+    // 改成 telegram 且凭据留空:必须被拒绝(而不是悄悄沿用飞书密钥)
+    let mut telegram = minimal_input(ChannelKind::Telegram, "c1");
+    telegram.secret = String::new();
+    telegram.clear_secret = false;
+    let error = write_channels(&mut conn, &[telegram.clone()]).unwrap_err();
+    assert!(error.is_code(ErrorCode::NotifyChannelInvalid), "{error}");
+    // 失败不落库:仍是原来的飞书渠道
+    let stored = &list_channels(&conn).unwrap()[0].0;
+    assert_eq!(stored.kind, "feishu");
+    assert_eq!(stored.secret, "feishu-sign-secret");
+
+    // 同一 kind 内留空仍然保留原凭据(回归:这条语义不能被上面的修复破坏)
+    let mut same_kind = channel_input("c1", "https://open.feishu.cn/open-apis/bot/v2/hook/abc");
+    same_kind.secret = String::new();
+    write_channels(&mut conn, &[same_kind]).unwrap();
+    assert_eq!(
+        list_channels(&conn).unwrap()[0].0.secret,
+        "feishu-sign-secret"
+    );
+
+    // 改成 telegram 并显式填写新凭据:保存成功且存的是新凭据
+    telegram.secret = "12345:bot-token".into();
+    write_channels(&mut conn, &[telegram]).unwrap();
+    let stored = &list_channels(&conn).unwrap()[0].0;
+    assert_eq!(stored.kind, "telegram");
+    assert_eq!(stored.secret, "12345:bot-token");
+}
+
+/// 微信三种中继的成功判据各不相同(serverchan code/errno=0、pushplus code=200、
+/// wxpusher code=1000),逐 provider 各钉成功 + 业务失败一条。
+#[test]
+fn wechat_relay_providers_parse_success_and_failure() {
+    let mut channel = minimal_channel(ChannelKind::Wechat);
+    let cases = [
+        (
+            "serverchan",
+            r#"{"code":0,"message":"","data":{}}"#,
+            r#"{"code":40001,"message":"bad sendkey"}"#,
+            "40001",
+        ),
+        (
+            "pushplus",
+            r#"{"code":200,"msg":"ok"}"#,
+            r#"{"code":903,"msg":"token invalid"}"#,
+            "903",
+        ),
+        (
+            "wxpusher",
+            r#"{"code":1000,"msg":"ok","data":[]}"#,
+            r#"{"code":1001,"msg":"appToken invalid"}"#,
+            "1001",
+        ),
+    ];
+    for (provider, success, failure, marker) in cases {
+        channel.options.insert("provider".into(), provider.into());
+        channel.secret = format!("{provider}-secret");
+        let ok = relay::wechat::parse_response(&channel, 200, success);
+        assert!(ok.ok, "{provider} 成功响应应判成功: {}", ok.detail);
+        let bad = relay::wechat::parse_response(&channel, 200, failure);
+        assert!(!bad.ok, "{provider} 业务失败必须判失败");
+        assert!(
+            bad.detail.contains(marker),
+            "{provider} 的 detail 必须带原始码: {}",
+            bad.detail
+        );
+    }
+}
+
+/// QQ 两种接入方式的失败判据(OneBot retcode 非 0 / Qmsg success=false)
+#[test]
+fn qq_providers_parse_success_and_failure() {
+    let mut channel = minimal_channel(ChannelKind::Qq);
+    channel.options.insert("provider".into(), "onebot".into());
+    assert!(onebot::parse_response(&channel, 200, r#"{"retcode":0,"status":"ok"}"#).ok);
+    let bad = onebot::parse_response(&channel, 200, r#"{"retcode":1,"status":"failed"}"#);
+    assert!(!bad.ok);
+    assert!(bad.detail.contains("1"));
+
+    channel.options.insert("provider".into(), "qmsg".into());
+    channel.secret = "qmsg-key".into();
+    assert!(onebot::parse_response(&channel, 200, r#"{"success":true}"#).ok);
+    let bad = onebot::parse_response(&channel, 200, r#"{"success":false,"reason":"key error"}"#);
+    assert!(!bad.ok);
+    assert!(bad.detail.contains("key error"));
 }
 
 // ── 迁移 13 → 14 ───────────────────────────────────────────────────────

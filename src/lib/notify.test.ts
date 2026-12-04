@@ -377,8 +377,9 @@ describe("kind 切换", () => {
     expect(switched.events).toEqual(["report"]);
     expect(switched.webhookUrl).toBe("");
     expect(switched.secret).toBe("");
-    // 明确让后端丢弃旧渠道凭据,而不是「留空=保留」
-    expect(switched.clearSecret).toBe(true);
+    // 新 kind 没有已存凭据:不置 clearSecret(否则凭据输入框会被禁用),
+    // 旧凭据的丢弃由后端「kind 变化不继承 secret」保证
+    expect(switched.clearSecret).toBe(false);
     // 新 kind 的 select 默认值已写入(QQ 是 onebot/group)
     expect(switchChannelKind(input, "qq").options).toEqual({
       provider: "onebot",
@@ -395,9 +396,14 @@ describe("kind 切换", () => {
   it("切换后旧凭据不会被当成新渠道的凭据复用(校验失败)", () => {
     const wechat = minimalInput("wechat");
     const switched = switchChannelKind(wechat, "telegram");
-    // 补齐新 kind 的必填项后,仍然缺新渠道自己的凭据
+    // 补齐新 kind 的必填项后,仍然缺新渠道自己的凭据。
+    // 调用方在「kind 已变化」时必须传 hasStoredSecret=false(对话框与组合式函数都按
+    // `editing.kind === form.kind` 判定),否则旧凭据会被误当成新渠道的凭据。
     expect(
-      validateChannel({ ...switched, options: { chatId: "@repomeow" } }, { hasStoredSecret: true }),
+      validateChannel(
+        { ...switched, options: { chatId: "@repomeow" } },
+        { hasStoredSecret: false },
+      ),
     ).toBe("notifyChannel.error.credentialRequired");
   });
 });

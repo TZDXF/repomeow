@@ -105,7 +105,10 @@ const OPTION_ERROR_KEYS: Record<string, string> = {
 };
 
 export interface NotifyValidationContext {
-  /** 编辑既有渠道时,后端已存有凭据(留空即保留) */
+  /**
+   * 编辑且**未切换渠道类型**时,后端已存有该 kind 的凭据(留空即保留)。
+   * 切换 kind 后必须传 false:不同渠道的凭据互不相容,后端也不会继承旧凭据。
+   */
   hasStoredSecret?: boolean;
 }
 
@@ -202,7 +205,8 @@ export function hasSecretField(kind: string): boolean {
  * 切换渠道类型:保留 name / enabled / events / id,清空上一个 kind 专属的
  * options 与凭据(防止把 A 渠道的密钥存到 B 渠道),并写入新 kind 的 select 默认值。
  *
- * `clearSecret` 置 true:让后端明确丢掉旧渠道的凭据,而不是「留空=保留」。
+ * `clearSecret` 置 false:新 kind 本来就没有已存凭据,置 true 会让对话框禁用凭据输入框
+ * (看起来像「不能填」)。旧凭据的丢弃由后端保证 —— kind 变化时不继承已存 secret。
  */
 export function switchChannelKind(
   input: NotifyChannelInput,
@@ -218,7 +222,7 @@ export function switchChannelKind(
     // OneBot 是自建本地地址,QQ 手工填;其它 kind 切过来即空,避免残留旧地址
     webhookUrl: "",
     secret: "",
-    clearSecret: true,
+    clearSecret: false,
     options: defaultOptionsFor(kind),
     enabled: input.enabled,
     events: input.events,

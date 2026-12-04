@@ -10,25 +10,32 @@ RepoMeow 可以把「项目代码更新」与「定时日报/周报」推送到 
 
 | kind | 名称 | 需要你准备 | 依赖第三方 | 已知限制 |
 | --- | --- | --- | --- | --- |
-| `feishu` | 飞书自定义机器人 | 群设置 → 群机器人 → 添加机器人 → 自定义机器人，复制 webhook；开启「签名校验」时再复制密钥 | 飞书 | 正文按 3500 字符截断 |
-| `wecom` | 企业微信群机器人 | 企业微信群 → 群设置 → 群机器人 → 添加，复制 webhook（`qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…`） | 腾讯 / 企业微信 | 只支持**企业微信**群，个人微信收不到；markdown 内容上限 4096 字节，按 4000 字符截断 |
-| `dingtalk` | 钉钉自定义机器人 | 钉钉群 → 群设置 → 智能群助手 → 添加机器人 → 自定义，复制 webhook；开启「加签」时复制 `SEC` 开头的密钥 | 钉钉 | 若机器人安全设置选了「自定义关键词」，消息正文必须含该关键词；按 18000 字符截断 |
+| `feishu` | 飞书自定义机器人 | 群设置 → 群机器人 → 添加机器人 → 自定义机器人，复制 webhook；开启「签名校验」时再复制密钥 | 飞书 | 正文按 3500 **字符**截断（签名时间戳为**秒**） |
+| `wecom` | 企业微信群机器人 | 企业微信群 → 群设置 → 群机器人 → 添加，复制 webhook（`qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…`） | 腾讯 / 企业微信 | 只支持**企业微信**群，个人微信收不到；markdown `content` 上限 **4096 字节**，按 4096 字节截断（中文约 1300 字，超出会带截断提示） |
+| `dingtalk` | 钉钉自定义机器人 | 钉钉群 → 群设置 → 智能群助手 → 添加机器人 → 自定义，复制 webhook；开启「加签」时复制 `SEC` 开头的密钥 | 钉钉 | 若机器人安全设置选了「自定义关键词」，消息正文必须含该关键词；markdown `text` 按**字节**计，按 18000 字节截断（官方上限数值待核实）；加签时间戳为**毫秒** |
 | `wechat` | 微信（第三方中继） | `provider` 三选一 + 对应凭据：Server酱 SendKey / PushPlus token / WxPusher appToken（WxPusher 还要 UID） | **第三方中继**（见第 2 节） | 个人微信无官方接口；正文会经过中继服务商；按 8000 字符截断 |
 | `qq` | QQ（OneBot / 中继） | `provider` 二选一：自建 OneBot v11 的 HTTP 根地址 + 目标群号/QQ 号，或 Qmsg酱 key（+ 可选 QQ 号） | **自建 OneBot** 或 **Qmsg酱中继** | QQ 无适合桌面端直推的官方接口；按 2000 字符截断 |
-| `telegram` | Telegram Bot | @BotFather 创建机器人拿 token；`chatId` 填 `@channelusername` 或数字 ID | Telegram | 纯文本发送（不带 `parse_mode`），不渲染 Markdown；机器人需在群内或被私聊过一次；按 4000 字符截断 |
+| `telegram` | Telegram Bot | {'@'}BotFather 创建机器人拿 token；`chatId` 填 `@channelusername` 或数字 ID | Telegram | 纯文本发送（不带 `parse_mode`），不渲染 Markdown；机器人需在群内或被私聊过一次；`text` 上限 4096 字符，按 4000 字符截断（含标题） |
 | `slack` | Slack Incoming Webhook | Slack 应用里创建 Incoming Webhook，复制地址 | Slack | 用顶层 `text` 字段，Slack 的 markdown 方言与报告正文不完全一致；按 39000 字符截断 |
-| `discord` | Discord Webhook | 频道设置 → 整合 → Webhook，复制地址 | Discord | 单条 `content` 上限 2000 字符，按 1900 字符截断 |
+| `discord` | Discord Webhook | 频道设置 → 整合 → Webhook，复制地址 | Discord | 单条 `content` 上限 2000 字符，按 2000 字符截断（含截断提示语） |
 | `bark` | Bark（iOS） | iPhone 安装 Bark，首页复制设备 key | Bark 官方服务器 | 固定 `https://api.day.app/{deviceKey}`，不支持自建 Bark 地址；按 3000 字符截断 |
-| `ntfy` | ntfy | topic（必填）+ 可选自建 server（留空用 `https://ntfy.sh`） | ntfy.sh 或你的自建服务 | `Title` 头只允许 ASCII，非 ASCII 字符会被过滤；按 3800 字符截断 |
+| `ntfy` | ntfy | topic（必填）+ 可选自建 server（留空用 `https://ntfy.sh`） | ntfy.sh 或你的自建服务 | `Title` 头只允许 ASCII，非 ASCII 字符会被过滤；message 上限默认 **4096 字节**（含标题），按 4096 字节截断 |
 | `gotify` | Gotify | Gotify 应用 token + 服务根地址 | 你的自建 Gotify | 需要消息服务能访问你的 Gotify 地址；按 8000 字符截断 |
 | `generic` | 自定义 Webhook | 你自己的 HTTP 端点（可选 Bearer token） | 你的自建服务 | 只按 HTTP 2xx 判定成功，不解析业务码；按 8000 字符截断 |
 
-超长正文会按各渠道上限截断，并追加中英双语提示：
+超长正文会按各渠道上限截断，并追加中英双语提示。两条口径必须注意：
+
+- **计量方式按渠道**：飞书/微信中继/QQ/Telegram/Slack/Discord/Bark/Gotify/自定义 Webhook 按**字符**，企业微信/钉钉/ntfy 按 **UTF-8 字节**（中文 1 字 = 3 字节，按字符当字节会让长中文日报必被服务端拒绝）。
+- **截断提示语计入上限**：提示语本身占约 119 字节 / 81 字符，仍算在上表的上限内；拼接了标题的渠道（Telegram `text`、ntfy body）也会把标题的额度预留出来，所以截断后整条消息一定不超过官方上限。
+
+超出上限时正文末尾会追加
 
 ```
 …(内容过长已截断，完整内容请在 RepoMeow 内查看)
 …(truncated, open RepoMeow for the full content)
 ```
+
+截断永远落在 UTF-8 字符边界上，不会切碎多字节字符。
 
 ## 2. 微信与 QQ 的现实约束
 
@@ -158,5 +165,7 @@ Telegram、Slack、Discord、Bark、ntfy、Gotify、自定义 Webhook——都�
 | `gotify.server` 必填且必须是 http(s) | `error.serverRequired` / `error.serverInvalid` | 报错 |
 | 必填凭据（`wechat`/`telegram`/`bark`/`gotify`/`qq`+`qmsg`） | `error.credentialRequired`（编辑时留空 = 保留已存凭据） | 报错 |
 | 至少订阅一项推送内容 | `eventsRequired` | `write_channels` 不过滤空订阅（前端拦下；空订阅等于渠道静默） |
+
+凭据语义里还有一条服务端不变量：**kind 变化时不继承旧凭据**。`secret` 留空 = 保留原凭据只适用于同一 kind；把飞书渠道改成 Telegram 且不填新 token 会被拒绝保存，而不是把飞书签名密钥当成 bot token 使用。
 
 `options` 只落白名单 key：`wechat` → `provider`/`uids`，`qq` → `provider`/`targetType`/`targetId`，`telegram` → `chatId`，`ntfy` → `topic`/`server`，`gotify` → `server`；未知 key 丢弃，`uids` 去重，`provider`/`targetType` 大小写归一。

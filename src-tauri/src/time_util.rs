@@ -20,6 +20,11 @@ pub fn now_ts() -> i64 {
     now_utc().timestamp()
 }
 
+/// 当前 Unix 毫秒(钉钉加签要求毫秒时间戳;飞书仍用秒,不要混用)
+pub fn now_ms() -> i64 {
+    now_utc().timestamp_millis()
+}
+
 /// 当前 Unix 纳秒(平台时钟不支持纳秒时回退 0)
 pub fn now_ts_nanos() -> i64 {
     now_utc().timestamp_nanos_opt().unwrap_or(0)
@@ -35,5 +40,18 @@ mod tests {
         assert!(now_ts_nanos() > 1_600_000_000_000_000_000);
         assert!(now_local().timestamp() > 1_600_000_000);
         assert!(now_system().duration_since(std::time::UNIX_EPOCH).is_ok());
+    }
+
+    /// 钉钉加签用的是毫秒时间戳:毫秒与秒必须差 1000 倍,不能被当成同一种单位混用
+    #[test]
+    fn now_ms_is_milliseconds_not_seconds() {
+        let millis = now_ms();
+        let secs = now_ts();
+        assert!(millis > 1_600_000_000_000);
+        assert!(
+            (millis / 1000 - secs).abs() <= 1,
+            "{millis} / 1000 应约等于 {secs}"
+        );
+        assert!(millis > secs * 100);
     }
 }
