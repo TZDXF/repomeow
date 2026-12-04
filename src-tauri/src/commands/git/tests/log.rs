@@ -179,3 +179,175 @@ fn graph_log_excludes_remote_refs_when_disabled() {
     let _ = fs::remove_dir_all(&origin);
     let _ = fs::remove_dir_all(&clone_b);
 }
+
+/// 构建「同一姓名、两个 email」的提交历史,供作者维度用例共用。
+fn repo_with_same_name_authors(tag: &str) -> std::path::PathBuf {
+    let dir = temp_dir(tag);
+    init_repo(&dir);
+    fs::write(dir.join("a.txt"), "a").unwrap();
+    git(&dir, &["add", "a.txt"]);
+    git(&dir, &["commit", "-m", "feat: corp work"]);
+    fs::write(dir.join("b.txt"), "b").unwrap();
+    git(&dir, &["add", "b.txt"]);
+    // 同名不同 email:必须能被区分开
+    git(
+        &dir,
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=alice@example.com",
+            "commit",
+            "-m",
+            "feat: alice work",
+        ],
+    );
+    dir
+}
+
+#[test]
+fn git_log_by_authors_matches_email_then_name() {
+    let dir = repo_with_same_name_authors("log-authors");
+    let path = dir.to_str().unwrap();
+
+    // 按 email 精确匹配:只命中该身份的提交
+    let by_email = run_git_log_by_authors(
+        path,
+        None,
+        None,
+        None,
+        &[GitAuthor {
+            name: "test".into(),
+            email: "alice@example.com".into(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(by_email.len(), 1);
+    assert_eq!(by_email[0].0.subject, "feat: alice work");
+    assert_eq!(by_email[0].1.email, "alice@example.com");
+
+    // email 大小写不敏感
+    let upper = run_git_log_by_authors(
+        path,
+        None,
+        None,
+        None,
+        &[GitAuthor {
+            name: String::new(),
+            email: "ALICE@Example.com".into(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(upper.len(), 1);
+
+    // 只有姓名、没有 email:同名提交都命中(无法区分,属预期)
+    let by_name = run_git_log_by_authors(
+        path,
+        None,
+        None,
+        None,
+        &[GitAuthor {
+            name: "test".into(),
+            email: String::new(),
+        }],
+    )
+    .unwrap();
+    assert_eq!(by_name.len(), 2);
+
+    // 多作者取并集,不重复计数
+    let union = run_git_log_by_authors(
+        path,
+        None,
+        None,
+        None,
+        &[
+            GitAuthor {
+                name: "test".into(),
+                email: "alice@example.com".into(),
+            },
+            GitAuthor {
+                name: "test".into(),
+                email: "test@example.com".into(),
+            },
+        ],
+    )
+    .unwrap();
+    assert_eq!(union.len(), 2);
+
+    // 空作者集合 → 空(不降级为「所有人」)
+    assert!(run_git_log_by_authors(path, None, None, None, &[])
+        .unwrap()
+        .is_empty());
+
+    // 空身份不匹配任何提交
+    assert!(run_git_log_by_authors(
+        path,
+        None,
+        None,
+        None,
+        &[GitAuthor {
+            name: "  ".into(),
+            email: " ".into(),
+        }],
+    )
+    .unwrap()
+    .is_empty());
+
+    // 非仓库 → 空数组而非报错
+    let plain = temp_dir("log-authors-plain");
+    assert!(run_git_log_by_authors(
+        plain.to_str().unwrap(),
+        None,
+        None,
+        None,
+        &[GitAuthor {
+            name: "test".into(),
+            email: "alice@example.com".into(),
+        }],
+    )
+    .unwrap()
+    .is_empty());
+
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&plain);
+}
+
+#[test]
+fn git_author_candidates_returns_raw_identities() {
+    let dir = repo_with_same_name_authors("log-candidates");
+    let candidates = run_git_author_candidates(dir.to_str().unwrap(), None, None, None).unwrap();
+    // 未去重:两条提交 → 两个身份(调用方按 name+email 聚合)
+    assert_eq!(candidates.len(), 2);
+    let emails: Vec<String> = candidates.iter().map(|a| a.email.clone()).collect();
+    assert!(emails.contains(&"test@example.com".to_string()));
+    assert!(emails.contains(&"alice@example.com".to_string()));
+    // 时间范围过滤同样生效
+    let none =
+        run_git_author_candidates(dir.to_str().unwrap(), None, Some("2000-01-01"), None).unwrap();
+    assert!(none.is_empty());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn author_matches_rules() {
+    let spec = GitAuthor {
+        name: "Alice".into(),
+        email: "alice@example.com".into(),
+    };
+    assert!(author_matches(&spec, "Alice", "alice@example.com"));
+    assert!(author_matches(&spec, "Alice", "ALICE@example.com"));
+    // 同名不同 email:不匹配
+    assert!(!author_matches(&spec, "Alice", "alice@other.com"));
+    // 姓名不同但同一 email:匹配(email 优先,允许同一人在不同仓库/不同显示名)
+    assert!(author_matches(&spec, "alice-w", "alice@example.com"));
+    // 仅姓名匹配时大小写不敏感
+    let by_name = GitAuthor {
+        name: "Bob".into(),
+        email: String::new(),
+    };
+    assert!(author_matches(&by_name, "bob", "whatever@example.com"));
+    assert!(!author_matches(&by_name, "Bobby", "whatever@example.com"));
+    // 空身份不匹配任何人
+    let empty = GitAuthor::default();
+    assert!(!author_matches(&empty, "Alice", "alice@example.com"));
+}

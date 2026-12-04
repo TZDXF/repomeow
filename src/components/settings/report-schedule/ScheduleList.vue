@@ -6,6 +6,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatLocalDateTime } from "@/lib/format";
 import {
+  scheduleAuthorLabel,
   tagNames,
   weekdayModeOf,
   weekdayShortNames,
@@ -59,6 +60,15 @@ function scheduleTagNames(ids: number[]) {
   return tagNames(ids, tagsStore.tags);
 }
 
+/** 作者范围描述:me/all 固定文案;指定作者列姓名,分作者时带标记 */
+function authorLabel(s: ReportSchedule) {
+  return scheduleAuthorLabel(s, {
+    me: t("reportSchedule.authorMe"),
+    all: t("reportSchedule.authorAll"),
+    split: t("reportSchedule.authorSplitBadge"),
+  });
+}
+
 function lastRun(ts: number | null) {
   if (!ts) {
     return t("reportSchedule.never");
@@ -104,11 +114,8 @@ function lastRun(ts: number | null) {
             }}
             · {{ weekdayLabel(weekdayModeOf(s)) }}</span
           >
-          <span
-            >{{ t("reportSchedule.authorLabel") }}:
-            {{
-              s.authorMode === "me" ? t("reportSchedule.authorMe") : t("reportSchedule.authorAll")
-            }}</span
+          <span class="max-w-48 truncate" :title="authorLabel(s)"
+            >{{ t("reportSchedule.authorLabel") }}: {{ authorLabel(s) }}</span
           >
           <span class="max-w-48 truncate" :title="scheduleProjectNames(s.projectIds).join(', ')">
             {{ scheduleProjectNames(s.projectIds).slice(0, 2).join(", ")

@@ -1,8 +1,9 @@
-import type { Project, ReportSchedule, Tag } from "@/types";
+import { uniqueAuthors } from "@/components/report/author-spec";
+import type { GitAuthor, Project, ReportAuthorMode, ReportSchedule, Tag } from "@/types";
 
 export type WeekdayMode = "everyday" | "weekdays" | "chineseWorkday";
 export type ScheduleReportType = "daily" | "weekly";
-export type ScheduleAuthorMode = "me" | "all";
+export type ScheduleAuthorMode = ReportAuthorMode;
 
 /** 定时报告编辑表单的完整状态(与持久化的 ReportSchedule 字段一一对应) */
 export interface ScheduleFormState {
@@ -19,6 +20,10 @@ export interface ScheduleFormState {
   /** 周报自定义:范围结束/触发周几(1=周一 .. 7=周日) */
   weeklyEnd: number;
   authorMode: ScheduleAuthorMode;
+  /** 「指定作者」模式的作者集合 */
+  authors: GitAuthor[];
+  /** 按作者分别生成:N 位作者 → N 份报告 / N 条历史 / N 次通知 */
+  splitByAuthor: boolean;
   projectIds: number[];
   /** 按标签动态包含(持久化进任务,执行时反查项目);区别于仅过滤显示的筛选标签 */
   tagIds: number[];
@@ -36,6 +41,8 @@ export function createEmptyScheduleForm(): ScheduleFormState {
     weeklyStart: 1,
     weeklyEnd: 5,
     authorMode: "me",
+    authors: [],
+    splitByAuthor: false,
     projectIds: [],
     tagIds: [],
   };
@@ -66,16 +73,37 @@ export function scheduleToForm(s: ReportSchedule): ScheduleFormState {
     weeklyStart: s.weeklyStartWeekday || 1,
     weeklyEnd: s.weeklyEndWeekday || 5,
     authorMode: s.authorMode,
+    // 老配置没有这两个字段(迁移 014 之前写库的行)→ 读成空作者 + 不分作者
+    authors: [...(s.authors ?? [])],
+    splitByAuthor: s.splitByAuthor ?? false,
     projectIds: [...s.projectIds],
     tagIds: [...s.tagIds],
   };
 }
 
-/** 表单是否可提交:至少勾选一个项目或一个「按标签包含」标签 */
+/** 表单是否可提交:至少勾选一个项目或一个「按标签包含」标签;
+ *  指定作者模式还要求至少一位作者(否则执行时会拿空名单生成,只能报错跳过) */
 export function isScheduleFormValid(
-  form: Pick<ScheduleFormState, "projectIds" | "tagIds">,
+  form: Pick<ScheduleFormState, "projectIds" | "tagIds" | "authorMode" | "authors">,
 ): boolean {
-  return form.projectIds.length > 0 || form.tagIds.length > 0;
+  const hasScope = form.projectIds.length > 0 || form.tagIds.length > 0;
+  if (!hasScope) {
+    return false;
+  }
+  return form.authorMode !== "custom" || form.authors.length > 0;
+}
+
+/** 任务列表展示:作者范围描述(me/all 用固定文案,custom 列出姓名,分作者时带标记) */
+export function scheduleAuthorLabel(
+  s: Pick<ReportSchedule, "authorMode" | "authors" | "splitByAuthor">,
+  labels: { me: string; all: string; split: string },
+): string {
+  if (s.authorMode !== "custom") {
+    return s.authorMode === "me" ? labels.me : labels.all;
+  }
+  const names = (s.authors ?? []).map((author) => author.name || author.email).filter(Boolean);
+  const base = names.length ? names.join("、") : labels.all;
+  return s.splitByAuthor ? `${base}(${labels.split})` : base;
 }
 
 /**
@@ -96,6 +124,9 @@ export function buildScheduleFromForm(
     projectIds: [...form.projectIds],
     tagIds: [...form.tagIds],
     authorMode: form.authorMode,
+    // 非「指定作者」模式不携带作者集合,避免切换回 me/all 后仍残留名单
+    authors: form.authorMode === "custom" ? uniqueAuthors(form.authors) : [],
+    splitByAuthor: form.authorMode === "custom" && form.splitByAuthor,
     timeOfDay: form.time,
     weekdaysOnly: isDaily && form.weekdayMode === "weekdays",
     chineseWorkdayOnly: isDaily && form.weekdayMode === "chineseWorkday",

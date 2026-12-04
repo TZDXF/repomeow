@@ -7,6 +7,7 @@ use tokio::sync::Notify;
 
 use crate::db::Db;
 use crate::error::{AppError, AppResult, ErrorCode};
+use crate::models::GitAuthor;
 use crate::workday;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,6 +25,12 @@ pub struct ReportSchedule {
     pub tag_ids: Vec<i64>,
     #[serde(default = "default_author_mode")]
     pub author_mode: String,
+    /// 「指定作者」模式的作者集合(author_mode = custom 时生效)
+    #[serde(default)]
+    pub authors: Vec<GitAuthor>,
+    /// 按作者分别生成:N 位作者 → N 份报告 / N 条历史 / N 次通知
+    #[serde(default)]
+    pub split_by_author: bool,
     pub time_of_day: String,
     #[serde(default)]
     pub weekdays_only: bool,
@@ -71,11 +78,12 @@ fn default_weekly_end() -> u32 {
 
 const SCHEDULE_COLS: &str = "id, name, enabled, report_type, project_ids, tag_ids, author_mode, \
      time_of_day, weekdays_only, chinese_workday_only, weekly_workweek, weekly_start_weekday, \
-     weekly_end_weekday, last_run_at, previous_day";
+     weekly_end_weekday, last_run_at, previous_day, authors, split_by_author";
 
 fn map_schedule_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReportSchedule> {
     let ids_json: String = r.get(4)?;
     let tag_ids_json: String = r.get(5)?;
+    let authors_json: String = r.get(15)?;
     Ok(ReportSchedule {
         id: r.get(0)?,
         name: r.get(1)?,
@@ -84,6 +92,8 @@ fn map_schedule_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReportSchedule> {
         project_ids: serde_json::from_str(&ids_json).unwrap_or_default(),
         tag_ids: serde_json::from_str(&tag_ids_json).unwrap_or_default(),
         author_mode: r.get(6)?,
+        authors: crate::commands::report::authors_from_json(&authors_json),
+        split_by_author: r.get::<_, i64>(16)? != 0,
         time_of_day: r.get(7)?,
         weekdays_only: r.get::<_, i64>(8)? != 0,
         chinese_workday_only: r.get::<_, i64>(9)? != 0,
@@ -127,11 +137,13 @@ pub(crate) fn write_schedules(
         for s in schedules {
             let ids_json = serde_json::to_string(&s.project_ids).unwrap_or_default();
             let tag_ids_json = serde_json::to_string(&s.tag_ids).unwrap_or_default();
+            let authors_json = crate::commands::report::authors_to_json(&s.authors);
             tx.execute(
                 "INSERT INTO report_schedules (id, name, enabled, report_type, project_ids, tag_ids, author_mode,
                      time_of_day, weekdays_only, chinese_workday_only, weekly_workweek,
-                     weekly_start_weekday, weekly_end_weekday, last_run_at, previous_day)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                     weekly_start_weekday, weekly_end_weekday, last_run_at, previous_day,
+                     authors, split_by_author)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 params![
                     s.id,
                     s.name,
@@ -148,6 +160,8 @@ pub(crate) fn write_schedules(
                     s.weekly_end_weekday,
                     s.last_run_at,
                     s.previous_day as i64,
+                    authors_json,
+                    s.split_by_author as i64,
                 ],
             )?;
         }

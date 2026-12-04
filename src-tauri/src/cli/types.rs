@@ -106,8 +106,12 @@ pub struct GenerateReportInput {
     pub date_from: Option<String>,
     /// 结束日期 YYYY-MM-DD;缺省今天。
     pub date_to: Option<String>,
-    /// 提交作者范围:all 全部(默认)/ me 仅当前 git 用户。
+    /// 提交作者范围:all 全部(默认)/ me 仅当前 git 用户 / custom 指定作者。
     pub author_mode: Option<String>,
+    /// 指定作者(custom 模式):"姓名 <邮箱>"、"邮箱" 或 "姓名",可重复传入。
+    pub authors: Vec<String>,
+    /// 按作者分别生成(每人一份报告;仅 custom 模式生效)。
+    pub split_by_author: bool,
     /// 报告语言:zh-CN(默认)/ en-US。
     pub language: Option<String>,
 }

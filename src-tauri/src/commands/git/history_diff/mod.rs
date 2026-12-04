@@ -10,10 +10,13 @@ pub(crate) use commit_changes::{commit_file_diff_blocking, commit_files_blocking
 pub(crate) use commit_context::{ai_commit_context, AiCommitFileContext};
 #[cfg(test)]
 pub(crate) use commit_context::{ai_commit_context_blocking, commit_context_blocking};
+pub use history::author_matches;
 pub(crate) use history::build_graph_revwalk;
-pub(crate) use history::{run_git_log, run_git_log_since_head};
 #[cfg(test)]
 pub(crate) use history::GraphDeco;
+pub(crate) use history::{
+    run_git_author_candidates, run_git_log, run_git_log_by_authors, run_git_log_since_head,
+};
 #[cfg(test)]
 pub(crate) use worktree_changes::{worktree_file_diff_blocking, worktree_files_blocking};
 

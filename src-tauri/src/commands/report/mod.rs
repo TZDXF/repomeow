@@ -3,6 +3,7 @@
 //! 子模块按历史查询、日历、批量日期规划和计划任务存储拆分；本模块通过 re-export
 //! 保持原有 `commands::report::*` 接口稳定。
 
+mod authors;
 mod calendar;
 mod history;
 mod planning;
@@ -16,6 +17,13 @@ use tauri::{AppHandle, State};
 use crate::db::Db;
 use crate::error::AppResult;
 
+pub(crate) use authors::parse_author_spec;
+pub(crate) use authors::split_by_author;
+pub use authors::ReportAuthorCandidate;
+pub(crate) use authors::{
+    author_label, authors_from_json, authors_to_json, normalize_authors, parse_author_filter,
+    AuthorFilter, MODE_ALL, MODE_CUSTOM, MODE_ME,
+};
 pub use calendar::{CalendarMeta, HolidayData};
 pub(crate) use history::{
     delete_report_history_impl, get_report_history_impl, list_report_history_impl,
@@ -129,6 +137,17 @@ pub fn save_report_schedules(
     schedules: Vec<ReportSchedule>,
 ) -> AppResult<()> {
     schedules::save_report_schedules(db, app, schedules)
+}
+
+/// 列出所选项目在时间范围内实际提交过的作者(「指定作者」候选列表)。
+#[tauri::command]
+pub async fn list_report_authors(
+    db: State<'_, Db>,
+    project_ids: Vec<i64>,
+    date_from: Option<String>,
+    date_to: Option<String>,
+) -> AppResult<Vec<ReportAuthorCandidate>> {
+    authors::list_report_authors_impl(&db, project_ids, date_from, date_to).await
 }
 
 #[tauri::command]

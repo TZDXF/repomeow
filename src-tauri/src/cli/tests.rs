@@ -499,6 +499,8 @@ async fn generate_report_validates_before_touching_disk() {
             date_from: None,
             date_to: None,
             author_mode: None,
+            authors: Vec::new(),
+            split_by_author: false,
             language: None,
         },
         None,
@@ -514,6 +516,8 @@ async fn generate_report_validates_before_touching_disk() {
             date_from: None,
             date_to: None,
             author_mode: None,
+            authors: Vec::new(),
+            split_by_author: false,
             language: None,
         },
         None,
@@ -529,6 +533,8 @@ async fn generate_report_validates_before_touching_disk() {
             date_from: None,
             date_to: None,
             author_mode: Some("everyone".into()),
+            authors: Vec::new(),
+            split_by_author: false,
             language: None,
         },
         None,
@@ -544,6 +550,8 @@ async fn generate_report_validates_before_touching_disk() {
             date_from: None,
             date_to: None,
             author_mode: None,
+            authors: Vec::new(),
+            split_by_author: false,
             language: Some("fr-FR".into()),
         },
         None,
@@ -551,6 +559,45 @@ async fn generate_report_validates_before_touching_disk() {
     .await
     .unwrap_err();
     assert_eq!(bad_language.code, "invalid_language");
+
+    // custom 模式没给作者 → 同一个错误码,不允许静默降级成「所有人」
+    let custom_without_authors = generate_report_impl(
+        GenerateReportInput {
+            project_directories: vec!["D:/projects/demo".into()],
+            period_type: "daily".into(),
+            date_from: None,
+            date_to: None,
+            author_mode: Some("custom".into()),
+            authors: Vec::new(),
+            split_by_author: true,
+            language: None,
+        },
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(custom_without_authors.code, "invalid_author_mode");
+}
+
+#[tokio::test]
+async fn generate_report_accepts_custom_authors() {
+    // 合法作者格式通过作者校验;未登记目录仍是 project_not_found(说明没被作者校验拦下)
+    let err = generate_report_impl(
+        GenerateReportInput {
+            project_directories: vec!["D:/projects/demo".into()],
+            period_type: "daily".into(),
+            date_from: None,
+            date_to: None,
+            author_mode: Some("custom".into()),
+            authors: vec!["Alice <alice@example.com>".into(), "bob@example.com".into()],
+            split_by_author: true,
+            language: None,
+        },
+        None,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "project_not_found");
 }
 
 #[test]

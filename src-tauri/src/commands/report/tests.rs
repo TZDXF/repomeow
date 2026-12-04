@@ -2,7 +2,7 @@
 mod tests {
     use super::*;
     use crate::db;
-    use crate::models::GitCommitInfo;
+    use crate::models::{GitAuthor, GitCommitInfo};
     use rusqlite::{params, Connection};
 
     /// 创建内存 SQLite(应用所有迁移),用于报告测试
@@ -73,6 +73,195 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tag_project_ids(&conn, &[t1]).unwrap(), Vec::<i64>::new());
+    }
+
+    /// 老库升级:停在 user_version=13 的库跑迁移 014 后,既有行读出来仍等于改动前的语义。
+    fn legacy_conn_at_version_13() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        // 逐个应用到 013,模拟 0.2.25 用户的既有数据库
+        for sql in [
+            include_str!("../../../migrations/001_init.sql"),
+            include_str!("../../../migrations/002_favorite.sql"),
+            include_str!("../../../migrations/003_pinned_commands.sql"),
+            include_str!("../../../migrations/004_git_account_token_invalid.sql"),
+            include_str!("../../../migrations/005_auto_pull.sql"),
+            include_str!("../../../migrations/006_schedule_tag_ids.sql"),
+            include_str!("../../../migrations/007_daily_previous_day.sql"),
+            include_str!("../../../migrations/008_wiki_auto_update.sql"),
+            include_str!("../../../migrations/009_ai_usage_log.sql"),
+            include_str!("../../../migrations/010_ai_usage_cached_tokens.sql"),
+            include_str!("../../../migrations/011_system_schedules.sql"),
+            include_str!("../../../migrations/012_chat_history.sql"),
+            include_str!("../../../migrations/013_notify_channels.sql"),
+        ] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 13).unwrap();
+        conn
+    }
+
+    #[test]
+    fn migration_014_defaults_on_upgraded_legacy_database() {
+        let conn = legacy_conn_at_version_13();
+        let now = crate::time_util::now_ts();
+        // 升级写入一条 0.2.25 风格的定时任务与一条报告历史
+        conn.execute(
+            "INSERT INTO report_schedules (id, name, enabled, report_type, project_ids, tag_ids,
+                 author_mode, time_of_day, weekdays_only, chinese_workday_only,
+                 weekly_workweek, weekly_start_weekday, weekly_end_weekday, last_run_at,
+                 previous_day)
+             VALUES ('legacy-upgrade', '老任务', 1, 'daily', '[1]', '[]', 'me', '09:00',
+                     0, 0, 1, 1, 5, NULL, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO report_history (project_ids, date_from, date_to, range_label,
+                 author_mode, language, period_type, result, created_at)
+             VALUES ('[1]', '2026-12-01', '2026-12-01', '', 'me', 'zh-CN', 'daily', '老报告', ?1)",
+            params![now],
+        )
+        .unwrap();
+
+        // 迁移 014 在上面的库上执行(整个 run 幂等,已是 13 → 只补 14)
+        crate::db::init(&conn).unwrap();
+
+        let schedules = read_schedules(&conn).unwrap();
+        assert_eq!(schedules.len(), 1);
+        assert_eq!(
+            schedules[0].author_mode, "me",
+            "老配置的 author_mode 必须原样保留"
+        );
+        assert!(schedules[0].authors.is_empty(), "老配置读出的作者集合为空");
+        assert!(!schedules[0].split_by_author, "老配置不按作者拆分");
+        assert_eq!(schedules[0].name, "老任务");
+
+        let history = list_report_history_impl(&conn, None, None, None).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].author_mode, "me");
+        assert!(history[0].authors.is_empty());
+        assert!(!history[0].split_by_author);
+        assert_eq!(history[0].project_ids, vec![1]);
+        let detail = get_report_history_impl(&conn, history[0].id).unwrap();
+        assert_eq!(detail.result, "老报告");
+    }
+
+    #[test]
+    fn legacy_schedule_rows_default_to_unchanged_author_behaviour() {
+        // 老配置(迁移 007 时代写入的行)读出来必须等于改动前的语义:
+        // author_mode 原样、authors 为空、不按作者拆分
+        let conn = test_conn();
+        conn.execute(
+            "INSERT INTO report_schedules (id, name, enabled, report_type, project_ids, tag_ids,
+                 author_mode, time_of_day, weekdays_only, chinese_workday_only,
+                 weekly_workweek, weekly_start_weekday, weekly_end_weekday, last_run_at,
+                 previous_day)
+             VALUES ('legacy', '日报', 1, 'daily', '[1]', '[]', 'all', '09:00', 0, 0, 1, 1, 5, NULL, 1)",
+            [],
+        )
+        .unwrap();
+        let schedules = read_schedules(&conn).unwrap();
+        assert_eq!(schedules.len(), 1);
+        assert_eq!(schedules[0].author_mode, "all");
+        assert!(schedules[0].authors.is_empty());
+        assert!(!schedules[0].split_by_author);
+    }
+
+    #[test]
+    fn schedule_custom_authors_roundtrip() {
+        // 指定作者 + 分作者开关:写入后能原样读回(重启后仍在)
+        let conn = test_conn();
+        let mut conn = conn;
+        let schedule = ReportSchedule {
+            id: "custom".into(),
+            name: "自定义作者".into(),
+            enabled: true,
+            report_type: "daily".into(),
+            project_ids: vec![1, 2],
+            tag_ids: vec![],
+            author_mode: "custom".into(),
+            authors: vec![
+                GitAuthor {
+                    name: "Alice".into(),
+                    email: "alice@example.com".into(),
+                },
+                GitAuthor {
+                    name: "Alice".into(),
+                    email: "alice@home.com".into(),
+                },
+            ],
+            split_by_author: true,
+            time_of_day: "18:00".into(),
+            weekdays_only: false,
+            chinese_workday_only: true,
+            previous_day: false,
+            weekly_workweek: true,
+            weekly_start_weekday: 1,
+            weekly_end_weekday: 5,
+            last_run_at: Some(123),
+        };
+        write_schedules(&mut conn, std::slice::from_ref(&schedule)).unwrap();
+        let read_back = read_schedules(&conn).unwrap();
+        assert_eq!(read_back.len(), 1);
+        assert_eq!(read_back[0].author_mode, "custom");
+        assert_eq!(read_back[0].authors, schedule.authors);
+        assert!(read_back[0].split_by_author);
+        assert_eq!(read_back[0].project_ids, vec![1, 2]);
+    }
+
+    #[test]
+    fn report_history_persists_authors_and_split_flag() {
+        let conn = test_conn();
+        let p = insert_project(&conn, "author-report");
+        let authors = vec![GitAuthor {
+            name: "Alice".into(),
+            email: "alice@example.com".into(),
+        }];
+        let history_id = save_report_history_impl(
+            None,
+            &conn,
+            &[p],
+            "2026-12-03",
+            "2026-12-03",
+            "2026-12-03",
+            "custom",
+            &authors,
+            true,
+            "zh-CN",
+            "daily",
+            "正文",
+            &[],
+        )
+        .unwrap();
+        let list = list_report_history_impl(&conn, None, None, None).unwrap();
+        assert_eq!(list[0].id, history_id);
+        assert_eq!(list[0].authors, authors);
+        assert!(list[0].split_by_author);
+        // 详情走同一条读取路径,作者明细不能丢
+        let detail = get_report_history_impl(&conn, history_id).unwrap();
+        assert_eq!(detail.item.authors, authors);
+        assert!(detail.item.split_by_author);
+        assert_eq!(detail.result, "正文");
+        // 未指定作者的旧式报告:作者为空、不分作者(默认值等于现状)
+        let plain = save_report_history_impl(
+            None,
+            &conn,
+            &[p],
+            "2026-12-03",
+            "2026-12-03",
+            "2026-12-03",
+            "all",
+            &[],
+            false,
+            "zh-CN",
+            "daily",
+            "正文",
+            &[],
+        )
+        .unwrap();
+        let detail = get_report_history_impl(&conn, plain).unwrap();
+        assert!(detail.item.authors.is_empty());
+        assert!(!detail.item.split_by_author);
     }
 
     #[test]
@@ -516,5 +705,149 @@ mod tests {
         let exact = list_report_history_impl(&conn, None, None, Some(1)).unwrap();
         assert_eq!(exact.len(), 1);
         assert_eq!(exact[0].project_ids, vec![1]);
+    }
+}
+
+#[cfg(test)]
+mod author_dimension_tests {
+    use super::*;
+    use crate::commands::ai::collect_report_groups;
+    use crate::commands::report::parse_author_filter;
+    use crate::models::GitAuthor;
+    use rusqlite::{params, Connection};
+    use std::path::Path;
+    use std::process::Command;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let output = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("git 不可用");
+        assert!(
+            output.status.success(),
+            "git {args:?} 失败: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn temp_repo(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "repomeow-report-authors-{tag}-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-b", "main"]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "user.name", "test"]);
+        dir
+    }
+
+    fn commit(dir: &Path, name: &str, email: &str, file: &str, subject: &str) {
+        std::fs::write(dir.join(file), file).unwrap();
+        git(dir, &["add", file]);
+        git(
+            dir,
+            &[
+                "-c",
+                &format!("user.name={name}"),
+                "-c",
+                &format!("user.email={email}"),
+                "commit",
+                "-m",
+                subject,
+            ],
+        );
+    }
+
+    fn author(name: &str, email: &str) -> GitAuthor {
+        GitAuthor {
+            name: name.to_string(),
+            email: email.to_string(),
+        }
+    }
+
+    /// 建一个登记了真实 git 仓库的内存库,返回 (Db, 项目 id)。
+    fn db_with_repo(path: &Path) -> (crate::db::Db, i64) {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init(&conn).unwrap();
+        let now = crate::time_util::now_ts();
+        conn.execute(
+            "INSERT INTO projects (path, name, description, created_at, updated_at)
+             VALUES (?1, 'demo', '', ?2, ?2)",
+            params![path.to_str().unwrap(), now],
+        )
+        .unwrap();
+        let id = conn.last_insert_rowid();
+        (crate::db::Db(std::sync::Mutex::new(conn)), id)
+    }
+
+    #[tokio::test]
+    async fn custom_authors_union_and_split_over_real_repository() {
+        let dir = temp_repo("split");
+        // 同名不同 email 的两位作者,各在不同项目目录里提交
+        commit(&dir, "Alice", "alice@corp.com", "a.txt", "feat: corp");
+        commit(&dir, "Alice", "alice@home.com", "b.txt", "feat: home");
+        commit(&dir, "Bob", "bob@example.com", "c.txt", "feat: bob");
+        let (db, project_id) = db_with_repo(&dir);
+        let today = crate::time_util::now_local()
+            .date_naive()
+            .format("%Y-%m-%d")
+            .to_string();
+        let filter = parse_author_filter(
+            "custom",
+            &[
+                author("Alice", "alice@corp.com"),
+                author("Alice", "alice@home.com"),
+            ],
+        )
+        .unwrap();
+
+        // 关闭分作者:一份汇总报告覆盖两位 author 的并集(3 → 2 条提交,Bob 不算)
+        let union =
+            collect_report_groups(&db, &[project_id], &today, &today, &filter, false, false)
+                .await
+                .unwrap();
+        assert_eq!(union.len(), 1);
+        assert!(union[0].author.is_none());
+        assert_eq!(union[0].commit_data.len(), 1);
+        assert_eq!(union[0].commit_data[0].commits.len(), 2);
+
+        // 分作者:一人一份,各自只含自己的提交
+        let split = collect_report_groups(&db, &[project_id], &today, &today, &filter, true, false)
+            .await
+            .unwrap();
+        assert_eq!(split.len(), 2);
+        let corp = split
+            .iter()
+            .find(|group| group.author.as_ref().unwrap().email == "alice@corp.com")
+            .unwrap();
+        let home = split
+            .iter()
+            .find(|group| group.author.as_ref().unwrap().email == "alice@home.com")
+            .unwrap();
+        assert_eq!(corp.commit_data[0].commits.len(), 1);
+        assert_eq!(corp.commit_data[0].commits[0].subject, "feat: corp");
+        assert_eq!(home.commit_data[0].commits[0].subject, "feat: home");
+
+        // 选中作者在该范围内没有任何提交 → 空分组(调用方据此不写空报告)
+        let nobody = parse_author_filter("custom", &[author("Nobody", "no@example.com")]).unwrap();
+        assert!(
+            collect_report_groups(&db, &[project_id], &today, &today, &nobody, false, false)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        // 「仅我自己」沿用旧语义:git 用户是 test,不存在该身份的提交 → 空
+        let mine = parse_author_filter("me", &[]).unwrap();
+        assert!(
+            collect_report_groups(&db, &[project_id], &today, &today, &mine, false, false)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

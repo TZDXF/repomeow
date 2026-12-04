@@ -8,7 +8,17 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::db::Db;
 use crate::error::AppResult;
-use crate::models::GitCommitInfo;
+use crate::models::{GitAuthor, GitCommitInfo};
+
+/// 报告历史列表查询列(顺序必须与 `map_row` 的读取下标一致)
+pub(super) const HISTORY_COLS: &str =
+    "id, project_ids, date_from, date_to, range_label, author_mode, language, period_type, \
+     created_at, authors, split_by_author";
+
+/// 详情查询列(末尾多一列 result,与 `map_detail_row` 对应)
+pub(super) const HISTORY_DETAIL_COLS: &str =
+    "id, project_ids, date_from, date_to, range_label, author_mode, language, period_type, \
+     created_at, authors, split_by_author, result";
 
 // ── types ────────────────────────────────────────────────────────────
 
@@ -20,7 +30,12 @@ pub struct ReportHistoryItem {
     pub date_from: String,
     pub date_to: String,
     pub range_label: String,
+    /// "me" | "all" | "custom"(「指定作者」模式,配合 authors)
     pub author_mode: String,
+    /// 本份报告覆盖的作者(custom 模式下的选择;me/all 为空,按 author_mode 展示)
+    pub authors: Vec<GitAuthor>,
+    /// 是否按作者分别生成(同一批次里 N 位作者 → N 份报告)
+    pub split_by_author: bool,
     pub language: String,
     /// "daily" | "weekly"
     pub period_type: String,
@@ -74,6 +89,7 @@ pub struct ReportGeneratedPayload {
 // 报告历史的一次写入需要完整快照(项目/区间/作者/语言/类型/正文/提交明细),
 // 三者共用此入口;改成结构体会同时改动手动/批量/AI 三条调用链与测试。
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn save_report_history_impl(
     app: Option<&AppHandle>,
     conn: &Connection,
@@ -82,6 +98,8 @@ pub(crate) fn save_report_history_impl(
     date_to: &str,
     range_label: &str,
     author_mode: &str,
+    authors: &[GitAuthor],
+    split_by_author: bool,
     language: &str,
     period_type: &str,
     result: &str,
@@ -89,11 +107,12 @@ pub(crate) fn save_report_history_impl(
 ) -> AppResult<i64> {
     let now = crate::time_util::now_ts();
     let ids_json = serde_json::to_string(&project_ids).unwrap_or_default();
+    let authors_json = crate::commands::report::authors_to_json(authors);
 
     conn.execute(
-        "INSERT INTO report_history (project_ids, date_from, date_to, range_label, author_mode, language, period_type, result, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![ids_json, date_from, date_to, range_label, author_mode, language, period_type, result, now],
+        "INSERT INTO report_history (project_ids, date_from, date_to, range_label, author_mode, authors, split_by_author, language, period_type, result, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![ids_json, date_from, date_to, range_label, author_mode, authors_json, split_by_author as i64, language, period_type, result, now],
     )?;
     let report_id = conn.last_insert_rowid();
 
@@ -154,28 +173,24 @@ pub fn list_report_history_impl(
     let offset = offset.unwrap_or(0);
 
     let rows = if let Some(pid) = project_id {
-        let mut stmt = conn.prepare(
-            "SELECT h.id, h.project_ids, h.date_from, h.date_to, h.range_label,
-                    h.author_mode, h.language, h.period_type, h.created_at
-             FROM report_history h
+        let sql = format!(
+            "SELECT {HISTORY_COLS} FROM report_history h
              WHERE EXISTS (
                  SELECT 1 FROM json_each(h.project_ids) WHERE CAST(value AS INTEGER) = ?1
              )
              ORDER BY h.created_at DESC
-             LIMIT ?2 OFFSET ?3",
-        )?;
+             LIMIT ?2 OFFSET ?3"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let collected = stmt
             .query_map(params![pid, limit as i64, offset as i64], map_row)?
             .collect::<Result<Vec<_>, _>>()?;
         collected
     } else {
-        let mut stmt = conn.prepare(
-            "SELECT id, project_ids, date_from, date_to, range_label,
-                    author_mode, language, period_type, created_at
-             FROM report_history
-             ORDER BY created_at DESC
-             LIMIT ?1 OFFSET ?2",
-        )?;
+        let sql = format!(
+            "SELECT {HISTORY_COLS} FROM report_history ORDER BY created_at DESC LIMIT ?1 OFFSET ?2"
+        );
+        let mut stmt = conn.prepare(&sql)?;
         let collected = stmt
             .query_map(params![limit as i64, offset as i64], map_row)?
             .collect::<Result<Vec<_>, _>>()?;
@@ -221,33 +236,30 @@ pub(crate) fn get_report_history_impl(
     conn: &Connection,
     id: i64,
 ) -> AppResult<ReportHistoryDetail> {
-    let (mut item, ids, result) = conn.query_row(
-        "SELECT id, project_ids, date_from, date_to, range_label,
-                author_mode, language, period_type, created_at, result
-         FROM report_history WHERE id = ?1",
-        params![id],
-        |r| {
-            let ids_json: String = r.get(1)?;
-            let ids: Vec<i64> = serde_json::from_str(&ids_json).unwrap_or_default();
-            Ok((
-                ReportHistoryItem {
-                    id: r.get(0)?,
-                    project_ids: ids.clone(),
-                    date_from: r.get(2)?,
-                    date_to: r.get(3)?,
-                    range_label: r.get(4)?,
-                    author_mode: r.get(5)?,
-                    language: r.get(6)?,
-                    period_type: r.get(7)?,
-                    created_at: r.get(8)?,
-                    project_names: Vec::new(),
-                    total_commits: 0,
-                },
-                ids,
-                r.get::<_, String>(9)?,
-            ))
-        },
-    )?;
+    let detail_sql = format!("SELECT {HISTORY_DETAIL_COLS} FROM report_history WHERE id = ?1");
+    let (mut item, ids, result) = conn.query_row(&detail_sql, params![id], |r| {
+        let ids_json: String = r.get(1)?;
+        let ids: Vec<i64> = serde_json::from_str(&ids_json).unwrap_or_default();
+        Ok((
+            ReportHistoryItem {
+                id: r.get(0)?,
+                project_ids: ids.clone(),
+                date_from: r.get(2)?,
+                date_to: r.get(3)?,
+                range_label: r.get(4)?,
+                author_mode: r.get(5)?,
+                authors: crate::commands::report::authors_from_json(&r.get::<_, String>(9)?),
+                split_by_author: r.get::<_, i64>(10)? != 0,
+                language: r.get(6)?,
+                period_type: r.get(7)?,
+                created_at: r.get(8)?,
+                project_names: Vec::new(),
+                total_commits: 0,
+            },
+            ids,
+            r.get::<_, String>(11)?,
+        ))
+    })?;
 
     item.project_names = resolve_project_names(conn, &ids)?;
     item.total_commits = count_commits(conn, item.id)?;
@@ -279,6 +291,7 @@ pub fn delete_report_history_impl(conn: &Connection, id: i64) -> AppResult<()> {
 fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(ReportHistoryItem, Vec<i64>)> {
     let ids_json: String = r.get(1)?;
     let ids: Vec<i64> = serde_json::from_str(&ids_json).unwrap_or_default();
+    let authors_json: String = r.get(9)?;
     Ok((
         ReportHistoryItem {
             id: r.get(0)?,
@@ -287,6 +300,8 @@ fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<(ReportHistoryItem, Vec<i6
             date_to: r.get(3)?,
             range_label: r.get(4)?,
             author_mode: r.get(5)?,
+            authors: crate::commands::report::authors_from_json(&authors_json),
+            split_by_author: r.get::<_, i64>(10)? != 0,
             language: r.get(6)?,
             period_type: r.get(7)?,
             created_at: r.get(8)?,
@@ -302,7 +317,7 @@ pub(super) fn map_detail_row(
     r: &rusqlite::Row<'_>,
 ) -> rusqlite::Result<(ReportHistoryItem, Vec<i64>, String)> {
     let (item, ids) = map_row(r)?;
-    Ok((item, ids, r.get::<_, String>(9)?))
+    Ok((item, ids, r.get::<_, String>(11)?))
 }
 
 fn resolve_project_names(conn: &Connection, ids: &[i64]) -> AppResult<Vec<String>> {
