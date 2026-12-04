@@ -49,6 +49,27 @@
 
 Rust 侧在 `src-tauri/` 目录下执行 `cargo check` / `cargo test`。
 
+## 飞书通知真实投递测试（`pnpm notify:test`）
+
+通知模块的卡片结构、签名与截断已有单测覆盖；这层之上还要验证「真实凭据能投递」，用 `scripts/notify-live.mjs`：不启动 App、不读数据库，直接把与 `feishu.rs::build_payload` 同构的卡片 POST 到自定义机器人 webhook。
+
+凭据只从环境变量读，绝不入库：
+
+| 变量 | 说明 |
+| --- | --- |
+| `REPOMEOW_FEISHU_WEBHOOK` | 必填。`https://open.feishu.cn/open-apis/bot/v2/hook/<token>` |
+| `REPOMEOW_FEISHU_SECRET` | 机器人开了「签名校验」时填；留空则不带 `timestamp` / `sign` |
+
+仓库根放 `.env.test`（已由 `.gitignore` 忽略，模板 `.env.test.example`，`cp .env.test.example .env.test` 后填值），脚本会自动加载；同名环境变量优先于文件。
+
+```bash
+pnpm notify:test --dry-run            # 只打印请求体（webhook 末段与 sign 脱敏），不发送
+pnpm notify:test                      # 真发一条测试卡片
+pnpm notify:test --title "标题" --text "正文"
+```
+
+成功输出 `{ ok: true, httpStatus: 200, code: 0, signed: true }` 并以 0 退出；飞书业务码非 0（如 19021 签名校验失败、19024 关键词不匹配）或 HTTP 非 2xx 时打印响应并退出 1；缺凭据/地址形状不对退出 2。CI 不跑这个命令（没有密钥），它属于改动通知相关代码后的本地冒烟。
+
 ## 发布脚本
 
 `pnpm release:<子命令>` 调用 `scripts/release/release.mjs` 做本地发布流程调试，参数取 `check` / `build` / `sign` / `latest` / `all` / `local`（`local` 等于 `all --skip-build`）。这不是发布入口，正式发布由 tag 触发的 GitHub Actions 完成。
