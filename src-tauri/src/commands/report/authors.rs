@@ -127,10 +127,10 @@ pub(crate) fn split_by_author(
         let mut projects: AuthorProjectCommits = Vec::new();
         for (project_index, (pid, name, desc, commits)) in commits_by_project.iter().enumerate() {
             let mut matched = Vec::new();
-            for commit_index in 0..commits.len() {
+            for (commit_index, commit) in commits.iter().enumerate() {
                 if let Some(actual) = author_of(project_index, commit_index) {
                     if author_matches(spec, &actual.name, &actual.email) {
-                        matched.push(commits[commit_index].clone());
+                        matched.push(commit.clone());
                     }
                 }
             }

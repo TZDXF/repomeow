@@ -89,7 +89,6 @@ pub struct ReportGeneratedPayload {
 // 报告历史的一次写入需要完整快照(项目/区间/作者/语言/类型/正文/提交明细),
 // 三者共用此入口;改成结构体会同时改动手动/批量/AI 三条调用链与测试。
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn save_report_history_impl(
     app: Option<&AppHandle>,
     conn: &Connection,

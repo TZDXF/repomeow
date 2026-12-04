@@ -710,7 +710,6 @@ mod tests {
 
 #[cfg(test)]
 mod author_dimension_tests {
-    use super::*;
     use crate::commands::ai::collect_report_groups;
     use crate::commands::report::parse_author_filter;
     use crate::models::GitAuthor;
