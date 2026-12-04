@@ -15,13 +15,20 @@ import { Input } from "@/components/ui/input";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import {
   createEmptyChannelInput,
+  eventHintKey,
+  eventLabelKey,
   hasEvents,
   isFeishuWebhook,
   isValidWebhookUrl,
   toggleEvent,
   toChannelInput,
 } from "@/lib/notify";
-import type { NotifyChannel, NotifyChannelInput, NotifyEvent } from "@/types";
+import {
+  NOTIFY_EVENTS,
+  type NotifyChannel,
+  type NotifyChannelInput,
+  type NotifyEvent,
+} from "@/types";
 
 /**
  * 通知渠道 新建/编辑 对话框:只负责表单与校验,持久化由父组件经 submit 事件完成。
@@ -33,28 +40,13 @@ const props = defineProps<{ editing: NotifyChannel | null }>(),
   { t } = useI18n(),
   form = ref<NotifyChannelInput>(createEmptyChannelInput(crypto.randomUUID()));
 
-const events = computed<{ value: NotifyEvent; labelKey: string; hintKey: string }[]>(() => [
-  {
-    value: "git_update",
-    labelKey: "notifyChannel.eventGitUpdate",
-    hintKey: "notifyChannel.eventGitUpdateHint",
-  },
-  {
-    value: "wiki_update",
-    labelKey: "notifyChannel.eventWikiUpdate",
-    hintKey: "notifyChannel.eventWikiUpdateHint",
-  },
-  {
-    value: "app_update",
-    labelKey: "notifyChannel.eventAppUpdate",
-    hintKey: "notifyChannel.eventAppUpdateHint",
-  },
-  {
-    value: "report",
-    labelKey: "notifyChannel.eventReport",
-    hintKey: "notifyChannel.eventReportHint",
-  },
-]);
+const events: { value: NotifyEvent; labelKey: string; hintKey: string }[] = NOTIFY_EVENTS.map(
+  (event) => ({
+    value: event,
+    labelKey: eventLabelKey(event),
+    hintKey: eventHintKey(event),
+  }),
+);
 
 // 每次打开时重建表单,避免上一次编辑的残留
 watch(open, (isOpen) => {

@@ -407,6 +407,17 @@ pub(super) fn observe_head(path: &str, current: Option<String>, force_changed: b
     }
 }
 
+/// 该路径在**本轮运行内**是否已被观察过。
+///
+/// `observe_head` 的缓存是纯内存的:首次观察时缓存为空,`head_changed` 只由 force 决定,
+/// 并不代表「本轮运行内真的发生了 HEAD 变化」(应用关闭期间的手动 pull 也会在这里表现为变化)。
+pub(super) fn has_observed_head(path: &str) -> bool {
+    head_cache()
+        .lock()
+        .unwrap()
+        .contains_key(&crate::path_util::clean_str(path))
+}
+
 pub(super) fn load_check_targets(
     app: &AppHandle,
     scope: GitCheckScope,
@@ -457,6 +468,26 @@ pub(super) fn load_check_targets(
     Ok(targets)
 }
 
+/// 写操作(手动 pull / commit / checkout / merge / rebase)入口的固定参数:
+/// 写操作会重查状态,但**绝不**允许推送代码更新通知——那是用户自己的操作。
+pub(crate) const WRITE_PATH_ALLOW_PUSH: bool = false;
+
+/// 一次 Git 事件里代码更新通知的接线(纯函数,便于钉住「参数真的传对了」)。
+///
+/// 返回 `None` 表示不派发;返回 `Some(allow_push)` 表示调用
+/// `notify::spawn_git_update(..., allow_push)`——`false` 时内部只推进基线不推送。
+pub(crate) fn plan_git_update_notice(
+    head_changed: bool,
+    allow_push: bool,
+    has_project: bool,
+    has_head: bool,
+) -> Option<bool> {
+    if !head_changed || !has_project || !has_head {
+        return None;
+    }
+    Some(allow_push)
+}
+
 pub(super) fn emit_project_changed(
     app: &AppHandle,
     target: &GitCheckTarget,
@@ -467,6 +498,8 @@ pub(super) fn emit_project_changed(
     pulled_commits: i32,
 ) {
     let head_sha = head_sha(&target.path);
+    // 首次观察的判定必须发生在 observe_head 之前(缓存还没被写入)
+    let first_observation = !has_observed_head(&target.path);
     let head_changed = observe_head(&target.path, head_sha.clone(), force_head_changed);
     // 分支名在 status 被移入事件负载前拍下快照,供代码更新通知使用
     let status_branch = status.branch.clone();
@@ -490,16 +523,24 @@ pub(super) fn emit_project_changed(
         // 每次检查都尝试播种基线(与 head_changed 无关):只有「观察过一次」的项目
         // 才会有可比的旧 HEAD,第一次真实更新才不会被播种吞掉。
         crate::commands::notify::seed_head_baseline(app, &target.path, sha);
-        // HEAD 真的变了才派发代码更新通知;其中只有「跟踪更新」快进拉取成功带来的变化
-        // 才推送,手动 pull / 本地提交 / 切分支 / 合并只推进基线(见 spawn_git_update)
-        if head_changed {
+        // 只有「跟踪更新」在后台检查里快进拉取成功带来的更新才推送;
+        // 首次观察(本轮运行内缓存为空)再叠上跟踪拉取时一律不推:应用关闭期间
+        // 用户可能已手动拉过代码,而那时没有观察点、基线停在旧 HEAD,差集会把
+        // 用户自己拉到的提交也算进来。宁可漏一次也不重复告知用户自己的操作。
+        let allow_push = auto_pulled && !first_observation;
+        if let Some(allow_push) = plan_git_update_notice(
+            head_changed,
+            allow_push,
+            target.name.is_some(),
+            head_sha.is_some(),
+        ) {
             crate::commands::notify::spawn_git_update(
                 app,
                 name,
                 &target.path,
                 status_branch.as_deref(),
                 sha,
-                auto_pulled,
+                allow_push,
             );
         }
     }
@@ -546,7 +587,7 @@ pub(crate) fn publish_write_status(
         status.clone(),
         source,
         head_may_change,
-        false,
+        WRITE_PATH_ALLOW_PUSH,
         0,
     );
 }

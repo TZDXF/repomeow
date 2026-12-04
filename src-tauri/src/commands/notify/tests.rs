@@ -543,7 +543,7 @@ fn wiki_update_message_reports_count_and_titles() {
     assert!(en.markdown.contains("- Overview"));
 }
 
-/// 标题很多时只列出前几条,其余折成一行牛数,避免卡片正文被标题汇死
+/// 标题很多时只列出前几条,其余折成一行概数,避免卡片正文被标题占满
 #[test]
 fn wiki_update_message_lists_only_a_preview_of_titles() {
     let pages: Vec<String> = (1..=(WIKI_UPDATE_PAGE_PREVIEW + 3))
@@ -616,9 +616,9 @@ fn app_update_state_roundtrip_persists_version() {
     assert_eq!(load_pushed_head(&conn, "/tmp/any-repo"), None);
 }
 
-/// AC1/AC2 策略钉:只有「跟踪更新拉取成功」(auto_pulled)带来的变化才推送
+/// AC1/AC2 策略钉:只有在允许推送(跟踪更新在已观察过的项目上拉取成功)时才推送
 #[test]
-fn plan_git_update_only_pushes_auto_pulled_changes() {
+fn plan_git_update_only_pushes_when_allowed() {
     // 首次观察只播种(与是否有变更无关)
     assert_eq!(plan_git_update(None, "sha-b", true), GitUpdateAction::Seed);
     // 同一 HEAD 什么都不做
@@ -662,6 +662,84 @@ fn manual_pull_advances_baseline_so_next_auto_pull_pushes_only_new_commits() {
         Some("sha-b".to_string()),
         "推送前的基线必须是用户手动拉取后的 HEAD"
     );
+}
+
+/// 观察 1 的回归钉:应用关闭期间用户自己拉过代码,重启首轮跟踪拉取只推进基线。
+///
+/// 关闭期间没有观察点,持久化基线停在 `A`;重启后首轮 fetch + ff_pull 到 `C` 时
+/// `HEAD_CACHE` 为空(首轮观察),若按「跟踪拉取就推」会把用户自己拉过的 `A..B`
+/// 也列进通知。这里钉住 `status_monitor::plan_git_update_notice` 的 allow_push 口径。
+#[test]
+fn restart_first_observation_after_auto_pull_only_advances_baseline() {
+    use crate::commands::git::plan_git_update_notice;
+
+    // 首轮观察 + 跟踪拉取成功:仍然派发,但只允许推进基线
+    let allow_push = plan_git_update_notice(true, false, true, true);
+    assert_eq!(allow_push, Some(false));
+    assert_eq!(
+        plan_git_update(Some("sha-a"), "sha-c", allow_push.unwrap()),
+        GitUpdateAction::AdvanceBaseline
+    );
+    // 同一轮运行内的后续跟踪拉取恢复正常推送
+    let allow_push = plan_git_update_notice(true, true, true, true);
+    assert_eq!(allow_push, Some(true));
+    assert_eq!(
+        plan_git_update(Some("sha-c"), "sha-d", allow_push.unwrap()),
+        GitUpdateAction::PushAndAdvance
+    );
+}
+
+/// AC1/AC2 接线钉:写操作入口(手动 pull / commit / checkout / merge / rebase)
+/// 必须固定不允许推送,否则手动操作会又变成通知源。
+#[test]
+fn write_path_never_allows_push() {
+    assert!(!crate::commands::git::WRITE_PATH_ALLOW_PUSH);
+    // 写路径真的经过 `plan_git_update_notice`:head_changed 也不影响推送
+    assert_eq!(
+        crate::commands::git::plan_git_update_notice(
+            true,
+            crate::commands::git::WRITE_PATH_ALLOW_PUSH,
+            true,
+            true
+        ),
+        Some(false)
+    );
+    // 未登记项目(临时 worktree)、无 HEAD、HEAD 未变:一律不派发
+    assert_eq!(
+        crate::commands::git::plan_git_update_notice(false, true, true, true),
+        None
+    );
+    assert_eq!(
+        crate::commands::git::plan_git_update_notice(true, true, false, true),
+        None
+    );
+    assert_eq!(
+        crate::commands::git::plan_git_update_notice(true, true, true, false),
+        None
+    );
+}
+
+/// AC4 去重规则:只在真投出去时记录版本号(否则用户后开订阅就收不到当前版本)
+#[test]
+fn app_update_version_is_recorded_only_when_sent() {
+    let conn = test_conn();
+    // 0 个渠道命中 / 全部失败 → 不落状态,下一次检查仍可推送
+    record_app_update_version(&conn, "0.2.26", false).unwrap();
+    assert_eq!(load_state(&conn, APP_UPDATE_STATE_KEY), None);
+    assert!(should_push_app_update(
+        load_state(&conn, APP_UPDATE_STATE_KEY).as_deref(),
+        "0.2.26"
+    ));
+    // 真的投出去 → 落状态,同版本不再重推
+    record_app_update_version(&conn, "0.2.26", true).unwrap();
+    assert_eq!(
+        load_state(&conn, APP_UPDATE_STATE_KEY),
+        Some("0.2.26".to_string())
+    );
+    assert!(!should_push_app_update(
+        load_state(&conn, APP_UPDATE_STATE_KEY).as_deref(),
+        "0.2.26"
+    ));
 }
 
 /// F4 的回归钉:决策顺序必须是「无基线 → 播种」「同 HEAD → 无变化」「有基线且不同 → 比较差集」。

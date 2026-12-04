@@ -848,31 +848,31 @@ pub(crate) fn seed_head_baseline(app: &AppHandle, path: &str, head: &str) {
 }
 
 /// 观察到一次 HEAD 变化后的动作(纯函数,便于钉住推送策略,不依赖 AppHandle)。
+/// 动作语义:`AdvanceBaseline` = 只推进基线(用户自己的操作 / 重启首轮跟踪拉取)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GitUpdateAction {
     /// 首次观察:只播种基线
     Seed,
     /// 同一 HEAD:什么也不做
     None,
-    /// 用户自己操作(手动 pull/本地提交/切分支/合并)带来的变化:只推进基线,不推送
+    /// 用户自己操作(手动 pull/本地提交/切分支/合并)或重启首轮跟踪拉取:只推进基线,不推送
     AdvanceBaseline,
-    /// 「跟踪更新」快进拉取成功带来的变化:推进基线并推送新增提交
+    /// 「跟踪更新」在已观察过的项目上拉取成功:推进基线并推送新增提交
     PushAndAdvance,
 }
 
-/// 推送策略:`auto_pulled` 才是「跟踪更新拉取到东西」的判据。
-///
-/// 不能退化成看项目的 `auto_pull` 开关——开关开着但本次没拉取到东西
-/// (差集为空/无法快进)时同样不推。
+/// 推送策略:`allow_push` 必须由调用方按「本次是不是跟踪更新在已观察过的项目上
+/// 拉取成功带来的变化」算好——不能退化成看项目 `auto_pull` 开关(开关开着但本次
+/// 没拉取到东西时同样不推),也不能只看 `head_changed`。
 pub(crate) fn plan_git_update(
     previous: Option<&str>,
     head: &str,
-    auto_pulled: bool,
+    allow_push: bool,
 ) -> GitUpdateAction {
     match decide_git_update(previous, head) {
         GitUpdateDecision::Seed => GitUpdateAction::Seed,
         GitUpdateDecision::Unchanged => GitUpdateAction::None,
-        GitUpdateDecision::Compare if !auto_pulled => GitUpdateAction::AdvanceBaseline,
+        GitUpdateDecision::Compare if !allow_push => GitUpdateAction::AdvanceBaseline,
         GitUpdateDecision::Compare => GitUpdateAction::PushAndAdvance,
     }
 }
@@ -882,10 +882,11 @@ pub(crate) fn plan_git_update(
 /// 「代码更新」的判定不看 `head_changed`(那个标志给前端做「首见即刷新」,重启后
 /// 首次观察、切分支也会为真),而是与持久化的「上次已推送 HEAD」比较:
 /// - 没有基线(首次观察 / 重启后首次观察)→ 只播种基线,不推送;
-/// - 本次不是「跟踪更新」快进拉取成功带来的变化(`auto_pulled == false`,
-///   即手动 pull / 本地提交 / 切分支 / 合并)→ 只推进基线,不推送
-///   (用户自己的操作不需要再重复告知,也不该攒到下一次后台拉取时一起推);
-/// - 跟踪更新拉取成功且基线是当前 HEAD 的祖先 → 推送新增提交差集;
+/// - `allow_push == false`(手动 pull / 本地提交 / 切分支 / 合并,或重启首轮观察时的
+///   跟踪拉取)→ 只推进基线,不推送(用户自己的操作不需要再重复告知,也不该攒到
+///   下一次后台拉取时一起推);
+/// - `allow_push == true`(跟踪更新在已观察过的项目上拉取成功)且基线是当前 HEAD
+///   的祖先 → 推送新增提交差集;
 /// - 切分支、强推改写历史(基线不是祖先)→ 不推送;无新增提交同样不推。
 ///
 /// 无论是否推送,都推进基线到当前 HEAD:否则切分支后基线永远停在旧分支,
@@ -896,7 +897,7 @@ pub(crate) fn spawn_git_update(
     path: &str,
     branch: Option<&str>,
     head: &str,
-    auto_pulled: bool,
+    allow_push: bool,
 ) {
     // 同步读写 SQLite 基线(短促,不跨 await)
     let previous = {
@@ -904,7 +905,7 @@ pub(crate) fn spawn_git_update(
         let conn = db.0.lock().unwrap();
         load_pushed_head(&conn, path)
     };
-    match plan_git_update(previous.as_deref(), head, auto_pulled) {
+    match plan_git_update(previous.as_deref(), head, allow_push) {
         // 首次观察播种;用户自己操作带来的变化只推进基线——两者都不推送
         GitUpdateAction::Seed | GitUpdateAction::AdvanceBaseline => {
             let db = app.state::<Db>();
@@ -975,6 +976,18 @@ pub(crate) fn should_push_app_update(previous: Option<&str>, version: &str) -> b
     previous != Some(version)
 }
 
+/// 版本号去重的落库规则:只在**真的投出去**时才记录版本号。
+///
+/// 0 个渠道命中(存量渠道默认不订阅 `app_update`)或全部渠道失败时都不落状态,
+/// 否则用户随后开启订阅就再也收不到当前版本的通知。代价是渠道全挂时每次检查
+/// 都会重试一次——通知本就是旁路,失败会写入 `notify_log`,可接受。
+fn record_app_update_version(conn: &Connection, version: &str, sent: bool) -> AppResult<()> {
+    if !sent {
+        return Ok(());
+    }
+    store_state(conn, APP_UPDATE_STATE_KEY, version)
+}
+
 /// Wiki 自动增量更新完成后派发通知(无更新页调用方不应调用,这里再兜一次底)
 pub(crate) async fn notify_wiki_update(app: &AppHandle, project_name: &str, pages: &[String]) {
     if pages.is_empty() {
@@ -1021,11 +1034,10 @@ pub async fn notify_app_update(
             false
         }
     };
-    // 投递成功与否都记下版本号:通知是旁路,渠道长期不可用时不该每次检查都重试刷日志;
-    // 下一个版本仍会正常推送
+    // 只在真的投递成功时记下版本号(见 `record_app_update_version` 的权衡说明)
     {
         let conn = db.0.lock().unwrap();
-        if let Err(error) = store_state(&conn, APP_UPDATE_STATE_KEY, &version) {
+        if let Err(error) = record_app_update_version(&conn, &version, sent) {
             eprintln!("[notify] 记录已推送版本失败: {error}");
         }
     }

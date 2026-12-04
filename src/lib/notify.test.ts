@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createEmptyChannelInput,
+  eventHintKey,
   eventLabelKey,
   hasEvents,
   isFeishuWebhook,
@@ -11,6 +12,19 @@ import {
 } from "./notify";
 import { NOTIFY_EVENTS } from "@/types";
 import type { NotifyChannel } from "@/types";
+import zhCN from "@/i18n/locales/zh-CN";
+import enUS from "@/i18n/locales/en-US";
+
+/** 按 `a.b.c` 路径取嵌套词条 */
+function lookup(messages: Record<string, unknown>, path: string): unknown {
+  return path
+    .split(".")
+    .reduce<unknown>(
+      (acc, key) =>
+        acc && typeof acc === "object" ? (acc as Record<string, unknown>)[key] : undefined,
+      messages,
+    );
+}
 
 const channel: NotifyChannel = {
   id: "c1",
@@ -95,6 +109,19 @@ describe("事件开关", () => {
     expect([...NOTIFY_EVENTS]).toEqual(["git_update", "wiki_update", "app_update", "report"]);
     for (const event of NOTIFY_EVENTS) {
       expect(toggleEvent([], event, true)).toEqual([event]);
+    }
+  });
+
+  it("每个事件的 label/hint 词条在中英两份里都存在", () => {
+    for (const event of NOTIFY_EVENTS) {
+      const label = eventLabelKey(event),
+        hint = eventHintKey(event);
+      expect(label).not.toBe("notifyChannel.eventUnknown");
+      expect(hint).not.toBe("notifyChannel.eventUnknown");
+      for (const messages of [zhCN, enUS] as Record<string, unknown>[]) {
+        expect(typeof lookup(messages, label), label).toBe("string");
+        expect(typeof lookup(messages, hint), hint).toBe("string");
+      }
     }
   });
 });

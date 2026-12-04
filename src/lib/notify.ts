@@ -87,6 +87,22 @@ export function eventLabelKey(event: string): string {
   }
 }
 
+/** 事件的中英提示文案 key(设置页勾选卡片用;与 `eventLabelKey` 同源,避免手抄) */
+export function eventHintKey(event: NotifyEvent): string {
+  switch (event) {
+    case "git_update":
+      return "notifyChannel.eventGitUpdateHint";
+    case "wiki_update":
+      return "notifyChannel.eventWikiUpdateHint";
+    case "app_update":
+      return "notifyChannel.eventAppUpdateHint";
+    case "report":
+      return "notifyChannel.eventReportHint";
+    default:
+      return "notifyChannel.eventUnknown";
+  }
+}
+
 /** 由已保存渠道构造编辑表单初值(密钥留空 = 保留,不回填明文) */
 export function toChannelInput(channel: NotifyChannel): NotifyChannelInput {
   return {
