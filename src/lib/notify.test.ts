@@ -13,6 +13,7 @@ import {
 import {
   channelSummary,
   createEmptyChannelInput,
+  eventHintKey,
   eventLabelKey,
   hasEvents,
   hasSecretField,
@@ -25,7 +26,12 @@ import {
   toggleEvent,
   validateChannel,
 } from "@/lib/notify";
-import { NOTIFY_KIND_IDS, type NotifyChannel, type NotifyChannelInput } from "@/types";
+import {
+  NOTIFY_KIND_IDS,
+  NOTIFY_EVENTS,
+  type NotifyChannel,
+  type NotifyChannelInput,
+} from "@/types";
 
 const channel: NotifyChannel = {
   id: "c1",
@@ -101,7 +107,7 @@ function minimalInput(kind: NotifyChannelInput["kind"]): NotifyChannelInput {
 }
 
 /** 取文案树里的字符串(点路径) */
-function lookup(messages: unknown, path: string): unknown {
+function lookupAt(messages: unknown, path: string): unknown {
   return path
     .split(".")
     .reduce<unknown>(
@@ -169,9 +175,31 @@ describe("事件开关", () => {
 
   it("投递记录事件都有文案 key", () => {
     expect(eventLabelKey("git_update")).toBe("notifyChannel.eventGitUpdate");
+    expect(eventLabelKey("wiki_update")).toBe("notifyChannel.eventWikiUpdate");
+    expect(eventLabelKey("app_update")).toBe("notifyChannel.eventAppUpdate");
     expect(eventLabelKey("report")).toBe("notifyChannel.eventReport");
     expect(eventLabelKey("test")).toBe("notifyChannel.logEventTest");
     expect(eventLabelKey("future")).toBe("notifyChannel.eventUnknown");
+  });
+
+  it("事件表与后端白名单同序,且四项都可勾选", () => {
+    expect([...NOTIFY_EVENTS]).toEqual(["git_update", "wiki_update", "app_update", "report"]);
+    for (const event of NOTIFY_EVENTS) {
+      expect(toggleEvent([], event, true)).toEqual([event]);
+    }
+  });
+
+  it("每个事件的 label/hint 词条在中英两份里都存在", () => {
+    for (const event of NOTIFY_EVENTS) {
+      const label = eventLabelKey(event),
+        hint = eventHintKey(event);
+      expect(label).not.toBe("notifyChannel.eventUnknown");
+      expect(hint).not.toBe("notifyChannel.eventUnknown");
+      for (const messages of [zhCN, enUS] as Record<string, unknown>[]) {
+        expect(typeof lookupAt(messages, label), label).toBe("string");
+        expect(typeof lookupAt(messages, hint), hint).toBe("string");
+      }
+    }
   });
 });
 
@@ -488,9 +516,14 @@ describe("表单初值", () => {
     const input = createEmptyChannelInput("new-id");
     expect(input.id).toBe("new-id");
     expect(input.kind).toBe("feishu");
-    expect(input.events).toEqual(["git_update", "report"]);
+    expect(input.events).toEqual(["git_update", "wiki_update", "app_update", "report"]);
     expect(input.enabled).toBe(true);
     expect(input.options).toEqual({});
+  });
+
+  it("存量渠道保持原订阅,新事件不自动补订", () => {
+    // channel.events 就是升级前的 ["report", "git_update"]
+    expect(toChannelInput(channel).events).toEqual(["git_update", "report"]);
   });
 });
 
@@ -561,7 +594,7 @@ describe("i18n 完整性", () => {
     );
     for (const [locale, messages] of locales) {
       for (const key of keys) {
-        const value = lookup(messages, key);
+        const value = lookupAt(messages, key);
         expect(typeof value, `${locale} 缺少 ${key}`).toBe("string");
         expect((value as string).trim().length, `${locale} 的 ${key} 为空`).toBeGreaterThan(0);
       }
@@ -569,8 +602,8 @@ describe("i18n 完整性", () => {
   });
 
   it("渠道描述不再写死「飞书」", () => {
-    const zhDescription = lookup(zhCN, "notifyChannel.description") as string;
-    const enDescription = lookup(enUS, "notifyChannel.description") as string;
+    const zhDescription = lookupAt(zhCN, "notifyChannel.description") as string;
+    const enDescription = lookupAt(enUS, "notifyChannel.description") as string;
     expect(zhDescription.includes("飞书群聊")).toBe(false);
     expect(zhDescription.includes("企业微信")).toBe(true);
     expect(enDescription.includes("Feishu groups")).toBe(false);
@@ -586,8 +619,13 @@ describe("i18n 完整性", () => {
         flatten(value, prefix ? `${prefix}.${key}` : key),
       );
     };
-    const zhKeys = flatten(lookup(zhCN, "notifyChannel"), "notifyChannel").sort();
-    const enKeys = flatten(lookup(enUS, "notifyChannel"), "notifyChannel").sort();
+    const zhKeys = flatten(lookupAt(zhCN, "notifyChannel"), "notifyChannel").sort();
+    const enKeys = flatten(lookupAt(enUS, "notifyChannel"), "notifyChannel").sort();
     expect(zhKeys).toEqual(enKeys);
+  });
+
+  it("存量渠道保持原订阅,新事件不自动补订", () => {
+    // channel.events 就是升级前的 ["report", "git_update"]
+    expect(toChannelInput(channel).events).toEqual(["git_update", "report"]);
   });
 });

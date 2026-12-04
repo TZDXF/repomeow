@@ -33,7 +33,12 @@ fn channel_input(id: &str, url: &str) -> NotifyChannelInput {
         clear_secret: false,
         options: HashMap::new(),
         enabled: true,
-        events: vec![EVENT_GIT_UPDATE.to_string(), EVENT_REPORT.to_string()],
+        events: vec![
+            EVENT_GIT_UPDATE.to_string(),
+            EVENT_WIKI_UPDATE.to_string(),
+            EVENT_APP_UPDATE.to_string(),
+            EVENT_REPORT.to_string(),
+        ],
     }
 }
 
@@ -100,7 +105,12 @@ fn minimal_input(kind: ChannelKind, id: &str) -> NotifyChannelInput {
         clear_secret: false,
         options,
         enabled: true,
-        events: vec![EVENT_GIT_UPDATE.into(), EVENT_REPORT.into()],
+        events: vec![
+            EVENT_GIT_UPDATE.into(),
+            EVENT_WIKI_UPDATE.into(),
+            EVENT_APP_UPDATE.into(),
+            EVENT_REPORT.into(),
+        ],
     }
 }
 
@@ -847,6 +857,73 @@ fn dingtalk_signed_url_uses_millisecond_timestamp() {
     );
 }
 
+/// 交叉覆盖:四类事件 × 12 种渠道都必须能构造请求(新事件不能只在飞书上可用),
+/// 且事件名要一路传到请求体(`generic` 的 `event` 字段)。
+#[test]
+fn every_event_works_on_every_kind() {
+    let messages = [
+        git_update_message(
+            "zh-CN",
+            "RepoMeow",
+            "dev",
+            "abcdef1234567890",
+            &[commit("abcdef1234567890", "修复登录")],
+        ),
+        wiki_update_message(
+            "zh-CN",
+            "RepoMeow",
+            &["总览".to_string(), "部署".to_string()],
+        ),
+        app_update_message("zh-CN", "0.2.26", "0.2.25", "## 修复\n- 修了 A"),
+        report_message(
+            "zh-CN",
+            "日报定时任务",
+            "2026-12-02",
+            &["RepoMeow".to_string()],
+            "## 今日完成",
+        ),
+    ];
+    assert_eq!(
+        messages
+            .iter()
+            .map(|m| m.event.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            EVENT_GIT_UPDATE,
+            EVENT_WIKI_UPDATE,
+            EVENT_APP_UPDATE,
+            EVENT_REPORT
+        ]
+    );
+    for kind in ChannelKind::ALL {
+        let channel = minimal_channel(kind);
+        for message in &messages {
+            let built = build_request(&channel, message).unwrap_or_else(|error| {
+                panic!(
+                    "{} × {} 构造请求失败: {error}",
+                    kind.as_str(),
+                    message.event
+                )
+            });
+            assert!(
+                built.url.starts_with("http://") || built.url.starts_with("https://"),
+                "{} × {} 的 URL 不是 http(s): {}",
+                kind.as_str(),
+                message.event,
+                built.url
+            );
+        }
+    }
+    // 事件名不是摆设:generic 请求体里的 event 必须等于消息事件
+    let generic = minimal_channel(ChannelKind::Generic);
+    for message in &messages {
+        let RequestBody::Json(payload) = build_request(&generic, message).unwrap().body else {
+            panic!("generic 必须是 JSON 请求体");
+        };
+        assert_eq!(payload["event"], message.event.as_str());
+    }
+}
+
 // ── options 归一 ───────────────────────────────────────────────────────
 
 #[test]
@@ -1133,7 +1210,15 @@ fn write_and_list_channels_roundtrip_with_secret_preservation() {
     let channels = list_channels(&conn).unwrap();
     assert_eq!(channels.len(), 1);
     assert_eq!(channels[0].0.secret, "my-secret");
-    assert_eq!(channels[0].0.events, vec![EVENT_GIT_UPDATE, EVENT_REPORT]);
+    assert_eq!(
+        channels[0].0.events,
+        vec![
+            EVENT_GIT_UPDATE,
+            EVENT_WIKI_UPDATE,
+            EVENT_APP_UPDATE,
+            EVENT_REPORT
+        ]
+    );
     assert!(channels[0].0.options.is_empty());
     let view = channel_view(channels[0].0.clone(), channels[0].1, channels[0].2);
     assert!(view.secret_set);
@@ -1198,11 +1283,29 @@ fn normalize_events_keeps_known_values_in_stable_order() {
             EVENT_REPORT.to_string(),
             "unknown".to_string(),
             EVENT_GIT_UPDATE.to_string(),
+            EVENT_WIKI_UPDATE.to_string(),
+            EVENT_APP_UPDATE.to_string(),
             EVENT_REPORT.to_string(),
         ]),
-        vec![EVENT_GIT_UPDATE, EVENT_REPORT]
+        vec![
+            EVENT_GIT_UPDATE,
+            EVENT_WIKI_UPDATE,
+            EVENT_APP_UPDATE,
+            EVENT_REPORT
+        ]
     );
     assert!(normalize_events(&[]).is_empty());
+}
+
+/// 新事件必须留在白名单里:漏加会让设置页勾选的新事件在保存时被静默过滤
+#[test]
+fn normalize_events_keeps_each_new_event_on_its_own() {
+    for event in [EVENT_WIKI_UPDATE, EVENT_APP_UPDATE] {
+        assert_eq!(
+            normalize_events(&[event.to_string()]),
+            vec![event.to_string()]
+        );
+    }
 }
 
 #[test]
@@ -1785,6 +1888,250 @@ fn test_message_is_bilingual() {
     assert!(test_message("en-US", "Lark")
         .title
         .contains("test notification"));
+}
+
+#[test]
+fn wiki_update_message_reports_count_and_titles() {
+    let pages = vec![
+        "总览".to_string(),
+        "模块说明".to_string(),
+        "部署".to_string(),
+    ];
+    let zh = wiki_update_message("zh-CN", "RepoMeow", &pages);
+    assert_eq!(zh.title, "📚 RepoMeow Wiki 已更新");
+    assert_eq!(zh.template, "turquoise");
+    assert!(zh.markdown.contains("**更新页数** 3"));
+    assert!(zh.markdown.contains("- 总览"));
+    assert!(zh.markdown.contains("- 部署"));
+
+    let en = wiki_update_message("en-US", "RepoMeow", &["Overview".to_string()]);
+    assert_eq!(en.title, "📚 RepoMeow wiki updated");
+    assert!(en.markdown.contains("**Pages updated** 1"));
+    assert!(en.markdown.contains("- Overview"));
+}
+
+/// 标题很多时只列出前几条,其余折成一行概数,避免卡片正文被标题占满
+#[test]
+fn wiki_update_message_lists_only_a_preview_of_titles() {
+    let pages: Vec<String> = (1..=(WIKI_UPDATE_PAGE_PREVIEW + 3))
+        .map(|index| format!("页面{index}"))
+        .collect();
+    let zh = wiki_update_message("zh-CN", "RepoMeow", &pages);
+    assert!(zh
+        .markdown
+        .contains(&format!("**更新页数** {}", pages.len())));
+    assert!(!zh.markdown.contains(&format!("页面{}", pages.len())));
+    assert!(zh.markdown.contains("- ……另有 3 页"));
+}
+
+#[test]
+fn app_update_message_includes_versions_and_notes() {
+    let zh = app_update_message("zh-CN", "0.2.26", "0.2.25", "## 修复\n- 修了 A");
+    assert_eq!(zh.title, "🚀 RepoMeow 0.2.26 已发布");
+    assert_eq!(zh.template, "violet");
+    assert!(zh.markdown.contains("**版本** 0.2.25 → 0.2.26"));
+    assert!(zh.markdown.contains("**更新日志**"));
+    assert!(zh.markdown.contains("修了 A"));
+
+    let en = app_update_message("en-US", "0.2.26", "0.2.25", "- fix A");
+    assert_eq!(en.title, "🚀 RepoMeow 0.2.26 released");
+    assert!(en.markdown.contains("**Version** 0.2.25 → 0.2.26"));
+    assert!(en.markdown.contains("**Release notes**"));
+
+    // 更新日志为空 / 旧版本号缺失时仍然推送版本信息
+    let empty = app_update_message("zh-CN", "0.2.26", "", "  ");
+    assert!(empty.markdown.contains("**版本** - → 0.2.26"));
+    assert!(empty.markdown.contains("该版本未提供更新日志"));
+}
+
+/// 超长日志不在消息构造器里截:统一由 `feishu::truncate_markdown` 处理
+#[test]
+fn app_update_message_does_not_truncate_notes() {
+    let notes = "字".repeat(feishu::MAX_MARKDOWN_CHARS + 100);
+    let message = app_update_message("zh-CN", "0.2.26", "0.2.25", &notes);
+    assert!(message.markdown.chars().count() > feishu::MAX_MARKDOWN_CHARS);
+}
+
+/// AC4 去重钉:同版本已推送过就不再推,新版本继续推
+#[test]
+fn should_push_app_update_dedupes_by_version() {
+    assert!(should_push_app_update(None, "0.2.26"));
+    assert!(!should_push_app_update(Some("0.2.26"), "0.2.26"));
+    assert!(should_push_app_update(Some("0.2.25"), "0.2.26"));
+}
+
+/// 去重状态走 `notify_state`,重启后仍在(同版本不会重推)
+#[test]
+fn app_update_state_roundtrip_persists_version() {
+    let conn = test_conn();
+    assert_eq!(load_state(&conn, APP_UPDATE_STATE_KEY), None);
+    store_state(&conn, APP_UPDATE_STATE_KEY, "0.2.26").unwrap();
+    assert_eq!(
+        load_state(&conn, APP_UPDATE_STATE_KEY),
+        Some("0.2.26".to_string())
+    );
+    assert!(!should_push_app_update(
+        load_state(&conn, APP_UPDATE_STATE_KEY).as_deref(),
+        "0.2.26"
+    ));
+    store_state(&conn, APP_UPDATE_STATE_KEY, "0.2.27").unwrap();
+    assert_eq!(
+        load_state(&conn, APP_UPDATE_STATE_KEY),
+        Some("0.2.27".to_string())
+    );
+    // 与 HEAD 基线互不影响
+    assert_eq!(load_pushed_head(&conn, "/tmp/any-repo"), None);
+}
+
+/// AC1/AC2 策略钉:只有在允许推送(跟踪更新在已观察过的项目上拉取成功)时才推送
+#[test]
+fn plan_git_update_only_pushes_when_allowed() {
+    // 首次观察只播种(与是否有变更无关)
+    assert_eq!(plan_git_update(None, "sha-b", true), GitUpdateAction::Seed);
+    // 同一 HEAD 什么都不做
+    assert_eq!(
+        plan_git_update(Some("sha-a"), "sha-a", false),
+        GitUpdateAction::None
+    );
+    // 手动 pull / 本地提交 / 切分支 / 合并:只推进基线,不推送
+    assert_eq!(
+        plan_git_update(Some("sha-a"), "sha-b", false),
+        GitUpdateAction::AdvanceBaseline
+    );
+    // 跟踪更新快进拉取成功:推送 + 推进基线
+    assert_eq!(
+        plan_git_update(Some("sha-a"), "sha-b", true),
+        GitUpdateAction::PushAndAdvance
+    );
+}
+
+/// AC1 的关键回归:手动拉取后推进基线,下一次后台拉取只推「此后新增」的提交
+#[test]
+fn manual_pull_advances_baseline_so_next_auto_pull_pushes_only_new_commits() {
+    let conn = test_conn();
+    let path = "/tmp/notify-manual-pull-repo";
+    store_pushed_head(&conn, path, "sha-a").unwrap();
+
+    // 用户手动 pull 到 sha-b:只推进基线,不推送
+    assert_eq!(
+        plan_git_update(load_pushed_head(&conn, path).as_deref(), "sha-b", false),
+        GitUpdateAction::AdvanceBaseline
+    );
+    store_pushed_head(&conn, path, "sha-b").unwrap();
+
+    // 后台跟踪更新再拉取到 sha-c:差集从 sha-b 开始,不会把用户自己拉的那段重复推
+    assert_eq!(
+        plan_git_update(load_pushed_head(&conn, path).as_deref(), "sha-c", true),
+        GitUpdateAction::PushAndAdvance
+    );
+    assert_eq!(
+        load_pushed_head(&conn, path),
+        Some("sha-b".to_string()),
+        "推送前的基线必须是用户手动拉取后的 HEAD"
+    );
+}
+
+/// 观察 1 的回归钉:应用关闭期间用户自己拉过代码时,启动后不得把用户那段并进通知。
+///
+/// 关键点:`first_observation` 只是「本轮运行内首次 emit」,正常启动顺序里前端会先发
+/// 一次 `fetchRemote: false` 的状态查询把它消费掉,所以抑制不能挂在「拉取那一轮是否
+/// 首次观察」上;正确做法是首次观察时把落后于当前 HEAD 的基线静默对齐,之后跟踪
+/// 拉取的差集自然从当前 HEAD 起算。两个启动顺序都靠同一条规则得到正确结果。
+#[test]
+fn first_observation_silently_realigns_a_stale_baseline() {
+    use crate::commands::git::plan_baseline_realign;
+
+    // 场景 A(正常启动顺序):前端查询以 HEAD=B 消费掉首次观察,此时基线 A 落后 →
+    // 静默对齐到 B(不推送);3 秒后的跟踪拉取看到基线 B,只推 B..C
+    assert!(
+        plan_baseline_realign(true, true),
+        "首次观察且基线落后:静默对齐基线"
+    );
+    assert_eq!(
+        plan_git_update(Some("sha-b"), "sha-c", true),
+        GitUpdateAction::PushAndAdvance
+    );
+    // 对齐发生在 spawn 之前:该轮即使 head_changed 也可能为真,spawn 看到的是 Unchanged
+    assert_eq!(
+        plan_git_update(Some("sha-b"), "sha-b", true),
+        GitUpdateAction::None
+    );
+
+    // 场景 B(竞态下首轮拉取抢在前端查询之前):基线 A 落后 → 对齐到 C,只推进基线
+    assert!(plan_baseline_realign(true, true));
+    assert_eq!(
+        plan_git_update(Some("sha-c"), "sha-c", true),
+        GitUpdateAction::None
+    );
+
+    // 场景 C(关闭期间远端单纯新增、用户没动手):前端查询 HEAD 仍是 A、基线也是 A →
+    // 不对齐;跟踪拉取照常推 A..C(不丢通知)
+    assert!(!plan_baseline_realign(true, false));
+    assert_eq!(
+        plan_git_update(Some("sha-a"), "sha-c", true),
+        GitUpdateAction::PushAndAdvance
+    );
+
+    // 非首次观察(同轮后续)永远不重新对齐,避免吞掉真实更新
+    assert!(!plan_baseline_realign(false, true));
+    // 无基线(None)不算落后,由 seed_head_baseline 播种
+    assert!(!plan_baseline_realign(true, false));
+}
+
+/// AC1/AC2 接线钉:写操作入口(手动 pull / commit / checkout / merge / rebase)
+/// 必须固定不允许推送,否则手动操作会又变成通知源。
+///
+/// 注意:不要写成 `assert!(!WRITE_PATH_ALLOW_PUSH)` / `assert_eq!(常量, false)`——
+/// 那会撞 clippy 的 `assertions_on_constants` / `bool_assert_comparison`(被 `-D warnings`
+/// 打成 error),直接用行为断言它必须是 false。
+#[test]
+fn write_path_never_allows_push() {
+    // 写路径真的经过 `plan_git_update_notice`:head_changed 也不影响推送
+    assert_eq!(
+        crate::commands::git::plan_git_update_notice(
+            true,
+            crate::commands::git::WRITE_PATH_ALLOW_PUSH,
+            true,
+            true
+        ),
+        Some(false)
+    );
+    // 未登记项目(临时 worktree)、无 HEAD、HEAD 未变:一律不派发
+    assert_eq!(
+        crate::commands::git::plan_git_update_notice(false, true, true, true),
+        None
+    );
+    assert_eq!(
+        crate::commands::git::plan_git_update_notice(true, true, false, true),
+        None
+    );
+    assert_eq!(
+        crate::commands::git::plan_git_update_notice(true, true, true, false),
+        None
+    );
+}
+
+/// AC4 去重规则:只在真投出去时记录版本号(否则用户后开订阅就收不到当前版本)
+#[test]
+fn app_update_version_is_recorded_only_when_sent() {
+    let conn = test_conn();
+    // 0 个渠道命中 / 全部失败 → 不落状态,下一次检查仍可推送
+    record_app_update_version(&conn, "0.2.26", false).unwrap();
+    assert_eq!(load_state(&conn, APP_UPDATE_STATE_KEY), None);
+    assert!(should_push_app_update(
+        load_state(&conn, APP_UPDATE_STATE_KEY).as_deref(),
+        "0.2.26"
+    ));
+    // 真的投出去 → 落状态,同版本不再重推
+    record_app_update_version(&conn, "0.2.26", true).unwrap();
+    assert_eq!(
+        load_state(&conn, APP_UPDATE_STATE_KEY),
+        Some("0.2.26".to_string())
+    );
+    assert!(!should_push_app_update(
+        load_state(&conn, APP_UPDATE_STATE_KEY).as_deref(),
+        "0.2.26"
+    ));
 }
 
 /// F4 的回归钉:决策顺序必须是「无基线 → 播种」「同 HEAD → 无变化」「有基线且不同 → 比较差集」。

@@ -45,7 +45,7 @@
 
 - **报告生成**：按项目与日期生成日报/周报（AI 汇总提交与变更），报告历史归档
 - **定时任务**：内置调度引擎，定时报告计划，结合中国工作日历跳过节假日
-- **通知渠道**：把日报/周报与项目代码更新推送到 12 种渠道（企业微信/钉钉/飞书群机器人、微信与 QQ 中继、Telegram/Slack/Discord/Bark/ntfy/Gotify/自定义 Webhook，支持签名校验与测试发送）；各渠道的获取方式、数据流向与排障见 [docs/notify-channels.md](docs/notify-channels.md)
+- **通知渠道**：把日报/周报、跟踪更新拉取到的代码更新、Wiki 自动更新完成与应用新版本日志推送到 12 种渠道（企业微信/钉钉/飞书群机器人、微信与 QQ 中继、Telegram/Slack/Discord/Bark/ntfy/Gotify/自定义 Webhook，支持签名校验与测试发送）；各渠道的获取方式、数据流向与排障见 [docs/notify-channels.md](docs/notify-channels.md)
 - **Console CLI**：安装包提供独立 `repomeow-cli`，支持原生管道、重定向和退出码；通过 CLI 写入后，同数据目录的 GUI 自动刷新。配套内置 `repomeow` 技能可导入资源库并部署到各 agent，详见 [CLI.md](CLI.md)
 
 ### 桌面体验

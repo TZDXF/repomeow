@@ -28,6 +28,8 @@ import {
 } from "@/lib/notifyChannels";
 import {
   createEmptyChannelInput,
+  eventHintKey,
+  eventLabelKey,
   hasEvents,
   isFeishuWebhook,
   needsWebhookField,
@@ -36,7 +38,12 @@ import {
   toggleEvent,
   validateChannel,
 } from "@/lib/notify";
-import type { NotifyChannel, NotifyChannelInput, NotifyEvent } from "@/types";
+import {
+  NOTIFY_EVENTS,
+  type NotifyChannel,
+  type NotifyChannelInput,
+  type NotifyEvent,
+} from "@/types";
 
 /**
  * 通知渠道 新建/编辑 对话框:只负责表单与校验,持久化由父组件经 submit 事件完成。
@@ -49,18 +56,13 @@ const props = defineProps<{ editing: NotifyChannel | null }>(),
   { t } = useI18n(),
   form = ref<NotifyChannelInput>(createEmptyChannelInput(crypto.randomUUID()));
 
-const events = computed<{ value: NotifyEvent; labelKey: string; hintKey: string }[]>(() => [
-  {
-    value: "git_update",
-    labelKey: "notifyChannel.eventGitUpdate",
-    hintKey: "notifyChannel.eventGitUpdateHint",
-  },
-  {
-    value: "report",
-    labelKey: "notifyChannel.eventReport",
-    hintKey: "notifyChannel.eventReportHint",
-  },
-]);
+const events: { value: NotifyEvent; labelKey: string; hintKey: string }[] = NOTIFY_EVENTS.map(
+  (event) => ({
+    value: event,
+    labelKey: eventLabelKey(event),
+    hintKey: eventHintKey(event),
+  }),
+);
 
 /** 当前 kind 的描述符(表单字段、文案、必填规则都从这里取) */
 const descriptor = computed(() => kindDescriptor(form.value.kind)),

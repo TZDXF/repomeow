@@ -407,6 +407,17 @@ pub(super) fn observe_head(path: &str, current: Option<String>, force_changed: b
     }
 }
 
+/// 该路径在**本轮运行内**是否已被观察过。
+///
+/// `observe_head` 的缓存是纯内存的:首次观察时缓存为空,`head_changed` 只由 force 决定,
+/// 并不代表「本轮运行内真的发生了 HEAD 变化」(应用关闭期间的手动 pull 也会在这里表现为变化)。
+pub(super) fn has_observed_head(path: &str) -> bool {
+    head_cache()
+        .lock()
+        .unwrap()
+        .contains_key(&crate::path_util::clean_str(path))
+}
+
 pub(super) fn load_check_targets(
     app: &AppHandle,
     scope: GitCheckScope,
@@ -457,6 +468,46 @@ pub(super) fn load_check_targets(
     Ok(targets)
 }
 
+/// 写操作(手动 pull / commit / checkout / merge / rebase)入口的固定参数:
+/// 写操作会重查状态,但**绝不**允许推送代码更新通知——那是用户自己的操作。
+pub(crate) const WRITE_PATH_ALLOW_PUSH: bool = false;
+
+/// 首次观察时是否要把持久化基线静默对齐到当前 HEAD(纯函数)。
+///
+/// `first_observation` 只是「本轮运行内首次 emit」,不能拿来做抑制推送的判据:
+/// 正常启动顺序里前端会先发一次 `fetchRemote: false` 的状态查询把它消费掉,
+/// 3 秒后的后台首轮拉取已经「不是首次观察」了;反过来,竞态下真抢在前面时又会
+/// 误伤「关闭期间远端单纯新增」的正常推送。
+///
+/// 用在这里就正好:本轮首次看到这个项目,而持久化基线还落在旧 HEAD 上,说明关闭
+/// 期间 HEAD 被外部推过(用户自己 `git pull`)。这段区间没有观察点,无法区分
+/// 「用户自己拉的」与「后台拉的」→ 直接静默对齐掉,之后跟踪拉取的差集从当前 HEAD 起算。
+/// 只看两个事实,不看 `head_changed` / `auto_pulled`:前端纯状态查询那轮也要对齐。
+pub(crate) fn plan_baseline_realign(first_observation: bool, baseline_stale: bool) -> bool {
+    first_observation && baseline_stale
+}
+
+/// 一次 Git 事件里代码更新通知的接线(纯函数,便于钉住「参数真的传对了」)。
+///
+/// - `allow_push`:本次是否允许推送(只有「跟踪更新在后台快进拉取成功」才为 true)
+/// - `has_project` / `has_head`:未登记项目(临时 worktree 的 path 范围)与无 HEAD 不派发
+///
+/// 返回 `None` 表示不派发;返回 `Some(allow_push)` 表示调用
+/// `notify::spawn_git_update(..., allow_push)`——`false` 时内部只推进基线不推送。
+/// 首次观察的基线对齐不在这里做(它不依赖 `head_changed`,见 `plan_baseline_realign`)。
+pub(crate) fn plan_git_update_notice(
+    head_changed: bool,
+    allow_push: bool,
+    has_project: bool,
+    has_head: bool,
+) -> Option<bool> {
+    if !head_changed || !has_project || !has_head {
+        return None;
+    }
+    Some(allow_push)
+}
+
+/// 通知只针对已登记项目:未登记路径(临时 worktree 的 path 范围)不建基线也不推送。
 pub(super) fn emit_project_changed(
     app: &AppHandle,
     target: &GitCheckTarget,
@@ -467,6 +518,14 @@ pub(super) fn emit_project_changed(
     pulled_commits: i32,
 ) {
     let head_sha = head_sha(&target.path);
+    // 首次观察的判定必须发生在 observe_head 之前(缓存还没被写入)
+    let first_observation = !has_observed_head(&target.path);
+    let baseline = crate::commands::notify::load_pushed_head_for(app, &target.path);
+    // 基线是否落后于当前 HEAD(无基线时由 seed 处理,不算落后)
+    let baseline_stale = match (baseline.as_deref(), head_sha.as_deref()) {
+        (Some(previous), Some(sha)) => previous != sha,
+        _ => false,
+    };
     let head_changed = observe_head(&target.path, head_sha.clone(), force_head_changed);
     // 分支名在 status 被移入事件负载前拍下快照,供代码更新通知使用
     let status_branch = status.branch.clone();
@@ -487,17 +546,29 @@ pub(super) fn emit_project_changed(
     );
     // 通知只针对已登记项目(临时 worktree 的 path 范围没有 name,不建基线也不推送)
     if let (Some(name), Some(sha)) = (target.name.as_deref(), head_sha.as_deref()) {
+        // 首次观察时基线落后 → 静默对齐(不看 head_changed:前端纯状态查询那轮也要对齐)。
+        // 关闭期间没有观察点,这段区间无法区分「用户自己拉的」与「后台拉的」。
+        if plan_baseline_realign(first_observation, baseline_stale) {
+            crate::commands::notify::store_head_baseline(app, &target.path, sha);
+        }
         // 每次检查都尝试播种基线(与 head_changed 无关):只有「观察过一次」的项目
         // 才会有可比的旧 HEAD,第一次真实更新才不会被播种吞掉。
         crate::commands::notify::seed_head_baseline(app, &target.path, sha);
-        // HEAD 真的变了才派发代码更新通知;差集为空/非后代(切分支)由 notify 内部跳过
-        if head_changed {
+        // 只有「跟踪更新」在后台检查里快进拉取成功带来的更新才推送;基线已被对齐时
+        // `decide_git_update` 会落到 Unchanged,不会把这个区间再推出去。
+        if let Some(allow_push) = plan_git_update_notice(
+            head_changed,
+            auto_pulled,
+            target.name.is_some(),
+            head_sha.is_some(),
+        ) {
             crate::commands::notify::spawn_git_update(
                 app,
                 name,
                 &target.path,
                 status_branch.as_deref(),
                 sha,
+                allow_push,
             );
         }
     }
@@ -544,7 +615,7 @@ pub(crate) fn publish_write_status(
         status.clone(),
         source,
         head_may_change,
-        false,
+        WRITE_PATH_ALLOW_PUSH,
         0,
     );
 }
