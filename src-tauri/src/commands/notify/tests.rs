@@ -1581,6 +1581,22 @@ async fn send_message_appends_dingtalk_sign_to_url() {
         request_line.contains("?access_token=local&timestamp="),
         "{request_line}"
     );
+    // 真实 HTTP 路径也必须带**毫秒**时间戳:秒级在真实钉钉服务端会 100% 加签失败,
+    // 而本地回环只看「URL 上有 timestamp」是抓不到的,所以这里判量级
+    let timestamp: i64 = request_line
+        .split("&timestamp=")
+        .nth(1)
+        .and_then(|rest| rest.split('&').next())
+        .and_then(|value| value.parse().ok())
+        .expect("请求行必须带 timestamp");
+    assert!(
+        timestamp > 1_000_000_000_000,
+        "回环请求行上的 timestamp={timestamp} 不是毫秒"
+    );
+    assert!(
+        timestamp <= crate::time_util::now_ms(),
+        "timestamp={timestamp} 不能晚于当前毫秒时钟"
+    );
     let sign = request_line
         .split("&sign=")
         .nth(1)
@@ -1592,6 +1608,11 @@ async fn send_message_appends_dingtalk_sign_to_url() {
     assert!(!sign.contains('/'));
     assert!(!sign.contains('+'));
     assert!(sign.ends_with("%3D"), "{sign}");
+    // 签名必须与 URL 上的时间戳自洽(秒/毫秒混用会在这里对不上)
+    assert_eq!(
+        sign,
+        webhook_bots::dingtalk::sign(timestamp, "SECtestsecret")
+    );
     let payload: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(payload["msgtype"], "markdown");
     assert_eq!(payload["markdown"]["title"], "RepoMeow · 通知测试");

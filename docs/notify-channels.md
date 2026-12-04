@@ -10,12 +10,12 @@ RepoMeow 可以把「项目代码更新」与「定时日报/周报」推送到 
 
 | kind | 名称 | 需要你准备 | 依赖第三方 | 已知限制 |
 | --- | --- | --- | --- | --- |
-| `feishu` | 飞书自定义机器人 | 群设置 → 群机器人 → 添加机器人 → 自定义机器人，复制 webhook；开启「签名校验」时再复制密钥 | 飞书 | 正文按 3500 **字符**截断（签名时间戳为**秒**） |
+| `feishu` | 飞书自定义机器人 | 群设置 → 群机器人 → 添加机器人 → 自定义机器人，复制 webhook；开启「签名校验」时再复制密钥 | 飞书 | 正文按 3500 **字符**截断（提示语不占该额度，与其余渠道不同）；签名时间戳为**秒** |
 | `wecom` | 企业微信群机器人 | 企业微信群 → 群设置 → 群机器人 → 添加，复制 webhook（`qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…`） | 腾讯 / 企业微信 | 只支持**企业微信**群，个人微信收不到；markdown `content` 上限 **4096 字节**，按 4096 字节截断（中文约 1300 字，超出会带截断提示） |
 | `dingtalk` | 钉钉自定义机器人 | 钉钉群 → 群设置 → 智能群助手 → 添加机器人 → 自定义，复制 webhook；开启「加签」时复制 `SEC` 开头的密钥 | 钉钉 | 若机器人安全设置选了「自定义关键词」，消息正文必须含该关键词；markdown `text` 按**字节**计，按 18000 字节截断（官方上限数值待核实）；加签时间戳为**毫秒** |
 | `wechat` | 微信（第三方中继） | `provider` 三选一 + 对应凭据：Server酱 SendKey / PushPlus token / WxPusher appToken（WxPusher 还要 UID） | **第三方中继**（见第 2 节） | 个人微信无官方接口；正文会经过中继服务商；按 8000 字符截断 |
 | `qq` | QQ（OneBot / 中继） | `provider` 二选一：自建 OneBot v11 的 HTTP 根地址 + 目标群号/QQ 号，或 Qmsg酱 key（+ 可选 QQ 号） | **自建 OneBot** 或 **Qmsg酱中继** | QQ 无适合桌面端直推的官方接口；按 2000 字符截断 |
-| `telegram` | Telegram Bot | {'@'}BotFather 创建机器人拿 token；`chatId` 填 `@channelusername` 或数字 ID | Telegram | 纯文本发送（不带 `parse_mode`），不渲染 Markdown；机器人需在群内或被私聊过一次；`text` 上限 4096 字符，按 4000 字符截断（含标题） |
+| `telegram` | Telegram Bot | @BotFather 创建机器人拿 token；`chatId` 填 `@channelusername` 或数字 ID | Telegram | 纯文本发送（不带 `parse_mode`），不渲染 Markdown；机器人需在群内或被私聊过一次；`text` 上限 4096 字符，按 4000 字符截断（含标题） |
 | `slack` | Slack Incoming Webhook | Slack 应用里创建 Incoming Webhook，复制地址 | Slack | 用顶层 `text` 字段，Slack 的 markdown 方言与报告正文不完全一致；按 39000 字符截断 |
 | `discord` | Discord Webhook | 频道设置 → 整合 → Webhook，复制地址 | Discord | 单条 `content` 上限 2000 字符，按 2000 字符截断（含截断提示语） |
 | `bark` | Bark（iOS） | iPhone 安装 Bark，首页复制设备 key | Bark 官方服务器 | 固定 `https://api.day.app/{deviceKey}`，不支持自建 Bark 地址；按 3000 字符截断 |
@@ -36,6 +36,11 @@ RepoMeow 可以把「项目代码更新」与「定时日报/周报」推送到 
 ```
 
 截断永远落在 UTF-8 字符边界上，不会切碎多字节字符。
+
+两个已知边界：
+
+- **飞书是特例**：真实投递仍走飞书自己的 3500 字符截断 + 短提示语（提示语不占 3500 额度），未接入上面的统一口径；3500 远低于飞书真实上限，因此只是保守，不影响送达。
+- **标题不截断**：只有正文会被压缩但标题会计入额度。极端情况下（把项目名/定时报告名写成上千汉字）标题本身就能撑破上限，此时正文只剩截断提示语、整条消息仍可能超限；正常项目名长度不会触发。
 
 ## 2. 微信与 QQ 的现实约束
 
