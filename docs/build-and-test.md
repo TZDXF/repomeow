@@ -59,16 +59,21 @@ Rust 侧在 `src-tauri/` 目录下执行 `cargo check` / `cargo test`。
 | --- | --- |
 | `REPOMEOW_FEISHU_WEBHOOK` | 必填。`https://open.feishu.cn/open-apis/bot/v2/hook/<token>` |
 | `REPOMEOW_FEISHU_SECRET` | 机器人开了「签名校验」时填；留空则不带 `timestamp` / `sign` |
+| `REPOMEOW_FEISHU_CHAT_ID` | 可选。回读验收用的群 `chat_id`（`oc_` 开头），配了它 `--verify` 直读群消息 |
 
 仓库根放 `.env.test`（已由 `.gitignore` 忽略，模板 `.env.test.example`，`cp .env.test.example .env.test` 后填值），脚本会自动加载；同名环境变量优先于文件。
 
 ```bash
 pnpm notify:test --dry-run            # 只打印请求体（webhook 末段与 sign 脱敏），不发送
-pnpm notify:test                      # 真发一条测试卡片
+pnpm notify:test                      # 只做第一段：投递
+pnpm notify:test --verify             # 两段式：投递 + lark-cli 回读确认落地
+pnpm notify:test --verify-only --title "🧪 某次测试"   # 不发消息，只核对已落地的那条
 pnpm notify:test --title "标题" --text "正文"
 ```
 
-成功输出 `{ ok: true, httpStatus: 200, code: 0, signed: true }` 并以 0 退出；飞书业务码非 0（如 19021 签名校验失败、19024 关键词不匹配）或 HTTP 非 2xx 时打印响应并退出 1；缺凭据/地址形状不对退出 2。CI 不跑这个命令（没有密钥），它属于改动通知相关代码后的本地冒烟。
+**判定标准：HTTP 200 不算成功，`lark-cli` 回读到了才算。** 投递段看 `ok/httpStatus/code`；回读段由 `--verify` 调 `lark-cli im +chat-messages-list`（有 `chat_id`）或 `im +messages-search`（按标题搜），输出 `chatName`/`sender`/`messageId`/`createTime`，并核对 `msgType=interactive`。本机没装 `lark-cli` 时记为 `verified: "skipped"`，只完成投递段。
+
+退出码：0 成功（要求回读时也已确认，或 skipped）；1 投递失败；2 配置错误；3 投递成功但回读未确认（搜不到、群不对、不是卡片）。CI 不跑这个命令（没有密钥），它属于改动通知相关代码后的本地冒烟。
 
 ## 发布脚本
 
