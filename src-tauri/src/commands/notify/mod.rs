@@ -1,13 +1,26 @@
-//! 通知渠道(飞书自定义机器人 webhook)的配置、投递与发送记录。
+//! 通知渠道的配置、投递与发送记录。
 //!
 //! - 渠道与订阅事件存 `notify_channels`,投递记录存 `notify_log`(仅保留最近若干条)
 //! - 事件订阅:
 //!   - `git_update`:Git 检查循环发现项目 HEAD 变化(拉取到新提交等)时触发
 //!   - `report`:定时日报/周报落库后触发;`test` 为设置页的测试发送
 //! - 投递失败只写记录与 stderr,不影响报告生成与 Git 检查主流程
-//! - webhook 地址与签名密钥都是凭据:不出现在错误串与投递记录里(见 `scrub`)
+//! - webhook 地址、签名密钥与 body 内的 token 都是凭据:不出现在错误串与投递记录里
+//!   (见 `scrub`)
+//!
+//! 本模块只负责「取渠道 → build_request → 发 HTTP → parse_response → 脱敏 → 落库」;
+//! 每种渠道的请求形状与成功判据在各自的子模块里(纯函数,便于单测):
+//! - `feishu`(飞书自定义机器人)
+//! - `webhook_bots`(企业微信 / 钉钉 / Slack / Discord / 自定义 Webhook)
+//! - `relay`(Server酱 / PushPlus / WxPusher / Qmsg酱)
+//! - `push_services`(Telegram / Bark / ntfy / Gotify)
+//! - `onebot`(OneBot v11 自建实现)
 
 mod feishu;
+mod onebot;
+mod push_services;
+mod relay;
+mod webhook_bots;
 
 #[cfg(test)]
 mod tests;
@@ -17,6 +30,7 @@ use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
 
 use crate::db::Db;
@@ -29,12 +43,119 @@ pub(crate) const EVENT_GIT_UPDATE: &str = "git_update";
 pub(crate) const EVENT_REPORT: &str = "report";
 /// 设置页测试发送(不参与订阅匹配)
 const EVENT_TEST: &str = "test";
-/// 渠道类型:飞书自定义机器人。后续扩展新渠道时在此枚举
-const KIND_FEISHU: &str = "feishu";
 /// 投递记录保留条数
 const MAX_LOG_ROWS: usize = 200;
 /// webhook 投递超时:后台通知不能长时间挂住调度/检查循环
 const SEND_TIMEOUT_SECS: u64 = 15;
+/// 投递失败时写进 detail 的响应体摘要长度上限
+pub(crate) const MAX_BODY_SUMMARY_CHARS: usize = 200;
+/// 正文截断提示(中英双语:通知正文的语言由调度侧决定,这里不额外传 language)
+pub(crate) const TRUNCATION_SUFFIX: &str =
+    "\n\n…(内容过长已截断，完整内容请在 RepoMeow 内查看)\n…(truncated, open RepoMeow for the full content)";
+
+// ── 渠道类型 ───────────────────────────────────────────────────────────
+
+/// 通知渠道类型。新增渠道时只需在此枚举 + `ALL` 清单 + `as_str` 增加一项,
+/// 编译器会提示 `build_request` / `parse_response` / 校验 / 上限表未覆盖。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ChannelKind {
+    /// 飞书自定义机器人
+    Feishu,
+    /// 企业微信群机器人
+    Wecom,
+    /// 钉钉自定义机器人
+    Dingtalk,
+    /// 微信(第三方中继:Server酱 / PushPlus / WxPusher)
+    Wechat,
+    /// QQ(自建 OneBot v11 / Qmsg酱中继)
+    Qq,
+    /// Telegram Bot
+    Telegram,
+    /// Slack Incoming Webhook
+    Slack,
+    /// Discord Webhook
+    Discord,
+    /// Bark(iOS)
+    Bark,
+    /// ntfy
+    Ntfy,
+    /// Gotify
+    Gotify,
+    /// 自定义 Webhook(通用兜底)
+    Generic,
+}
+
+impl ChannelKind {
+    /// 全部合法 kind(白名单与「覆盖完整性」单测共用)
+    pub(crate) const ALL: [ChannelKind; 12] = [
+        ChannelKind::Feishu,
+        ChannelKind::Wecom,
+        ChannelKind::Dingtalk,
+        ChannelKind::Wechat,
+        ChannelKind::Qq,
+        ChannelKind::Telegram,
+        ChannelKind::Slack,
+        ChannelKind::Discord,
+        ChannelKind::Bark,
+        ChannelKind::Ntfy,
+        ChannelKind::Gotify,
+        ChannelKind::Generic,
+    ];
+
+    /// 存库与视图使用的字符串标识(与迁移 013 的默认值 `feishu` 一致)
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            ChannelKind::Feishu => "feishu",
+            ChannelKind::Wecom => "wecom",
+            ChannelKind::Dingtalk => "dingtalk",
+            ChannelKind::Wechat => "wechat",
+            ChannelKind::Qq => "qq",
+            ChannelKind::Telegram => "telegram",
+            ChannelKind::Slack => "slack",
+            ChannelKind::Discord => "discord",
+            ChannelKind::Bark => "bark",
+            ChannelKind::Ntfy => "ntfy",
+            ChannelKind::Gotify => "gotify",
+            ChannelKind::Generic => "generic",
+        }
+    }
+
+    /// 由字符串解析(大小写不敏感);未知 kind 返回 None,由调用方报 invalid
+    pub(crate) fn parse(raw: &str) -> Option<Self> {
+        let normalized = raw.trim().to_ascii_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == normalized)
+    }
+
+    /// 该 kind 是否必须由用户填写 webhook 地址
+    /// (固定端点的中继/推送服务只需要凭据,webhook 归一为空串)
+    pub(crate) fn webhook_required(self) -> bool {
+        matches!(
+            self,
+            ChannelKind::Feishu
+                | ChannelKind::Wecom
+                | ChannelKind::Dingtalk
+                | ChannelKind::Slack
+                | ChannelKind::Discord
+                | ChannelKind::Generic
+        )
+    }
+
+
+    /// 该 kind 的 `options` 白名单 key
+    pub(crate) fn option_keys(self) -> &'static [&'static str] {
+        match self {
+            ChannelKind::Wechat => &["provider", "uids"],
+            ChannelKind::Qq => &["provider", "targetType", "targetId"],
+            ChannelKind::Telegram => &["chatId"],
+            ChannelKind::Ntfy => &["server", "topic"],
+            ChannelKind::Gotify => &["server"],
+            _ => &[],
+        }
+    }
+}
 
 // ── 类型 ───────────────────────────────────────────────────────────────
 
@@ -46,12 +167,25 @@ pub(crate) struct NotifyChannel {
     pub kind: String,
     pub webhook_url: String,
     pub secret: String,
+    /// 非敏感配置(provider / targetId / topic / server / chatId 等)
+    pub options: HashMap<String, String>,
     pub enabled: bool,
     pub events: Vec<String>,
 }
 
+impl NotifyChannel {
+    /// 解析 kind;存库值只来自 `write_channels` 的白名单,未知值按不可投递处理
+    pub(crate) fn kind(&self) -> Option<ChannelKind> {
+        ChannelKind::parse(&self.kind)
+    }
+
+    pub(crate) fn option(&self, key: &str) -> &str {
+        self.options.get(key).map(String::as_str).unwrap_or("")
+    }
+}
+
 /// 返回给前端的渠道视图:密钥只给「是否已设置」与末 4 位预览,
-/// 处理方式与 `git_accounts` 的 token 一致。
+/// 处理方式与 `git_accounts` 的 token 一致。`options` 不是凭据,完整回显。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NotifyChannelView {
@@ -61,6 +195,7 @@ pub struct NotifyChannelView {
     pub webhook_url: String,
     pub secret_set: bool,
     pub secret_preview: String,
+    pub options: HashMap<String, String>,
     pub enabled: bool,
     pub events: Vec<String>,
     pub created_at: i64,
@@ -76,11 +211,14 @@ pub struct NotifyChannelInput {
     pub name: String,
     #[serde(default = "default_kind")]
     pub kind: String,
+    #[serde(default)]
     pub webhook_url: String,
     #[serde(default)]
     pub secret: String,
     #[serde(default)]
     pub clear_secret: bool,
+    #[serde(default)]
+    pub options: HashMap<String, String>,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
     #[serde(default)]
@@ -105,20 +243,39 @@ pub struct NotifyLogItem {
 pub struct NotifySendResult {
     pub ok: bool,
     pub http_status: Option<i64>,
-    /// 排障详情(已脱敏),成功时为 "success" 或飞书返回的 msg
+    /// 排障详情(已脱敏),成功时为 "success" 或渠道返回的 msg
     pub detail: String,
 }
 
-/// 一条待投递的消息(标题 + 卡片标题色 + Markdown 正文)
+/// 一条待投递的消息(标题 + 卡片标题色 + Markdown 正文 + 事件名)
 #[derive(Debug, Clone)]
 pub(crate) struct NotifyMessage {
     pub title: String,
     pub template: String,
     pub markdown: String,
+    /// 投递事件名(`generic` 渠道会把它放进请求体的 `event` 字段)
+    pub event: String,
+}
+
+/// 请求体形态:JSON / 表单(urlencoded) / 纯文本
+#[derive(Debug, Clone)]
+pub(crate) enum RequestBody {
+    Json(Value),
+    Form(String),
+    Text(String),
+}
+
+/// 渠道无关的请求描述:`mod.rs` 只管把它变成一次 HTTP 调用
+#[derive(Debug, Clone)]
+pub(crate) struct BuiltRequest {
+    pub method: &'static str,
+    pub url: String,
+    pub headers: Vec<(&'static str, String)>,
+    pub body: RequestBody,
 }
 
 fn default_kind() -> String {
-    KIND_FEISHU.to_string()
+    ChannelKind::Feishu.as_str().to_string()
 }
 
 fn default_enabled() -> bool {
@@ -128,10 +285,11 @@ fn default_enabled() -> bool {
 // ── 存储 ───────────────────────────────────────────────────────────────
 
 const CHANNEL_COLS: &str =
-    "id, name, kind, webhook_url, secret, enabled, events, created_at, updated_at";
+    "id, name, kind, webhook_url, secret, options, enabled, events, created_at, updated_at";
 
 fn map_channel_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(NotifyChannel, i64, i64)> {
-    let events_json: String = row.get(6)?;
+    let events_json: String = row.get(7)?;
+    let options_json: String = row.get(5)?;
     Ok((
         NotifyChannel {
             id: row.get(0)?,
@@ -139,11 +297,12 @@ fn map_channel_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(NotifyChannel, 
             kind: row.get(2)?,
             webhook_url: row.get(3)?,
             secret: row.get(4)?,
-            enabled: row.get::<_, i64>(5)? != 0,
+            options: serde_json::from_str(&options_json).unwrap_or_default(),
+            enabled: row.get::<_, i64>(6)? != 0,
             events: serde_json::from_str(&events_json).unwrap_or_default(),
         },
-        row.get(7)?,
         row.get(8)?,
+        row.get(9)?,
     ))
 }
 
@@ -182,6 +341,7 @@ fn channel_view(channel: NotifyChannel, created_at: i64, updated_at: i64) -> Not
         webhook_url: channel.webhook_url,
         secret_set: !chars.is_empty(),
         secret_preview: preview,
+        options: channel.options,
         enabled: channel.enabled,
         events: channel.events,
         created_at,
@@ -225,6 +385,199 @@ pub(crate) fn validate_webhook_url(url: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// 单条渠道的归一化结果(校验通过后写库用)
+struct ValidatedChannel {
+    kind: ChannelKind,
+    webhook_url: String,
+    options: HashMap<String, String>,
+    secret: String,
+}
+
+fn invalid(message: impl Into<String>) -> AppError {
+    AppError::coded(ErrorCode::NotifyChannelInvalid, message)
+}
+
+/// `options` 归一:只保留该 kind 的白名单 key,值 trim;
+/// `provider` / `targetType` 大小写归一,`uids` 按逗号/空白分隔去重,server 去掉尾部分隔符。
+pub(crate) fn normalize_options(
+    kind: ChannelKind,
+    raw: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut out: HashMap<String, String> = HashMap::new();
+    for key in kind.option_keys() {
+        let Some(value) = raw.get(*key) else {
+            continue;
+        };
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let normalized = match *key {
+            "provider" | "targetType" => trimmed.to_ascii_lowercase(),
+            "uids" => normalize_uids(trimmed),
+            "server" => trimmed.trim_end_matches('/').to_string(),
+            _ => trimmed.to_string(),
+        };
+        if !normalized.is_empty() {
+            out.insert((*key).to_string(), normalized);
+        }
+    }
+    out
+}
+
+/// WxPusher 的 uids:逗号/分号/空白分隔,去重(保持首次出现顺序)
+fn normalize_uids(value: &str) -> String {
+    let mut seen: Vec<&str> = Vec::new();
+    for piece in value.split([',', ';', ' ', '\t', '\n', '\r']) {
+        let uid = piece.trim();
+        if !uid.is_empty() && !seen.contains(&uid) {
+            seen.push(uid);
+        }
+    }
+    seen.join(",")
+}
+
+fn is_digits(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(|ch| ch.is_ascii_digit())
+}
+
+/// 按 kind 分派校验与归一。
+///
+/// 规则与前端 `src/lib/notify.ts::validateChannel` 一一对应:
+/// - 需要用户 URL 的 kind 走 `validate_webhook_url`;固定端点的 kind 忽略用户填的地址(存空串)
+/// - 必填 options 缺失 / 取值非法一律 `NotifyChannelInvalid`
+/// - 必填凭据(中继与推送服务)在「本次填写为空且没有已存密钥」时报错
+fn validate_channel(
+    input: &NotifyChannelInput,
+    effective_secret: &str,
+) -> AppResult<ValidatedChannel> {
+    let raw_kind = input.kind.trim();
+    let kind = ChannelKind::parse(raw_kind).ok_or_else(|| {
+        invalid(format!(
+            "unsupported kind: {}",
+            raw_kind.chars().take(32).collect::<String>()
+        ))
+    })?;
+    let options = normalize_options(kind, &input.options);
+    let webhook = input.webhook_url.trim().to_string();
+    let provider = options.get("provider").map(String::as_str).unwrap_or("");
+
+    // webhook:固定端点的 kind 一律归一为空(用户填了也不投递到那里,避免误配)
+    let webhook_url = if kind == ChannelKind::Qq {
+        if provider == "onebot" {
+            validate_webhook_url(&webhook)?;
+            webhook
+        } else {
+            String::new()
+        }
+    } else if kind.webhook_required() {
+        validate_webhook_url(&webhook)?;
+        webhook
+    } else {
+        String::new()
+    };
+
+    match kind {
+        ChannelKind::Wechat => {
+            if !relay::wechat::PROVIDERS.contains(&provider) {
+                return Err(invalid(
+                    "wechat provider must be one of serverchan/pushplus/wxpusher",
+                ));
+            }
+            if provider == "wxpusher"
+                && options
+                    .get("uids")
+                    .map(String::as_str)
+                    .unwrap_or("")
+                    .is_empty()
+            {
+                return Err(invalid(
+                    "wechat provider wxpusher requires at least one uid",
+                ));
+            }
+            // 三种中继都靠 SendKey/token 投递,没有凭据必然失败
+            if effective_secret.trim().is_empty() {
+                return Err(invalid("credential is required for kind wechat"));
+            }
+        }
+        ChannelKind::Qq => {
+            if !onebot::PROVIDERS.contains(&provider) {
+                return Err(invalid("qq provider must be one of onebot/qmsg"));
+            }
+            let target_type = options.get("targetType").map(String::as_str).unwrap_or("");
+            let target_id = options.get("targetId").map(String::as_str).unwrap_or("");
+            if provider == "onebot" {
+                if !onebot::TARGET_TYPES.contains(&target_type) {
+                    return Err(invalid("qq targetType must be group or private"));
+                }
+                // OneBot 的群号/QQ 号必须为数字;qmsg 的 targetId 可空(= 默认接收者)
+                if !is_digits(target_id) {
+                    return Err(invalid("qq targetId must be a number"));
+                }
+            } else {
+                if !target_id.is_empty() && !is_digits(target_id) {
+                    return Err(invalid("qq targetId must be a number"));
+                }
+                // Qmsg酱用 key 投递;OneBot 的 access token 可选(自建常不开鉴权)
+                if effective_secret.trim().is_empty() {
+                    return Err(invalid("credential is required for qq provider qmsg"));
+                }
+            }
+        }
+        ChannelKind::Telegram => {
+            if options
+                .get("chatId")
+                .map(String::as_str)
+                .unwrap_or("")
+                .is_empty()
+            {
+                return Err(invalid("telegram chatId is required"));
+            }
+        }
+        ChannelKind::Ntfy => {
+            if options
+                .get("topic")
+                .map(String::as_str)
+                .unwrap_or("")
+                .is_empty()
+            {
+                return Err(invalid("ntfy topic is required"));
+            }
+            if let Some(server) = options.get("server") {
+                validate_webhook_url(server)?;
+            }
+        }
+        ChannelKind::Gotify => {
+            let server = options.get("server").map(String::as_str).unwrap_or("");
+            if server.is_empty() {
+                return Err(invalid("gotify server is required"));
+            }
+            validate_webhook_url(server)?;
+        }
+        _ => {}
+    }
+
+    // 必填凭据:Bark / Telegram / Gotify 没有凭据就无法投递(留空=保留原密钥时
+    // effective_secret 非空)。微信与 QQ 的凭据要求在各自分支里判定。
+    let secret_required = matches!(
+        kind,
+        ChannelKind::Bark | ChannelKind::Telegram | ChannelKind::Gotify
+    );
+    if secret_required && effective_secret.trim().is_empty() {
+        return Err(invalid(format!(
+            "credential is required for kind {}",
+            kind.as_str()
+        )));
+    }
+
+    Ok(ValidatedChannel {
+        kind,
+        webhook_url,
+        options,
+        secret: effective_secret.trim().to_string(),
+    })
+}
+
 /// 全量覆盖写入渠道配置(设置页整表保存)。
 ///
 /// 密钥语义与 `update_account` 一致:`secret` 为空表示保留原密钥,
@@ -233,35 +586,36 @@ pub(crate) fn write_channels(
     conn: &mut Connection,
     inputs: &[NotifyChannelInput],
 ) -> AppResult<()> {
-    // 先校验全部条目,避免写一半再报错
     let mut seen: HashSet<String> = HashSet::new();
     for input in inputs {
         let id = input.id.trim();
         if id.is_empty() {
-            return Err(AppError::coded(
-                ErrorCode::NotifyChannelInvalid,
-                "missing id",
-            ));
+            return Err(invalid("missing id"));
         }
         if !seen.insert(id.to_string()) {
-            return Err(AppError::coded(
-                ErrorCode::NotifyChannelInvalid,
-                format!("duplicate id: {id}"),
-            ));
-        }
-        validate_webhook_url(&input.webhook_url)?;
-        if input.kind.trim() != KIND_FEISHU {
-            return Err(AppError::coded(
-                ErrorCode::NotifyChannelInvalid,
-                format!("unsupported kind: {}", input.kind.trim()),
-            ));
+            return Err(invalid(format!("duplicate id: {id}")));
         }
     }
 
+    // 校验需要「已存密钥」判断留空语义,先读一次
     let existing: HashMap<String, String> = list_channels(conn)?
         .into_iter()
         .map(|(channel, _, _)| (channel.id, channel.secret))
         .collect();
+
+    // 先校验全部条目,避免写一半再报错
+    let mut validated: Vec<(&NotifyChannelInput, ValidatedChannel)> = Vec::new();
+    for input in inputs {
+        let id = input.id.trim();
+        let effective_secret = if input.clear_secret {
+            String::new()
+        } else if input.secret.trim().is_empty() {
+            existing.get(id).cloned().unwrap_or_default()
+        } else {
+            input.secret.trim().to_string()
+        };
+        validated.push((input, validate_channel(input, &effective_secret)?));
+    }
 
     let tx = conn.transaction()?;
     let stale: Vec<String> = {
@@ -276,35 +630,28 @@ pub(crate) fn write_channels(
     }
 
     let now = crate::time_util::now_ts();
-    for input in inputs {
+    for (input, entry) in validated {
         let id = input.id.trim().to_string();
-        let secret = if input.clear_secret {
-            String::new()
-        } else {
-            let trimmed = input.secret.trim();
-            if trimmed.is_empty() {
-                existing.get(&id).cloned().unwrap_or_default()
-            } else {
-                trimmed.to_string()
-            }
-        };
         let name = if input.name.trim().is_empty() {
-            KIND_FEISHU.to_string()
+            entry.kind.as_str().to_string()
         } else {
             input.name.trim().to_string()
         };
         let events = normalize_events(&input.events);
         let events_json = serde_json::to_string(&events).unwrap_or_else(|_| "[]".to_string());
-        let webhook_url = input.webhook_url.trim().to_string();
+        let options_json =
+            serde_json::to_string(&entry.options).unwrap_or_else(|_| "{}".to_string());
+        let kind = entry.kind.as_str();
         if existing.contains_key(&id) {
             tx.execute(
                 "UPDATE notify_channels SET name = ?1, kind = ?2, webhook_url = ?3, secret = ?4,
-                     enabled = ?5, events = ?6, updated_at = ?7 WHERE id = ?8",
+                     options = ?5, enabled = ?6, events = ?7, updated_at = ?8 WHERE id = ?9",
                 params![
                     name,
-                    KIND_FEISHU,
-                    webhook_url,
-                    secret,
+                    kind,
+                    entry.webhook_url,
+                    entry.secret,
+                    options_json,
                     i64::from(input.enabled),
                     events_json,
                     now,
@@ -313,14 +660,15 @@ pub(crate) fn write_channels(
             )?;
         } else {
             tx.execute(
-                "INSERT INTO notify_channels (id, name, kind, webhook_url, secret, enabled, events,
-                     created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO notify_channels (id, name, kind, webhook_url, secret, options, enabled,
+                     events, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
                     id,
                     name,
-                    KIND_FEISHU,
-                    webhook_url,
-                    secret,
+                    kind,
+                    entry.webhook_url,
+                    entry.secret,
+                    options_json,
                     i64::from(input.enabled),
                     events_json,
                     now,
@@ -455,30 +803,73 @@ pub fn list_notify_log(db: State<'_, Db>, limit: Option<usize>) -> AppResult<Vec
 
 // ── 投递 ───────────────────────────────────────────────────────────────
 
-/// 把凭据从对外文本里抹掉(reqwest 的错误串会包含 URL)
-pub(crate) fn scrub(text: &str, channel: &NotifyChannel) -> String {
-    let mut out = text.replace(&channel.webhook_url, "<webhook>");
-    if let Some(token) = channel.webhook_url.trim_end_matches('/').rsplit('/').next() {
-        if token.len() >= 8 {
-            out = out.replace(token, "***");
+/// 长 token 的中间部分打码:>=20 位、同时含字母与数字的连续串只保留末 4 位。
+///
+/// 服务端可能把 token 回显在 `msg` 里(如 PushPlus / WxPusher 的鉴权失败文案),
+/// 而完整 secret 替换只覆盖「一字不差」的情况,截断/拼接过的回显要靠这条兜底。
+fn mask_long_tokens(text: &str) -> String {
+    fn flush(run: &mut String, out: &mut String) {
+        let chars: Vec<char> = run.chars().collect();
+        let has_alpha = chars.iter().any(|ch| ch.is_ascii_alphabetic());
+        let has_digit = chars.iter().any(|ch| ch.is_ascii_digit());
+        if chars.len() >= 20 && has_alpha && has_digit {
+            let tail: String = chars[chars.len() - 4..].iter().collect();
+            out.push_str("***");
+            out.push_str(&tail);
+        } else {
+            out.push_str(run);
+        }
+        run.clear();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut run = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            run.push(ch);
+        } else {
+            flush(&mut run, &mut out);
+            out.push(ch);
         }
     }
+    flush(&mut run, &mut out);
     out
 }
 
-/// 构造 webhook 请求并投递(飞书自定义机器人)
+/// 把凭据从对外文本里抹掉(reqwest 的错误串会包含 URL,服务端会把 token 回显在 msg 里)
+pub(crate) fn scrub(text: &str, channel: &NotifyChannel) -> String {
+    let mut out = text.to_string();
+    let webhook = channel.webhook_url.trim();
+    if !webhook.is_empty() {
+        out = out.replace(webhook, "<webhook>");
+        // URL 末段 token(部分错误串只带路径,不带 scheme)
+        if let Some(token) = webhook.trim_end_matches('/').rsplit('/').next() {
+            if token.len() >= 8 {
+                out = out.replace(token, "***");
+            }
+        }
+    }
+    let secret = channel.secret.trim();
+    if !secret.is_empty() {
+        out = out.replace(secret, "***");
+    }
+    mask_long_tokens(&out)
+}
+
+/// 把渠道无关的请求描述变成一次 HTTP 调用,再按 kind 解析响应
 pub(crate) async fn send_message(
     channel: &NotifyChannel,
     message: &NotifyMessage,
 ) -> NotifySendResult {
-    if channel.kind != KIND_FEISHU {
-        return NotifySendResult {
-            ok: false,
-            http_status: None,
-            detail: format!("unsupported channel kind: {}", channel.kind),
-        };
-    }
-    let payload = feishu::build_payload(&channel.secret, crate::time_util::now_ts(), message);
+    let built = match build_request(channel, message) {
+        Ok(built) => built,
+        Err(error) => {
+            return NotifySendResult {
+                ok: false,
+                http_status: None,
+                detail: scrub(&format!("build request failed: {error}"), channel),
+            }
+        }
+    };
     let client = match reqwest::Client::builder()
         .user_agent("repomeow")
         .connect_timeout(Duration::from_secs(10))
@@ -494,16 +885,29 @@ pub(crate) async fn send_message(
             }
         }
     };
-    match client
-        .post(&channel.webhook_url)
-        .json(&payload)
-        .send()
-        .await
-    {
+    // method 目前恒为 POST,仍按描述发请求,新增 GET 类渠道时无需改这里
+    let method = reqwest::Method::from_bytes(built.method.as_bytes()).unwrap_or(reqwest::Method::POST);
+    let mut request = client.request(method, &built.url);
+    for (name, value) in &built.headers {
+        request = request.header(*name, value);
+    }
+    request = match &built.body {
+        RequestBody::Json(value) => request.json(value),
+        RequestBody::Form(body) => request
+            .header(
+                reqwest::header::CONTENT_TYPE,
+                "application/x-www-form-urlencoded",
+            )
+            .body(body.clone()),
+        RequestBody::Text(body) => request
+            .header(reqwest::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .body(body.clone()),
+    };
+    match request.send().await {
         Ok(response) => {
             let status = response.status().as_u16();
             let body = response.text().await.unwrap_or_default();
-            let mut result = feishu::parse_response(status, &body);
+            let mut result = parse_response(channel, status, &body);
             result.detail = scrub(&result.detail, channel);
             result
         }
@@ -514,6 +918,246 @@ pub(crate) async fn send_message(
         },
     }
 }
+
+/// 按 kind 取请求构造函数(唯一的 kind 分派点,不在这里写请求细节)
+pub(crate) fn build_request(
+    channel: &NotifyChannel,
+    message: &NotifyMessage,
+) -> AppResult<BuiltRequest> {
+    let kind = channel
+        .kind()
+        .ok_or_else(|| invalid(format!("unsupported kind: {}", channel.kind)))?;
+    Ok(match kind {
+        ChannelKind::Feishu => json_request(
+            channel.webhook_url.trim().to_string(),
+            feishu::build_payload(&channel.secret, crate::time_util::now_ts(), message),
+        ),
+        ChannelKind::Wecom => webhook_bots::wecom::build_request(channel, message),
+        ChannelKind::Dingtalk => webhook_bots::dingtalk::build_request(channel, message)?,
+        ChannelKind::Slack => webhook_bots::slack::build_request(channel, message),
+        ChannelKind::Discord => webhook_bots::discord::build_request(channel, message),
+        ChannelKind::Generic => webhook_bots::generic::build_request(channel, message),
+        ChannelKind::Wechat => relay::wechat::build_request(channel, message)?,
+        ChannelKind::Qq => onebot::build_request(channel, message)?,
+        ChannelKind::Telegram => push_services::telegram::build_request(channel, message)?,
+        ChannelKind::Bark => push_services::bark::build_request(channel, message)?,
+        ChannelKind::Ntfy => push_services::ntfy::build_request(channel, message)?,
+        ChannelKind::Gotify => push_services::gotify::build_request(channel, message)?,
+    })
+}
+
+/// 按 kind 解析响应(业务码非 0 但 HTTP 2xx 必须判失败)
+pub(crate) fn parse_response(
+    channel: &NotifyChannel,
+    http_status: u16,
+    body: &str,
+) -> NotifySendResult {
+    match channel.kind() {
+        Some(ChannelKind::Feishu) => feishu::parse_response(http_status, body),
+        Some(ChannelKind::Wecom) => webhook_bots::wecom::parse_response(http_status, body),
+        Some(ChannelKind::Dingtalk) => webhook_bots::dingtalk::parse_response(http_status, body),
+        Some(ChannelKind::Slack) => webhook_bots::slack::parse_response(http_status, body),
+        Some(ChannelKind::Discord) => webhook_bots::discord::parse_response(http_status, body),
+        Some(ChannelKind::Generic) => webhook_bots::generic::parse_response(http_status, body),
+        Some(ChannelKind::Wechat) => relay::wechat::parse_response(channel, http_status, body),
+        Some(ChannelKind::Qq) => onebot::parse_response(channel, http_status, body),
+        Some(ChannelKind::Telegram) => push_services::telegram::parse_response(http_status, body),
+        Some(ChannelKind::Bark) => push_services::bark::parse_response(http_status, body),
+        Some(ChannelKind::Ntfy) => push_services::ntfy::parse_response(http_status, body),
+        Some(ChannelKind::Gotify) => push_services::gotify::parse_response(http_status, body),
+        None => NotifySendResult {
+            ok: false,
+            http_status: Some(i64::from(http_status)),
+            detail: format!("unsupported channel kind: {}", channel.kind),
+        },
+    }
+}
+
+/// 每种 kind 的正文长度上限(字符数,按渠道官方体积限制留余量)
+pub(crate) fn max_markdown_chars(kind: ChannelKind) -> usize {
+    match kind {
+        ChannelKind::Feishu => feishu::MAX_MARKDOWN_CHARS,
+        // 企业微信 markdown 内容上限 4096 字节,按保守字符数留余量
+        ChannelKind::Wecom => 4000,
+        ChannelKind::Dingtalk => 18000,
+        ChannelKind::Wechat => 8000,
+        ChannelKind::Qq => 2000,
+        ChannelKind::Telegram => 4000,
+        ChannelKind::Slack => 39000,
+        ChannelKind::Discord => 1900,
+        ChannelKind::Bark => 3000,
+        ChannelKind::Ntfy => 3800,
+        ChannelKind::Gotify => 8000,
+        ChannelKind::Generic => 8000,
+    }
+}
+
+/// 按字符截断(避免切碎 UTF-8),并附中英双语提示
+pub(crate) fn truncate_markdown(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let mut truncated: String = text.chars().take(max_chars).collect();
+    truncated.push_str(TRUNCATION_SUFFIX);
+    truncated
+}
+
+/// 按 kind 取上限后截断
+pub(crate) fn truncate_for(kind: ChannelKind, text: &str) -> String {
+    truncate_markdown(text, max_markdown_chars(kind))
+}
+
+// ── 请求/响应通用工具(各 kind 子模块复用) ────────────────────────────
+
+/// 构造 JSON POST 请求
+pub(crate) fn json_request(url: String, body: Value) -> BuiltRequest {
+    BuiltRequest {
+        method: "POST",
+        url,
+        headers: Vec::new(),
+        body: RequestBody::Json(body),
+    }
+}
+
+/// 构造纯文本 POST 请求(ntfy)
+pub(crate) fn text_request(
+    url: String,
+    headers: Vec<(&'static str, String)>,
+    body: String,
+) -> BuiltRequest {
+    BuiltRequest {
+        method: "POST",
+        url,
+        headers,
+        body: RequestBody::Text(body),
+    }
+}
+
+/// 构造 urlencoded 表单 POST 请求(Server酱 / Qmsg酱)
+pub(crate) fn form_request(url: String, pairs: &[(&str, &str)]) -> BuiltRequest {
+    BuiltRequest {
+        method: "POST",
+        url,
+        headers: Vec::new(),
+        body: RequestBody::Form(form_encode(pairs)),
+    }
+}
+
+/// 百分号编码:保留 RFC 3986 的 unreserved 字符,其余按 UTF-8 字节转 `%XX`。
+/// 钉钉加签必须与 Java `URLEncoder` 之外的「标准百分号编码」一致(空格 → `%20`),
+/// 这里不做 `+` 替换。
+pub(crate) fn percent_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// URL 路径段编码:unreserved 之外保留 `:`(Telegram bot token 形如 `123:abc`)
+pub(crate) fn path_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b':' => {
+                out.push(*byte as char)
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// urlencoded 表单体:key/value 都做百分号编码,空格编码为 `%20`(服务端解码等价)
+fn form_encode(pairs: &[(&str, &str)]) -> String {
+    pairs
+        .iter()
+        .map(|(key, value)| format!("{}={}", percent_encode(key), percent_encode(value)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+/// 解析响应体 JSON(非 JSON 返回 None)
+pub(crate) fn parse_json(body: &str) -> Option<Value> {
+    serde_json::from_str(body.trim()).ok()
+}
+
+/// HTTP 状态是否成功
+pub(crate) fn http_ok(http_status: u16) -> bool {
+    (200..300).contains(&http_status)
+}
+
+/// 从 JSON 里按候选 key 取整型业务码
+pub(crate) fn json_code(value: Option<&Value>, keys: &[&str]) -> Option<i64> {
+    let value = value?;
+    keys.iter().find_map(|key| match value.get(*key) {
+        Some(Value::Number(number)) => number.as_i64(),
+        Some(Value::String(text)) => text.trim().parse::<i64>().ok(),
+        _ => None,
+    })
+}
+
+/// 从 JSON 里按候选 key 取业务文案
+pub(crate) fn json_message<'a>(value: Option<&'a Value>, keys: &[&str]) -> &'a str {
+    let Some(value) = value else {
+        return "";
+    };
+    keys.iter()
+        .find_map(|key| value.get(*key).and_then(Value::as_str))
+        .unwrap_or("")
+}
+
+/// 统一的投递结果:成功时 detail 为 "success" 或渠道 msg,失败时带业务码与文案
+pub(crate) fn deliver_result(
+    http_status: u16,
+    ok: bool,
+    code: Option<i64>,
+    message: &str,
+    body: &str,
+) -> NotifySendResult {
+    let detail = if ok {
+        if message.is_empty() || message == "success" || message == "ok" {
+            "success".to_string()
+        } else {
+            message.to_string()
+        }
+    } else if let Some(code) = code {
+        let message = if message.is_empty() { "-" } else { message };
+        format!("code={code} msg={message}")
+    } else if body.trim().is_empty() {
+        format!("http {http_status}")
+    } else {
+        let summary: String = body.trim().chars().take(MAX_BODY_SUMMARY_CHARS).collect();
+        format!("http {http_status} body={summary}")
+    };
+    NotifySendResult {
+        ok,
+        http_status: Some(i64::from(http_status)),
+        detail,
+    }
+}
+
+/// 「HTTP 2xx + 业务码等于期望值(无业务码视为兼容)」的通用判定
+pub(crate) fn business_result(
+    http_status: u16,
+    body: &str,
+    code_keys: &[&str],
+    message_keys: &[&str],
+    expected_code: i64,
+) -> NotifySendResult {
+    let parsed = parse_json(body);
+    let code = json_code(parsed.as_ref(), code_keys);
+    let message = json_message(parsed.as_ref(), message_keys).to_string();
+    let ok = http_ok(http_status) && code.is_none_or(|found| found == expected_code);
+    deliver_result(http_status, ok, code, &message, body)
+}
+
+// ── 事件分发 ───────────────────────────────────────────────────────────
 
 /// 事件分发:取启用且订阅了该事件的渠道逐个投递,并写投递记录。
 /// 无渠道/全部失败都不算错误(通知是旁路,不能反过来打断主流程)。
@@ -564,8 +1208,9 @@ pub(crate) fn test_message(language: &str, channel_name: &str) -> NotifyMessage 
             template: "grey".into(),
             markdown: format!(
                 "This is a test message from RepoMeow for channel **{channel_name}**.\n\n\
-                 If you can see it, the webhook and signature are configured correctly."
+                 If you can see it, the channel credentials are configured correctly."
             ),
+            event: EVENT_TEST.into(),
         }
     } else {
         NotifyMessage {
@@ -573,8 +1218,9 @@ pub(crate) fn test_message(language: &str, channel_name: &str) -> NotifyMessage 
             template: "grey".into(),
             markdown: format!(
                 "这是 RepoMeow 为渠道 **{channel_name}** 发送的测试消息。\n\n\
-                 看到这条消息说明 webhook 与签名配置正确。"
+                 看到这条消息说明渠道凭据配置正确。"
             ),
+            event: EVENT_TEST.into(),
         }
     }
 }
@@ -614,6 +1260,7 @@ pub(crate) fn git_update_message(
         },
         template: "green".into(),
         markdown: lines.join("\n"),
+        event: EVENT_GIT_UPDATE.into(),
     }
 }
 
@@ -646,6 +1293,7 @@ pub(crate) fn report_message(
         title: format!("📝 {schedule_name}"),
         template: "blue".into(),
         markdown: lines.join("\n"),
+        event: EVENT_REPORT.into(),
     }
 }
 
