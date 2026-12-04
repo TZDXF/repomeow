@@ -14,10 +14,71 @@ pub async fn ai_update_wiki(
 ) -> AppResult<WikiUpdateResult> {
     let run = RegisteredRun::new(request.run_id.clone());
     let data_dir = crate::app_data_dir(&app)?;
-    update_wiki_at(&data_dir, &db, request, &run.id, &run.token, &|event| {
+    // 通知只在「后台自动更新真的改了页面」时发:手动更新是用户自己的操作,
+    // CLI/headless(`cli_update_wiki`)也不推
+    let notify = request.automatic;
+    let project_path = request.project_path.clone();
+    let result = update_wiki_at(&data_dir, &db, request, &run.id, &run.token, &|event| {
         let _ = on_event.send(event);
     })
-    .await
+    .await?;
+    if notify && !result.updated_page_ids.is_empty() {
+        let project_name = project_name_at(&db, &project_path);
+        let titles = updated_page_titles(&data_dir, &project_path, &result.updated_page_ids);
+        // 通知是旁路:dispatch 内部已写投递记录与 stderr,失败不影响返回值
+        crate::commands::notify::notify_wiki_update(&app, &project_name, &titles).await;
+    }
+    Ok(result)
+}
+
+/// 项目名(供通知展示):优先取 projects 表,取不到退回路径末段
+fn project_name_at(db: &Db, project_path: &str) -> String {
+    let clean = crate::path_util::clean_str(project_path);
+    let from_db = {
+        let conn = db.0.lock().unwrap();
+        conn.query_row(
+            "SELECT name FROM projects WHERE archived_at IS NULL AND path = ?1",
+            rusqlite::params![clean],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+    };
+    match from_db {
+        Some(name) if !name.trim().is_empty() => name,
+        _ => std::path::Path::new(&clean)
+            .file_name()
+            .map(|part| part.to_string_lossy().to_string())
+            .filter(|part| !part.is_empty())
+            .unwrap_or_else(|| clean.clone()),
+    }
+}
+
+/// 把更新页 id 换成页面标题(读不到标题时退回 id),让通知可读
+fn updated_page_titles(
+    data_dir: &std::path::Path,
+    project_path: &str,
+    page_ids: &[String],
+) -> Vec<String> {
+    let titles: std::collections::HashMap<String, String> =
+        wiki::load_wiki_at(data_dir, project_path)
+            .map(|data| {
+                data.meta
+                    .outline
+                    .into_iter()
+                    .map(|page| (page.id, page.title))
+                    .collect()
+            })
+            .unwrap_or_default();
+    page_ids
+        .iter()
+        .map(|id| {
+            titles
+                .get(id)
+                .filter(|title| !title.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| id.clone())
+        })
+        .collect()
 }
 
 /// CLI(headless)增量更新:同步等待所有受影响页面生成完成。

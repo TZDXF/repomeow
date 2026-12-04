@@ -1226,7 +1226,8 @@ export default {
   },
   notifyChannel: {
     title: "Notification channels",
-    description: "Push project code updates and daily/weekly reports to Feishu groups",
+    description:
+      "Push project code updates, wiki updates, new releases and daily/weekly reports to Feishu groups",
     create: "New channel",
     edit: "Edit channel",
     delete: "Delete channel",
@@ -1251,7 +1252,13 @@ export default {
     eventsLabel: "Content to push",
     eventGitUpdate: "Project code updates",
     eventGitUpdateHint:
-      "Pushed with the new commits found by Git checks (no push when only the branch changed; the first check of a project only records a baseline)",
+      "Only pushed when the auto-follow check fast-forwards new commits (manual pulls, local commits, branch switches and merges are not pushed; the first check of a project only records a baseline)",
+    eventWikiUpdate: "Wiki update finished",
+    eventWikiUpdateHint:
+      "Pushed after an automatic wiki update finished with at least one updated page, including the project name and page count",
+    eventAppUpdate: "New app version",
+    eventAppUpdateHint:
+      "Pushed when RepoMeow finds a new version, including the version number and release notes (once per version)",
     eventReport: "Daily/weekly reports",
     eventReportHint: "Pushed after a scheduled report is generated",
     eventsRequired: "Select at least one content type",
