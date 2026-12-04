@@ -277,6 +277,25 @@ fn payload_is_interactive_card_with_signature_only_when_secret_set() {
     assert_eq!(signed["sign"], feishu::sign(1700000000, "abc123"));
 }
 
+/// 飞书真实截断路径的回归钉:卡片正文超长时必须被 `feishu::truncate_markdown`
+/// 截到 3500 字符并补上提示语(通用 `truncate_for` 不参与飞书投递,不能靠它兜底)。
+#[test]
+fn payload_truncates_overlong_markdown_by_chars() {
+    let message = NotifyMessage {
+        title: "t".into(),
+        template: "blue".into(),
+        markdown: "字".repeat(feishu::MAX_MARKDOWN_CHARS + 50),
+        event: EVENT_TEST.into(),
+    };
+    let payload = feishu::build_payload("", 1, &message);
+    let content = payload["card"]["body"]["elements"][0]["content"]
+        .as_str()
+        .unwrap();
+    assert!(content.chars().count() > feishu::MAX_MARKDOWN_CHARS);
+    assert!(content.ends_with("完整内容请在 RepoMeow 内查看)"));
+    assert!(content.starts_with(&"字".repeat(100)));
+}
+
 #[test]
 fn payload_update_multi_must_be_true() {
     let message = NotifyMessage {

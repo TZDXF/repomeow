@@ -1402,7 +1402,8 @@ pub(crate) fn wiki_update_message(
 
 /// 应用自身新版本消息:旧→新版本号 + 该版本更新日志
 ///
-/// 更新日志的长度截断统一由 `feishu::truncate_markdown` 做,这里不再自己截。
+/// 更新日志的长度不在这里截:统一由投递侧的按渠道截断处理(飞书走
+/// `feishu::truncate_markdown`,其余渠道走 `truncate_for` 的字符/字节上限)。
 pub(crate) fn app_update_message(
     language: &str,
     version: &str,
