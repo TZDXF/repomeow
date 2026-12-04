@@ -664,36 +664,61 @@ fn manual_pull_advances_baseline_so_next_auto_pull_pushes_only_new_commits() {
     );
 }
 
-/// 观察 1 的回归钉:应用关闭期间用户自己拉过代码,重启首轮跟踪拉取只推进基线。
+/// 观察 1 的回归钉:应用关闭期间用户自己拉过代码时,启动后不得把用户那段并进通知。
 ///
-/// 关闭期间没有观察点,持久化基线停在 `A`;重启后首轮 fetch + ff_pull 到 `C` 时
-/// `HEAD_CACHE` 为空(首轮观察),若按「跟踪拉取就推」会把用户自己拉过的 `A..B`
-/// 也列进通知。这里钉住 `status_monitor::plan_git_update_notice` 的 allow_push 口径。
+/// 关键点:`first_observation` 只是「本轮运行内首次 emit」,正常启动顺序里前端会先发
+/// 一次 `fetchRemote: false` 的状态查询把它消费掉,所以抑制不能挂在「拉取那一轮是否
+/// 首次观察」上;正确做法是首次观察时把落后于当前 HEAD 的基线静默对齐,之后跟踪
+/// 拉取的差集自然从当前 HEAD 起算。两个启动顺序都靠同一条规则得到正确结果。
 #[test]
-fn restart_first_observation_after_auto_pull_only_advances_baseline() {
-    use crate::commands::git::plan_git_update_notice;
+fn first_observation_silently_realigns_a_stale_baseline() {
+    use crate::commands::git::plan_baseline_realign;
 
-    // 首轮观察 + 跟踪拉取成功:仍然派发,但只允许推进基线
-    let allow_push = plan_git_update_notice(true, false, true, true);
-    assert_eq!(allow_push, Some(false));
-    assert_eq!(
-        plan_git_update(Some("sha-a"), "sha-c", allow_push.unwrap()),
-        GitUpdateAction::AdvanceBaseline
+    // 场景 A(正常启动顺序):前端查询以 HEAD=B 消费掉首次观察,此时基线 A 落后 →
+    // 静默对齐到 B(不推送);3 秒后的跟踪拉取看到基线 B,只推 B..C
+    assert!(
+        plan_baseline_realign(true, true),
+        "首次观察且基线落后:静默对齐基线"
     );
-    // 同一轮运行内的后续跟踪拉取恢复正常推送
-    let allow_push = plan_git_update_notice(true, true, true, true);
-    assert_eq!(allow_push, Some(true));
     assert_eq!(
-        plan_git_update(Some("sha-c"), "sha-d", allow_push.unwrap()),
+        plan_git_update(Some("sha-b"), "sha-c", true),
         GitUpdateAction::PushAndAdvance
     );
+    // 对齐发生在 spawn 之前:该轮即使 head_changed 也可能为真,spawn 看到的是 Unchanged
+    assert_eq!(
+        plan_git_update(Some("sha-b"), "sha-b", true),
+        GitUpdateAction::None
+    );
+
+    // 场景 B(竞态下首轮拉取抢在前端查询之前):基线 A 落后 → 对齐到 C,只推进基线
+    assert!(plan_baseline_realign(true, true));
+    assert_eq!(
+        plan_git_update(Some("sha-c"), "sha-c", true),
+        GitUpdateAction::None
+    );
+
+    // 场景 C(关闭期间远端单纯新增、用户没动手):前端查询 HEAD 仍是 A、基线也是 A →
+    // 不对齐;跟踪拉取照常推 A..C(不丢通知)
+    assert!(!plan_baseline_realign(true, false));
+    assert_eq!(
+        plan_git_update(Some("sha-a"), "sha-c", true),
+        GitUpdateAction::PushAndAdvance
+    );
+
+    // 非首次观察(同轮后续)永远不重新对齐,避免吞掉真实更新
+    assert!(!plan_baseline_realign(false, true));
+    // 无基线(None)不算落后,由 seed_head_baseline 播种
+    assert!(!plan_baseline_realign(true, false));
 }
 
 /// AC1/AC2 接线钉:写操作入口(手动 pull / commit / checkout / merge / rebase)
 /// 必须固定不允许推送,否则手动操作会又变成通知源。
+///
+/// 注意:不要写成 `assert!(!WRITE_PATH_ALLOW_PUSH)` / `assert_eq!(常量, false)`——
+/// 那会撞 clippy 的 `assertions_on_constants` / `bool_assert_comparison`(被 `-D warnings`
+/// 打成 error),直接用行为断言它必须是 false。
 #[test]
 fn write_path_never_allows_push() {
-    assert!(!crate::commands::git::WRITE_PATH_ALLOW_PUSH);
     // 写路径真的经过 `plan_git_update_notice`:head_changed 也不影响推送
     assert_eq!(
         crate::commands::git::plan_git_update_notice(

@@ -832,6 +832,22 @@ pub(crate) fn decide_git_update(previous: Option<&str>, head: &str) -> GitUpdate
     }
 }
 
+/// 无条件把基线对齐到当前 HEAD(首次观察且基线落后时用来吃掉「关闭期间不可辨区间」)
+pub(crate) fn store_head_baseline(app: &AppHandle, path: &str, head: &str) {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().unwrap();
+    if let Err(error) = store_pushed_head(&conn, path, head) {
+        eprintln!("[notify] 对齐 HEAD 基线失败({path}): {error}");
+    }
+}
+
+/// 读取某路径当前持久化的 HEAD 基线(给 `status_monitor` 判断基线是否落后)
+pub(crate) fn load_pushed_head_for(app: &AppHandle, path: &str) -> Option<String> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().unwrap();
+    load_pushed_head(&conn, path)
+}
+
 /// 每次 Git 检查都调用:没有基线就以当前 HEAD 播种(与是否有 HEAD 变化无关)。
 ///
 /// 这样「项目被观察过一次」就有基线,第一次真实更新(拉取/本地提交)能正常差集推送;
@@ -848,16 +864,16 @@ pub(crate) fn seed_head_baseline(app: &AppHandle, path: &str, head: &str) {
 }
 
 /// 观察到一次 HEAD 变化后的动作(纯函数,便于钉住推送策略,不依赖 AppHandle)。
-/// 动作语义:`AdvanceBaseline` = 只推进基线(用户自己的操作 / 重启首轮跟踪拉取)。
+/// 动作语义:`AdvanceBaseline` = 只推进基线(用户自己的操作 / 首次观察时基线落后)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum GitUpdateAction {
     /// 首次观察:只播种基线
     Seed,
     /// 同一 HEAD:什么也不做
     None,
-    /// 用户自己操作(手动 pull/本地提交/切分支/合并)或重启首轮跟踪拉取:只推进基线,不推送
+    /// 用户自己操作(手动 pull/本地提交/切分支/合并)或首次观察时基线落后:只推进基线,不推送
     AdvanceBaseline,
-    /// 「跟踪更新」在已观察过的项目上拉取成功:推进基线并推送新增提交
+    /// 「跟踪更新」在后台拉取成功:推进基线并推送新增提交
     PushAndAdvance,
 }
 
@@ -882,11 +898,9 @@ pub(crate) fn plan_git_update(
 /// 「代码更新」的判定不看 `head_changed`(那个标志给前端做「首见即刷新」,重启后
 /// 首次观察、切分支也会为真),而是与持久化的「上次已推送 HEAD」比较:
 /// - 没有基线(首次观察 / 重启后首次观察)→ 只播种基线,不推送;
-/// - `allow_push == false`(手动 pull / 本地提交 / 切分支 / 合并,或重启首轮观察时的
-///   跟踪拉取)→ 只推进基线,不推送(用户自己的操作不需要再重复告知,也不该攒到
-///   下一次后台拉取时一起推);
-/// - `allow_push == true`(跟踪更新在已观察过的项目上拉取成功)且基线是当前 HEAD
-///   的祖先 → 推送新增提交差集;
+/// - `allow_push == false`(手动 pull / 本地提交 / 切分支 / 合并)→ 只推进基线,不推送;
+/// - `allow_push == true`(跟踪更新在后台快进拉取成功)且基线是当前 HEAD 的祖先 →
+///   推送新增提交差集;
 /// - 切分支、强推改写历史(基线不是祖先)→ 不推送;无新增提交同样不推。
 ///
 /// 无论是否推送,都推进基线到当前 HEAD:否则切分支后基线永远停在旧分支,
