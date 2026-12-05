@@ -2,7 +2,7 @@ import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import { cmd } from "@/lib/tauri";
-import { hasEvents, isValidWebhookUrl } from "@/lib/notify";
+import { hasEvents, validateChannel } from "@/lib/notify";
 import type { NotifyChannel, NotifyChannelInput, NotifyLogItem } from "@/types";
 
 /**
@@ -40,10 +40,15 @@ export function useNotifyChannels() {
     }
   }
 
-  /** 校验表单:webhook 必须可投递,且至少订阅一类内容 */
+  /** 校验表单:按 kind 校验必须项,且至少订阅一类内容(规则与 Rust 侧一一对应) */
   function validate(input: NotifyChannelInput): string | null {
-    if (!isValidWebhookUrl(input.webhookUrl)) {
-      return t("notifyChannel.webhookInvalid");
+    const stored = channels.value.find((channel) => channel.id === input.id);
+    const errorKey = validateChannel(input, {
+      // 整表保存时留空凭据 = 保留已存凭据(仅当未切换渠道类型时成立)
+      hasStoredSecret: Boolean(stored?.secretSet) && stored?.kind === input.kind,
+    });
+    if (errorKey) {
+      return t(errorKey);
     }
     if (!hasEvents(input.events)) {
       return t("notifyChannel.eventsRequired");
@@ -123,6 +128,7 @@ function toInput(channel: NotifyChannel): NotifyChannelInput {
     webhookUrl: channel.webhookUrl,
     secret: "",
     clearSecret: false,
+    options: { ...(channel.options ?? {}) },
     enabled: channel.enabled,
     events: channel.events,
   };

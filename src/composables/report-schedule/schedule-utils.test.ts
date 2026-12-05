@@ -206,7 +206,7 @@ describe("projectNames / tagNames", () => {
 });
 
 describe("scheduleAuthorLabel", () => {
-  const labels = { me: "仅我自己", all: "所有人", split: "分作者" };
+  const labels = { me: "仅我自己", all: "所有人", split: "分作者", unset: "未配置作者" };
 
   it("me/all 用固定文案,custom 列姓名并可带分作者标记", () => {
     expect(
@@ -234,9 +234,13 @@ describe("scheduleAuthorLabel", () => {
         labels,
       ),
     ).toBe("Alice(分作者)");
-    // 名单为空(理论上不可保存)时兜底成「所有人」,不显示空串
+    // 名单为空时显式显示「未配置作者」:后端会以 invalid_author_mode 拒绝执行,
+    // 回落成「所有人」会让配置损坏看起来正常
     expect(
       scheduleAuthorLabel({ authorMode: "custom", authors: [], splitByAuthor: false }, labels),
-    ).toBe("所有人");
+    ).toBe("未配置作者");
+    expect(
+      scheduleAuthorLabel({ authorMode: "custom", authors: [], splitByAuthor: true }, labels),
+    ).toBe("未配置作者");
   });
 });

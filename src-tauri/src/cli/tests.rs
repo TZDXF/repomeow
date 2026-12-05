@@ -581,7 +581,9 @@ async fn generate_report_validates_before_touching_disk() {
 
 #[tokio::test]
 async fn generate_report_accepts_custom_authors() {
-    // 合法作者格式通过作者校验;未登记目录仍是 project_not_found(说明没被作者校验拦下)
+    // 合法作者格式通过作者校验(不被 invalid_author_mode 拦下);
+    // 用独立 data_root 避免依赖调用方的真实库状态
+    let data_root = temp_dir("custom-authors");
     let err = generate_report_impl(
         GenerateReportInput {
             project_directories: vec!["D:/projects/demo".into()],
@@ -593,11 +595,12 @@ async fn generate_report_accepts_custom_authors() {
             split_by_author: true,
             language: None,
         },
-        None,
+        Some(&data_root),
     )
     .await
     .unwrap_err();
     assert_eq!(err.code, "project_not_found");
+    let _ = std::fs::remove_dir_all(data_root);
 }
 
 #[test]

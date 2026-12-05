@@ -39,13 +39,13 @@ const selected = computed(() => authors.value),
       );
     return matched.slice(0, props.limit);
   }),
-  /** 已选但不在候选里的身份(手动添加或换过时间范围):单独展示,避免看起来丢了 */
+  /** 已选但不在候选里的身份(手动添加或换过时间范围):单独展示,避免看起来丢了。
+   *  判等必须与 `toggle`/`remove` 同口径(`isSameAuthor`),否则仅大小写或
+   *  「姓名 <邮箱>」与「邮箱」两种写法不同时,同一个人的身份会同时出现在
+   *  候选区(未打勾)与已选区,视觉上重复。 */
   extraSelected = computed(() =>
     selected.value.filter(
-      (author) =>
-        !props.candidates.some(
-          (candidate) => candidate.name === author.name && candidate.email === author.email,
-        ),
+      (author) => !props.candidates.some((candidate) => isSameAuthor(author, candidate)),
     ),
   );
 

@@ -19,6 +19,7 @@ import {
   getEditorAvailability,
   isEditorUnavailable,
   openProjectWith,
+  openWithDescKey,
   sortOpenWithOptions,
 } from "@/lib/open-with";
 import type { EditorAvailability, OpenWithOption } from "@/lib/open-with";
@@ -45,7 +46,7 @@ const visibleOptions = computed(() =>
 );
 
 function optionLabel(option: OpenWithOption): string {
-  return option.custom ? option.name : t(option.descKey);
+  return option.custom ? option.name : t(openWithDescKey(option));
 }
 
 async function openWith(option: OpenWithOption) {

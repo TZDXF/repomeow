@@ -40,7 +40,12 @@ impl AuthorFilter {
     }
 }
 
-/// 去除空白、丢弃空身份、按 name+email 去重(保留先出现的顺序)。
+/// 去除空白、丢弃空身份、按**匹配口径**去重(保留先出现的顺序)。
+///
+/// 去重口径必须与 `author_matches` 一致,否则同一个人会被拆成两份报告:
+/// - email 非空:按 email(大小写不敏感)去重,name 只作为展示标签,保留首次出现的写法
+///   (`Alice <a@x>` 与 `a@x`、`a@x` 与 `Bob <a@x>` 都只算一位作者);
+/// - email 为空:按 name 去重(此时匹配也只看 name)。
 pub(crate) fn normalize_authors(authors: &[GitAuthor]) -> Vec<GitAuthor> {
     let mut seen: Vec<GitAuthor> = Vec::new();
     for author in authors {
@@ -52,8 +57,10 @@ pub(crate) fn normalize_authors(authors: &[GitAuthor]) -> Vec<GitAuthor> {
             continue;
         }
         let duplicated = seen.iter().any(|existing| {
+            if !trimmed.email.trim().is_empty() {
+                return existing.email.eq_ignore_ascii_case(&trimmed.email);
+            }
             existing.name.eq_ignore_ascii_case(&trimmed.name)
-                && existing.email.eq_ignore_ascii_case(&trimmed.email)
         });
         if !duplicated {
             seen.push(trimmed);
@@ -351,6 +358,71 @@ mod tests {
                 author("Alice", "alice@example.com"),
                 author("", "bob@example.com"),
             ]
+        );
+    }
+
+    #[test]
+    fn normalize_authors_dedupes_by_email_not_name() {
+        // 去重口径 = 匹配口径:email 非空时只看 email,name 仅作展示。
+        // 否则同一个人以两种写法出现时会被拆成两份报告、推送两次。
+        let normalized = normalize_authors(&[
+            author("Alice", "alice@corp.com"),
+            author("", "alice@corp.com"),
+            author("alice", "ALICE@corp.com"),
+            author("Bob", "alice@corp.com"),
+        ]);
+        assert_eq!(normalized, vec![author("Alice", "alice@corp.com")]);
+
+        // 同一姓名、不同 email 仍然是两位作者(含大小写不同的 email 也算同一人)
+        let same_name = normalize_authors(&[
+            author("Alice", "alice@corp.com"),
+            author("Alice", "alice@home.com"),
+        ]);
+        assert_eq!(same_name.len(), 2);
+
+        // email 为空的条目按 name 去重,且不会被"同名的有邮箱条目"吞掉
+        let name_only = normalize_authors(&[
+            author("Carol", ""),
+            author("carol", ""),
+            author("Carol", "carol@corp.com"),
+        ]);
+        assert_eq!(
+            name_only,
+            vec![author("Carol", ""), author("Carol", "carol@corp.com")]
+        );
+    }
+
+    #[test]
+    fn split_by_author_same_email_two_spellings_yields_one_group() {
+        // 质检复现输入:同一 email 两种写法 + split → 只应产出 1 份报告
+        let authors = normalize_authors(&[
+            author("Alice", "alice@corp.com"),
+            author("", "alice@corp.com"),
+        ]);
+        assert_eq!(authors.len(), 1);
+        let commits = vec![commit("a1"), commit("a2")];
+        let by_project = vec![(1, "demo".to_string(), String::new(), commits)];
+        let groups = split_by_author(&authors, &by_project, &|_, _| {
+            Some(author("Alice", "alice@corp.com"))
+        });
+        assert_eq!(groups.len(), 1, "同一个人只能有一份报告");
+        assert_eq!(groups[0].1[0].3.len(), 2);
+    }
+
+    #[test]
+    fn parse_author_filter_custom_merges_same_email() {
+        // CLI 侧同一条路径:--author "Alice <a@x>" --author "a@x" 只保留一位
+        let filter = parse_author_filter(
+            "custom",
+            &[
+                author("Alice", "alice@corp.com"),
+                author("", "alice@corp.com"),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            filter.split_authors(),
+            vec![author("Alice", "alice@corp.com")]
         );
     }
 

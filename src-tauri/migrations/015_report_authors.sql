@@ -1,4 +1,4 @@
--- App version: 0.2.26
+-- App version: 0.2.27
 -- Status: in development
 
 -- 报告作者维度。authors 存 JSON 数组 [{name, email}]:

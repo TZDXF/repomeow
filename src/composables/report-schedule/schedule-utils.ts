@@ -93,16 +93,21 @@ export function isScheduleFormValid(
   return form.authorMode !== "custom" || form.authors.length > 0;
 }
 
-/** 任务列表展示:作者范围描述(me/all 用固定文案,custom 列出姓名,分作者时带标记) */
+/** 任务列表展示:作者范围描述(me/all 用固定文案,custom 列出姓名,分作者时带标记)。
+ *  custom 且名单为空时**不回落成「所有人」**:后端会把空名单当 `invalid_author_mode`
+ *  拒绝执行,列表若显示「所有人」会让人误以为配置正常。 */
 export function scheduleAuthorLabel(
   s: Pick<ReportSchedule, "authorMode" | "authors" | "splitByAuthor">,
-  labels: { me: string; all: string; split: string },
+  labels: { me: string; all: string; split: string; unset: string },
 ): string {
   if (s.authorMode !== "custom") {
     return s.authorMode === "me" ? labels.me : labels.all;
   }
   const names = (s.authors ?? []).map((author) => author.name || author.email).filter(Boolean);
-  const base = names.length ? names.join("、") : labels.all;
+  if (!names.length) {
+    return labels.unset;
+  }
+  const base = names.join("、");
   return s.splitByAuthor ? `${base}(${labels.split})` : base;
 }
 

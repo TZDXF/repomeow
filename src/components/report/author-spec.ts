@@ -10,9 +10,20 @@ function norm(value: string): string {
   return value.trim().toLowerCase();
 }
 
-/** 两个身份是否指向同一位作者(用于勾选状态与去重) */
+/** 两个身份是否指向同一位作者(用于勾选状态与去重)。
+ *
+ *  口径与后端 `commands::report::normalize_authors` / `author_matches` 一致:
+ *  email 非空时只按 email(大小写不敏感)判定,name 仅作展示;
+ *  否则按姓名判定。否则「Alice <a@x>」与「a@x」会被当成两个人,
+ *  却按 email 匹配到同一批提交 —— 分作者下同一个人推送两次。 */
 export function isSameAuthor(a: GitAuthor, b: GitAuthor): boolean {
-  return norm(a.name) === norm(b.name) && norm(a.email) === norm(b.email);
+  const emailA = norm(a.email),
+    emailB = norm(b.email);
+  if (emailA || emailB) {
+    // 只有一边有 email:不能确定是同一人,按不同作者处理
+    return emailA !== "" && emailA === emailB;
+  }
+  return norm(a.name) === norm(b.name);
 }
 
 /** 展示用标签:「姓名 <邮箱>」,缺失的部分省略 */
@@ -55,7 +66,7 @@ export function parseAuthorInput(input: string): GitAuthor | null {
   return { name: raw, email: "" };
 }
 
-/** 去重(保留首次出现顺序),忽略大小写与首尾空白 */
+/** 去重(保留首次出现顺序):email 非空按 email、否则按姓名,大小写与首尾空白不敏感 */
 export function uniqueAuthors(authors: GitAuthor[]): GitAuthor[] {
   const seen: GitAuthor[] = [];
   for (const author of authors) {

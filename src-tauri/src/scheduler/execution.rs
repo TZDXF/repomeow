@@ -55,6 +55,148 @@ pub fn delete_report_history_row(conn: &rusqlite::Connection, history_id: i64) -
 
 // ── schedule execution ─────────────────────────────────────────────────
 
+/// 定时任务生成的一份报告(分作者时一位作者一份)。
+pub(crate) struct GeneratedScheduleReport {
+    pub(crate) author: Option<crate::models::GitAuthor>,
+    /// 该份报告覆盖的项目(项目 id / 名称 / 描述 / 提交,落库与推送都用这份快照)
+    pub(crate) commit_data: Vec<crate::commands::ai::ReportProjectCommits>,
+    pub(crate) result: String,
+    pub(crate) usage: Option<crate::ai::sdk::TokenUsage>,
+    pub(crate) duration_ms: i64,
+}
+
+/// 逐份调用 AI 生成正文:某一位作者失败只记录,不影响其它已生成的报告。
+///
+/// AI 调用通过闭包注入,便于在单测里用 stub 覆盖「分作者下某一份失败」这条路径,
+/// 不必构造 `AppHandle`。
+#[allow(clippy::type_complexity)]
+pub(crate) async fn generate_schedule_reports<'a, F>(
+    groups: Vec<crate::commands::ai::ReportGroup>,
+    schedule_name: &str,
+    range_label: &str,
+    language: &str,
+    mut ai: F,
+) -> (Vec<GeneratedScheduleReport>, Vec<String>)
+where
+    F: FnMut(
+        String,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = AppResult<crate::ai::sdk::ChatOutput>> + Send + 'a>,
+    >,
+{
+    let mut generated: Vec<GeneratedScheduleReport> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for group in groups {
+        let prompt_data: Vec<(String, String, Vec<GitCommitInfo>)> = group
+            .commit_data
+            .iter()
+            .map(|project| {
+                (
+                    project.project_name.clone(),
+                    project.project_description.clone(),
+                    project.commits.clone(),
+                )
+            })
+            .collect();
+        let user_prompt = build_report_prompt(&prompt_data, range_label, language);
+        let author_label = group
+            .author
+            .as_ref()
+            .map(crate::commands::report::author_label)
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| schedule_name.to_string());
+        let ai_started = std::time::Instant::now();
+        match ai(user_prompt).await {
+            Ok(output) => generated.push(GeneratedScheduleReport {
+                author: group.author,
+                commit_data: group.commit_data,
+                result: output.text,
+                usage: output.usage,
+                duration_ms: ai_started.elapsed().as_millis() as i64,
+            }),
+            Err(error) => {
+                eprintln!("[scheduler] {schedule_name}({author_label}): AI 调用失败: {error}");
+                failures.push(format!("{author_label}: {error}"));
+            }
+        }
+    }
+    (generated, failures)
+}
+
+/// 单份报告落库(报告历史 + 提交明细 + 用量),同一个事务。
+/// 供 `fire_schedule` 逐份调用;测试可直接用内存库验证分作者落库语义。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn save_schedule_report(
+    db: &crate::db::Db,
+    schedule: &ReportSchedule,
+    report: &GeneratedScheduleReport,
+    date_from: &str,
+    date_to: &str,
+    range_label: &str,
+    language: &str,
+    ai_model: &str,
+    schedule_name: &str,
+) -> AppResult<i64> {
+    let mut conn = db.0.lock().unwrap();
+    let tx = conn.transaction()?;
+    let now = crate::time_util::now_ts();
+    let project_ids: Vec<i64> = report
+        .commit_data
+        .iter()
+        .filter_map(|project| project.project_id)
+        .collect();
+    let ids_json = serde_json::to_string(&project_ids).unwrap_or_default();
+    let authors: Vec<crate::models::GitAuthor> = report.author.iter().cloned().collect();
+    let authors_json = crate::commands::report::authors_to_json(&authors);
+    tx.execute(
+        "INSERT INTO report_history (project_ids, date_from, date_to, range_label, author_mode, authors, split_by_author, language, period_type, result, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        rusqlite::params![
+            ids_json,
+            date_from,
+            date_to,
+            range_label,
+            &schedule.author_mode,
+            authors_json,
+            (schedule.split_by_author && report.author.is_some()) as i64,
+            language,
+            schedule.report_type,
+            &report.result,
+            now,
+        ],
+    )?;
+    let report_id = tx.last_insert_rowid();
+    for project in &report.commit_data {
+        let commits_json = serde_json::to_string(&project.commits).unwrap_or_default();
+        tx.execute(
+            "INSERT INTO report_commits (report_id, project_id, project_name, project_description, commit_data)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                report_id,
+                project.project_id,
+                project.project_name,
+                project.project_description,
+                commits_json,
+            ],
+        )?;
+    }
+    // 用量日志与报告同事务落库;记录失败仅记日志,不影响报告保存
+    let usage_record = crate::models::AiUsageRecord {
+        task_type: "report".to_string(),
+        model: ai_model.to_string(),
+        input_tokens: report.usage.as_ref().and_then(|usage| usage.input_tokens),
+        output_tokens: report.usage.as_ref().and_then(|usage| usage.output_tokens),
+        total_tokens: report.usage.as_ref().and_then(|usage| usage.total_tokens),
+        duration_ms: Some(report.duration_ms),
+        cached_tokens: report.usage.as_ref().and_then(|usage| usage.cached_tokens),
+    };
+    if let Err(e) = crate::commands::usage::insert_usage_row(&tx, &usage_record, now) {
+        eprintln!("[scheduler] {schedule_name}: 用量日志写入失败: {e}");
+    }
+    tx.commit()?;
+    Ok(report_id)
+}
+
 /// 执行一次定时任务:拉取提交 → 调 AI → 写报告历史 → 更新运行时间 → emit 事件。
 /// 成功返回报告历史 id;任何失败以 Err 返回。
 ///
@@ -198,50 +340,16 @@ pub(crate) async fn fire_schedule(
     background_task.set_completed(2);
 
     // 6-7. 逐份生成:分作者模式下每位作者一份正文;某一份失败不丢弃其它已生成的报告
-    struct GeneratedScheduleReport {
-        author: Option<crate::models::GitAuthor>,
-        /// 该份报告覆盖的项目(项目 id / 名称 / 描述 / 提交,落库与推送都用这份快照)
-        commit_data: Vec<crate::commands::ai::ReportProjectCommits>,
-        result: String,
-        usage: Option<crate::ai::sdk::TokenUsage>,
-        duration_ms: i64,
-    }
-    let mut generated: Vec<GeneratedScheduleReport> = Vec::new();
-    let mut failures: Vec<String> = Vec::new();
-    for group in groups {
-        let prompt_data: Vec<(String, String, Vec<GitCommitInfo>)> = group
-            .commit_data
-            .iter()
-            .map(|project| {
-                (
-                    project.project_name.clone(),
-                    project.project_description.clone(),
-                    project.commits.clone(),
-                )
-            })
-            .collect();
-        let user_prompt = build_report_prompt(&prompt_data, &range_label, &language);
-        let author_label = group
-            .author
-            .as_ref()
-            .map(crate::commands::report::author_label)
-            .filter(|label| !label.is_empty())
-            .unwrap_or_else(|| schedule_name.clone());
-        let ai_started = std::time::Instant::now();
-        match call_ai(&ai_config, &system_prompt, &user_prompt).await {
-            Ok(output) => generated.push(GeneratedScheduleReport {
-                author: group.author,
-                commit_data: group.commit_data,
-                result: output.text,
-                usage: output.usage,
-                duration_ms: ai_started.elapsed().as_millis() as i64,
-            }),
-            Err(error) => {
-                eprintln!("[scheduler] {schedule_name}({author_label}): AI 调用失败: {error}");
-                failures.push(format!("{author_label}: {error}"));
-            }
-        }
-    }
+    let (generated, failures) = {
+        let ai_config = ai_config.clone();
+        let system_prompt = system_prompt.clone();
+        generate_schedule_reports(groups, &schedule_name, &range_label, &language, |prompt| {
+            let config = ai_config.clone();
+            let prompt_system = system_prompt.clone();
+            Box::pin(async move { call_ai(&config, &prompt_system, &prompt).await })
+        })
+        .await
+    };
     background_task.set_completed(3);
 
     if generated.is_empty() {
@@ -256,73 +364,22 @@ pub(crate) async fn fire_schedule(
     let mut saved: Vec<(i64, Option<crate::models::GitAuthor>, String, Vec<String>)> = Vec::new();
     let mut save_errors: Vec<String> = Vec::new();
     for report in &generated {
-        let project_ids: Vec<i64> = report
-            .commit_data
-            .iter()
-            .filter_map(|project| project.project_id)
-            .collect();
         let project_names: Vec<String> = report
             .commit_data
             .iter()
             .map(|project| project.project_name.clone())
             .collect();
-        let save = (|| -> AppResult<i64> {
-            let db = app.state::<crate::db::Db>();
-            let mut conn = db.0.lock().unwrap();
-            let tx = conn.transaction()?;
-            let now = crate::time_util::now_ts();
-            let ids_json = serde_json::to_string(&project_ids).unwrap_or_default();
-            let authors: Vec<crate::models::GitAuthor> = report.author.iter().cloned().collect();
-            let authors_json = crate::commands::report::authors_to_json(&authors);
-            tx.execute(
-                "INSERT INTO report_history (project_ids, date_from, date_to, range_label, author_mode, authors, split_by_author, language, period_type, result, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-                rusqlite::params![
-                    ids_json,
-                    date_from,
-                    date_to,
-                    range_label,
-                    &schedule.author_mode,
-                    authors_json,
-                    (schedule.split_by_author && report.author.is_some()) as i64,
-                    language,
-                    schedule.report_type,
-                    &report.result,
-                    now,
-                ],
-            )?;
-            let report_id = tx.last_insert_rowid();
-            for project in &report.commit_data {
-                let commits_json = serde_json::to_string(&project.commits).unwrap_or_default();
-                tx.execute(
-                    "INSERT INTO report_commits (report_id, project_id, project_name, project_description, commit_data)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![
-                        report_id,
-                        project.project_id,
-                        project.project_name,
-                        project.project_description,
-                        commits_json,
-                    ],
-                )?;
-            }
-            // 用量日志与报告同事务落库;记录失败仅记日志,不影响报告保存
-            let usage_record = crate::models::AiUsageRecord {
-                task_type: "report".to_string(),
-                model: ai_config.ai_model.clone(),
-                input_tokens: report.usage.as_ref().and_then(|usage| usage.input_tokens),
-                output_tokens: report.usage.as_ref().and_then(|usage| usage.output_tokens),
-                total_tokens: report.usage.as_ref().and_then(|usage| usage.total_tokens),
-                duration_ms: Some(report.duration_ms),
-                cached_tokens: report.usage.as_ref().and_then(|usage| usage.cached_tokens),
-            };
-            if let Err(e) = crate::commands::usage::insert_usage_row(&tx, &usage_record, now) {
-                eprintln!("[scheduler] {schedule_name}: 用量日志写入失败: {e}");
-            }
-            tx.commit()?;
-            Ok(report_id)
-        })();
-        match save {
+        match save_schedule_report(
+            &db_state,
+            schedule,
+            report,
+            &date_from,
+            &date_to,
+            &range_label,
+            &language,
+            &ai_config.ai_model,
+            &schedule_name,
+        ) {
             Ok(history_id) => saved.push((
                 history_id,
                 report.author.clone(),

@@ -325,6 +325,7 @@ pub fn run() {
             commands::notify::save_notify_channels,
             commands::notify::test_notify_channel,
             commands::notify::list_notify_log,
+            commands::notify::notify_app_update,
             commands::git::list_system_schedules,
             commands::git::save_system_schedule,
             commands::wiki::get_wiki_dir,

@@ -75,7 +75,7 @@ mod tests {
         assert_eq!(tag_project_ids(&conn, &[t1]).unwrap(), Vec::<i64>::new());
     }
 
-    /// 老库升级:停在 user_version=13 的库跑迁移 014 后,既有行读出来仍等于改动前的语义。
+    /// 老库升级:停在 user_version=13 的库跑迁移 014/015 后,既有行读出来仍等于改动前的语义。
     fn legacy_conn_at_version_13() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         // 逐个应用到 013,模拟 0.2.25 用户的既有数据库
@@ -101,7 +101,7 @@ mod tests {
     }
 
     #[test]
-    fn migration_014_defaults_on_upgraded_legacy_database() {
+    fn migration_015_defaults_on_upgraded_legacy_database() {
         let conn = legacy_conn_at_version_13();
         let now = crate::time_util::now_ts();
         // 升级写入一条 0.2.25 风格的定时任务与一条报告历史
@@ -123,8 +123,17 @@ mod tests {
         )
         .unwrap();
 
-        // 迁移 014 在上面的库上执行(整个 run 幂等,已是 13 → 只补 14)
+        // 迁移 014(通知渠道 options)+ 015(报告作者)在上面的库上执行
+        // (整个 run 幂等,已是 13 → 依次补 14 与 15)
         crate::db::init(&conn).unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            version,
+            crate::db::migrations::LATEST_VERSION,
+            "老库必须一路升到最新版本"
+        );
 
         let schedules = read_schedules(&conn).unwrap();
         assert_eq!(schedules.len(), 1);
@@ -829,6 +838,40 @@ mod author_dimension_tests {
         assert_eq!(corp.commit_data[0].commits.len(), 1);
         assert_eq!(corp.commit_data[0].commits[0].subject, "feat: corp");
         assert_eq!(home.commit_data[0].commits[0].subject, "feat: home");
+
+        // 质检 P2 复现:同一 email 的两种写法 + 分作者 → 只能有 1 个分组(1 份报告/1 条历史/1 次投递)
+        let same_email = parse_author_filter(
+            "custom",
+            &[
+                author("Alice", "alice@corp.com"),
+                author("", "alice@corp.com"),
+                author("Alice", "ALICE@corp.com"),
+            ],
+        )
+        .unwrap();
+        let split_same_email =
+            collect_report_groups(&db, &[project_id], &today, &today, &same_email, true, false)
+                .await
+                .unwrap();
+        assert_eq!(split_same_email.len(), 1, "同一个人只能出一份报告");
+        assert_eq!(
+            split_same_email[0].author.as_ref().unwrap().email,
+            "alice@corp.com"
+        );
+        assert_eq!(split_same_email[0].commit_data[0].commits.len(), 1);
+        // 关掉分作者时同样只是一份并集报告(不会因写法不同翻倍)
+        let union_same_email = collect_report_groups(
+            &db,
+            &[project_id],
+            &today,
+            &today,
+            &same_email,
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(union_same_email.len(), 1);
 
         // 选中作者在该范围内没有任何提交 → 空分组(调用方据此不写空报告)
         let nobody = parse_author_filter("custom", &[author("Nobody", "no@example.com")]).unwrap();

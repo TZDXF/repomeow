@@ -43,6 +43,26 @@ describe("isSameAuthor / uniqueAuthors", () => {
     ).toBe(false);
   });
 
+  it("同一 email 的两种写法算同一位作者(email 优先,name 仅展示)", () => {
+    // 质检 P2 复现输入:候选点选后手动补录「只填邮箱」→ 同一个人两种写法
+    expect(
+      isSameAuthor(
+        { name: "Alice", email: "alice@corp.com" },
+        { name: "", email: "alice@corp.com" },
+      ),
+    ).toBe(true);
+    expect(
+      isSameAuthor({ name: "Alice", email: "" }, { name: "Alice", email: "alice@corp.com" }),
+    ).toBe(false);
+    expect(
+      uniqueAuthors([
+        { name: "Alice", email: "alice@corp.com" },
+        { name: "", email: "alice@corp.com" },
+        { name: "alice", email: "ALICE@corp.com" },
+      ]),
+    ).toEqual([{ name: "Alice", email: "alice@corp.com" }]);
+  });
+
   it("去重保留首次出现顺序,丢弃空身份", () => {
     const list = uniqueAuthors([
       { name: "Alice", email: "alice@corp.com" },

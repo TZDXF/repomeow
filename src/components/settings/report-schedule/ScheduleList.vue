@@ -66,6 +66,7 @@ function authorLabel(s: ReportSchedule) {
     me: t("reportSchedule.authorMe"),
     all: t("reportSchedule.authorAll"),
     split: t("reportSchedule.authorSplitBadge"),
+    unset: t("reportSchedule.authorUnset"),
   });
 }
 

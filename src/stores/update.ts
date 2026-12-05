@@ -5,6 +5,7 @@ import { relaunch } from "@tauri-apps/plugin-process";
 import { getVersion } from "@tauri-apps/api/app";
 import { toast } from "vue-sonner";
 import { i18n } from "@/i18n";
+import { cmd } from "@/lib/tauri";
 
 export type UpdateStatus =
   | "idle"
@@ -95,6 +96,16 @@ export const useUpdateStore = defineStore("update", () => {
       if (result) {
         update.value = result;
         status.value = "available";
+        // 把该版本的更新日志推到已订阅「应用新版本」的通知渠道。
+        // 旁路:后端按版本号去重(同版本不重推),失败只记日志,
+        // 绝不影响下面的 toast、下载与安装流程
+        void cmd("notify_app_update", {
+          version: result.version,
+          currentVersion: result.currentVersion,
+          notes: result.body ?? "",
+        }).catch((e: unknown) => {
+          console.error("[update] 推送新版本更新日志失败:", e);
+        });
         toast.info(t("update.available", { version: result.version }), {
           action: {
             label: t("update.viewDetail"),
