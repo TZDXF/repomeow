@@ -81,9 +81,9 @@ pub fn run(conn: &Connection) -> AppResult<()> {
         conn.execute_batch(MIGRATION_014)?;
         conn.pragma_update(None, "user_version", 14)?;
     }
-    if version < 15 {
+    if version < LATEST_VERSION {
         conn.execute_batch(MIGRATION_015)?;
-        conn.pragma_update(None, "user_version", 15)?;
+        conn.pragma_update(None, "user_version", LATEST_VERSION)?;
     }
     Ok(())
 }
