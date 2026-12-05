@@ -1251,6 +1251,8 @@ export default {
     openInRustrover: "RustRover",
     explorer: "资源管理器",
     openInExplorer: "资源管理器",
+    finder: "访达",
+    openInFinder: "访达",
     terminal: "终端",
     openInTerminal: "终端",
     custom: {

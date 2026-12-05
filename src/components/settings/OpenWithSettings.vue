@@ -21,6 +21,7 @@ import {
   getEditorAvailability,
   isEditorUnavailable,
   isCustomOpenWithId,
+  openWithLabelKey,
   sortOpenWithOptions,
 } from "@/lib/open-with";
 import type { EditorAvailability, OpenWithOption } from "@/lib/open-with";
@@ -179,7 +180,7 @@ const customById = computed(
             icon-class="h-4 w-4 shrink-0"
           />
           <span class="min-w-0 flex-1 truncate text-sm font-medium">
-            {{ option.custom ? option.name : t(option.labelKey) }}
+            {{ option.custom ? option.name : t(openWithLabelKey(option)) }}
           </span>
           <Check v-if="store.defaultOpenWith === option.id" class="h-4 w-4 shrink-0 text-primary" />
         </button>
