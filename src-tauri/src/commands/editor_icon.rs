@@ -1,7 +1,13 @@
 //! 编辑器真实图标提取:Windows 解析 exe 内嵌图标资源(pelite 重组 ICO + ico 解码),
 //! macOS 解析 .app 包的 .icns(plist 读 CFBundleIconFile + icns 解码),统一缩放成
-//! 64px PNG 缓存到 <安装目录>/data/icons/<kind>.png,前端经 asset 协议展示。
+//! 64px PNG 缓存到 <数据目录>/data/icons/<kind>.png,再以 data URL 回给前端。
 //! 任何一步失败都返回 None,前端静默回退 lucide 通用图标。
+//!
+//! 为什么回 data URL 而不是文件路径:图标缓存位于应用数据目录,而 asset 协议的
+//! deny 清单(如 `**/.repomeow/**` 等)必须屏蔽该目录——前端把路径转成
+//! convertFileSrc 的结果会被 scope 拒绝、返回 403,<img> 随即触发 error 并
+//! 静默回退 lucide,用户侧表现为「只有文字没有图标」(TZD-184)。
+//! 图标是 64px 的小 PNG(通常几 KB),经 IPC 直传 base64 比放开数据目录安全得多。
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -105,7 +111,7 @@ fn icon_for_kind(
     None
 }
 
-/// 取全部打开方式的真实图标:kind id → PNG 绝对路径(提取失败为 null)
+/// 取全部打开方式的真实图标:kind id → `data:image/png;base64,…`(提取失败为 null)
 #[tauri::command]
 pub async fn get_editor_icons(db: State<'_, Db>) -> AppResult<HashMap<String, Option<String>>> {
     let dir = icons_dir();
@@ -139,10 +145,7 @@ fn extract_all(
     let mut result = HashMap::new();
     for kind in ALL_KINDS {
         let path = icon_for_kind(kind, &dir, &mut cache, &mut dirty);
-        result.insert(
-            kind_id(kind),
-            path.map(|p| p.to_string_lossy().into_owned()),
-        );
+        result.insert(kind_id(kind), path.and_then(|p| png_data_url(&p)));
     }
     (result, cache, dirty)
 }
@@ -482,6 +485,23 @@ fn extract_from_icns(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     Some((img.width(), img.height(), img.data().to_vec()))
 }
 
+/// PNG 文件 → `data:image/png;base64,…`。前端拿到 data URL 直接丢给 <img src>,
+/// 不走 asset 协议(该协议按 deny 清单屏蔽应用数据目录,见模块文档)。
+/// 读盘失败或文件过大时返回 None,前端回退 lucide 图标。
+fn png_data_url(path: &Path) -> Option<String> {
+    // 64px 图标实测在 1-8 KB 区间;上限防止异常文件(如误把巨大 icns 当 PNG 缓存)
+    const MAX_BYTES: u64 = 256 * 1024;
+    if std::fs::metadata(path).ok()?.len() > MAX_BYTES {
+        return None;
+    }
+    use base64::Engine as _;
+    let bytes = std::fs::read(path).ok()?;
+    Some(format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    ))
+}
+
 /// RGBA 像素缩放到 ICON_SIZE(源更小则不放大)并写 PNG
 fn write_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> AppResult<()> {
     let img = image::RgbaImage::from_raw(w, h, rgba.to_vec())
@@ -619,6 +639,44 @@ mod tests {
         assert_eq!(icon_file_from_info_plist(xml3), None);
     }
 
+    /// 端到端(仅 macOS):从 Finder 的 .icns 提图标 → 写 PNG → data URL,
+    /// 走完整链路验证「访达」这一项真的能出图。Finder 在所有 macOS 上都在,
+    /// 而用户报告的 macOS 列表正是「资源管理器 / VSCode / 终端」三项。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn extract_finder_icon_end_to_end() {
+        let bundle = Path::new("/System/Library/CoreServices/Finder.app");
+        let Some(icns) = icns_in_bundle(bundle) else {
+            // 极个别系统镜像可能没有该资源:不把环境差异当失败
+            return;
+        };
+        let (w, h, rgba) = extract_rgba(&icns).expect("Finder.icns 应能提取图标");
+        assert!(w > 0 && h > 0);
+        assert_eq!(rgba.len() as u64, u64::from(w) * u64::from(h) * 4);
+
+        let dir = std::env::temp_dir().join(format!(
+            "repomeow-finder-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("explorer.png");
+        write_png(&png, w, h, &rgba).unwrap();
+        let url = png_data_url(&png).expect("写出的 Finder 图标应能转 data URL");
+        assert!(url.starts_with("data:image/png;base64,"));
+        // 解码后必须是能再次解码的合法 PNG(不只是头部对)
+        use base64::Engine as _;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(url.strip_prefix("data:image/png;base64,").unwrap())
+            .unwrap();
+        let img = image::load_from_memory(&bytes).expect("data URL 载荷应是合法 PNG");
+        assert_eq!((img.width(), img.height()), (ICON_SIZE, ICON_SIZE));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// 端到端(仅 Windows):从系统 exe 提取真实图标,验证像素尺寸与 RGBA 长度
     #[cfg(windows)]
     #[test]
@@ -643,6 +701,45 @@ mod tests {
         write_png(&png, w, h, &rgba).unwrap();
         let decoded = image::open(&png).unwrap();
         assert_eq!((decoded.width(), decoded.height()), (ICON_SIZE, ICON_SIZE));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 图标回给前端的是 data URL 而不是文件路径。
+    /// 图标缓存落在应用数据目录,而 asset 协议的 deny 清单屏蔽该目录
+    /// (前端用 convertFileSrc 拿到的 asset URL 会被 403 拒绝、img 触发 error
+    /// 后静默回退 lucide,表现为「只有文字没有图标」),因此这里必须钉住
+    /// data URL 的输出形态,避免实现偷偷改回文件路径(TZD-184)。
+    #[test]
+    fn png_bytes_become_data_url() {
+        let dir = std::env::temp_dir().join(format!(
+            "repomeow-icon-url-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("t.png");
+        write_png(&png, 8, 8, &vec![255u8; 8 * 8 * 4]).unwrap();
+
+        let url = png_data_url(&png).expect("刚写的 PNG 应能转成 data URL");
+        assert!(
+            url.starts_with("data:image/png;base64,"),
+            "实际输出: {}",
+            &url[..url.len().min(32)]
+        );
+        // 前缀之后的载荷必须是可解码的 base64,且解回 PNG 头(89 50 4E 47)
+        use base64::Engine as _;
+        let payload = url.strip_prefix("data:image/png;base64,").unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(payload)
+            .expect("data URL 载荷必须是合法 base64");
+        assert_eq!(&decoded[..4], &[0x89, 0x50, 0x4E, 0x47]);
+        // 不含文件路径(前端根本不需要、也不该拿到本机路径)
+        assert!(!url.contains(dir.to_string_lossy().as_ref()));
+
+        assert!(png_data_url(&dir.join("missing.png")).is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 }

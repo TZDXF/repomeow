@@ -17,6 +17,7 @@ import {
   Zap,
 } from "@lucide/vue";
 import { commandIcon } from "@/lib/command-icons";
+import { isMacOS } from "@/lib/platform";
 import { cmd } from "@/lib/tauri";
 import type { CustomOpenWith, EditorKind, OpenWithId } from "@/types";
 
@@ -163,6 +164,19 @@ export const OPEN_WITH_OPTIONS: readonly BuiltInOpenWithOption[] = [
   },
 ] as const;
 
+/**
+ * 内置打开方式的名称键。macOS 上没有「资源管理器」这一概念,同一个入口就是访达(Finder),
+ * 名称必须随平台切换(i18n 键列表本身与平台无关,判定放在这里,三个展示点共用)。
+ */
+export function openWithLabelKey(option: BuiltInOpenWithOption, macOS = isMacOS()): string {
+  return option.kind === "explorer" && macOS ? "openWith.finder" : option.labelKey;
+}
+
+/** 内置打开方式的描述键,平台规则同 `openWithLabelKey`(项目操作菜单用它做菜单项文案)。 */
+export function openWithDescKey(option: BuiltInOpenWithOption, macOS = isMacOS()): string {
+  return option.kind === "explorer" && macOS ? "openWith.openInFinder" : option.descKey;
+}
+
 export function customOpenWithId(id: string): `custom:${string}` {
   return `custom:${id}`;
 }
@@ -234,12 +248,16 @@ export function getEditorAvailability(): Promise<EditorAvailability> {
   return availabilityPromise;
 }
 
-/** 编辑器真实图标:kind → 本机 PNG 缓存文件绝对路径(提取失败无该键或为 null) */
+/** 编辑器真实图标:kind → `data:image/png;base64,…`(提取失败无该键或为 null) */
 export type EditorIconMap = Record<string, string | null>;
 
 let iconsPromise: Promise<EditorIconMap> | null = null;
 
-/** 取编辑器真实图标(后端从本机 exe / .app 提取并缓存;失败返回空表,前端回退 lucide 图标) */
+/**
+ * 取编辑器真实图标(后端从本机 exe / .app 提取并缓存;失败返回空表,前端回退 lucide 图标)。
+ * 返回的是 data URL 而不是文件路径:图标缓存落在数据目录,而 asset 协议的 deny 清单
+ * 屏蔽了该目录,convertFileSrc 得到的 asset URL 会一律 403(详见后端 editor_icon.rs)。
+ */
 export function getEditorIcons(): Promise<EditorIconMap> {
   iconsPromise ??= cmd<EditorIconMap>("get_editor_icons").catch(() => ({}));
   return iconsPromise;

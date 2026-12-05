@@ -1451,6 +1451,8 @@ export default {
     openInRustrover: "RustRover",
     explorer: "Explorer",
     openInExplorer: "Explorer",
+    finder: "Finder",
+    openInFinder: "Finder",
     terminal: "Terminal",
     openInTerminal: "Terminal",
     custom: {
