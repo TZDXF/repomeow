@@ -57,7 +57,7 @@ fn probe_command(exe: &Path) -> Command {
         // 版本探测与工具自身的子进程(node → npm 等)沿用同一套候选目录,
         // 否则「找到了却拿不到版本」。候选目录只由继承 PATH 与登录 shell 结果组成;
         // 登录 shell 探针自身不走 probe_command,所以这里不会递归触发新探测。
-        if let Some(path) = probe_child_path() {
+        if let Some(path) = macos_child_path() {
             command.env("PATH", path);
         }
     }
@@ -138,9 +138,9 @@ fn probe_search_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// macOS 上给探测子进程用的 PATH:与 `probe_search_dirs` 同一套候选目录。
+/// macOS 上给子进程用的 PATH:与工具链检测使用同一套候选目录。
 #[cfg(target_os = "macos")]
-fn probe_child_path() -> Option<String> {
+pub(crate) fn macos_child_path() -> Option<String> {
     std::env::join_paths(probe_search_dirs())
         .ok()
         .map(|value| value.to_string_lossy().into_owned())
