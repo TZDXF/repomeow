@@ -186,6 +186,8 @@ pub enum ErrorCode {
     ReportBatchWeeklySpanExceeded,
     ReportBatchDailySpanExceeded,
     ReportTaskFailed,
+    /// 作者模式非法(非 me/all/custom,或 custom 未给出任何有效作者)
+    ReportInvalidAuthorMode,
 
     // ── 定时任务 ──────────────────────────────────────────────────────
     ScheduleNotFound,
@@ -366,6 +368,7 @@ impl ErrorCode {
             Self::ReportBatchWeeklySpanExceeded => "report_batch_weekly_span_exceeded",
             Self::ReportBatchDailySpanExceeded => "report_batch_daily_span_exceeded",
             Self::ReportTaskFailed => "report_task_failed",
+            Self::ReportInvalidAuthorMode => "invalid_author_mode",
             // 定时任务
             Self::ScheduleNotFound => "schedule_not_found",
             Self::SchedulerNoCommits => "scheduler_no_commits",

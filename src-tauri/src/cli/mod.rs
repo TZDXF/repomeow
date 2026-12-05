@@ -294,9 +294,15 @@ enum ReportCommands {
         /// 结束日期 YYYY-MM-DD;缺省今天
         #[arg(long)]
         date_to: Option<String>,
-        /// 提交作者范围:all 全部(默认)/ me 仅当前 git 用户
+        /// 提交作者范围:all 全部(默认)/ me 仅当前 git 用户 / custom 指定作者
         #[arg(long)]
         author_mode: Option<String>,
+        /// 指定作者(--author-mode custom):"姓名 <邮箱>"、"邮箱" 或 "姓名",可重复传入
+        #[arg(long = "author", value_name = "AUTHOR")]
+        authors: Vec<String>,
+        /// 按作者分别生成:每位作者各一份报告(仅 --author-mode custom 生效)
+        #[arg(long)]
+        split_by_author: bool,
         /// 报告语言:zh-CN(默认)/ en-US
         #[arg(long)]
         language: Option<String>,
@@ -976,6 +982,8 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
             date_from,
             date_to,
             author_mode,
+            authors,
+            split_by_author,
             language,
         }) => {
             generate_report_impl(
@@ -985,6 +993,8 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
                     date_from,
                     date_to,
                     author_mode,
+                    authors,
+                    split_by_author,
                     language,
                 },
                 None,

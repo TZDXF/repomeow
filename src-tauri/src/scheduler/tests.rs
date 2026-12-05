@@ -57,6 +57,19 @@ fn test_conn() -> rusqlite::Connection {
     conn
 }
 
+/// test_conn + 登记一个项目(id = 1),供分作者落库用例(报告明细有 projects 外键)
+fn test_conn_with_project() -> rusqlite::Connection {
+    let conn = test_conn();
+    let now = crate::time_util::now_ts();
+    conn.execute(
+        "INSERT INTO projects (id, path, name, description, created_at, updated_at)
+         VALUES (1, '/tmp/repomeow-scheduler-demo', 'demo1', '', ?1, ?1)",
+        rusqlite::params![now],
+    )
+    .unwrap();
+    conn
+}
+
 fn insert_schedule(conn: &rusqlite::Connection, id: &str) {
     conn.execute(
         "INSERT INTO report_schedules (id, name, enabled, report_type, project_ids,
@@ -190,4 +203,220 @@ fn delete_report_history_row_via_command_cascades_commits() {
         )
         .unwrap();
     assert_eq!(commit_count, 0, "report_commits 应随外键级联删除");
+}
+
+// ── 分作者定时任务:生成与落库链路(不构造 AppHandle,用注入的 stub AI)──
+
+use crate::commands::ai::ReportProjectCommits;
+use crate::commands::report::{parse_author_filter, ReportSchedule};
+use crate::models::{GitAuthor, GitCommitInfo};
+use crate::scheduler::{generate_schedule_reports, save_schedule_report};
+
+fn author(name: &str, email: &str) -> GitAuthor {
+    GitAuthor {
+        name: name.to_string(),
+        email: email.to_string(),
+    }
+}
+
+fn commit(subject: &str) -> GitCommitInfo {
+    GitCommitInfo {
+        hash: subject.to_string(),
+        author: "ignored".to_string(),
+        date: "2026-12-04 10:00:00".to_string(),
+        subject: subject.to_string(),
+    }
+}
+
+fn project_commits(pid: i64, commits: Vec<GitCommitInfo>) -> ReportProjectCommits {
+    ReportProjectCommits {
+        project_id: Some(pid),
+        project_name: format!("demo{pid}"),
+        project_description: String::new(),
+        commits,
+    }
+}
+
+fn split_schedule() -> ReportSchedule {
+    ReportSchedule {
+        id: "split".into(),
+        name: "分作者日报".into(),
+        enabled: true,
+        report_type: "daily".into(),
+        project_ids: vec![1],
+        tag_ids: vec![],
+        author_mode: "custom".into(),
+        authors: vec![
+            author("Alice", "alice@corp.com"),
+            author("Bob", "bob@corp.com"),
+        ],
+        split_by_author: true,
+        time_of_day: "09:00".into(),
+        weekdays_only: false,
+        chinese_workday_only: false,
+        previous_day: true,
+        weekly_workweek: true,
+        weekly_start_weekday: 1,
+        weekly_end_weekday: 5,
+        last_run_at: None,
+    }
+}
+
+/// 分作者生成:两位作者各一份正文,某一位 AI 失败只丢那一份。
+#[tokio::test]
+async fn split_schedule_generation_survives_single_author_failure() {
+    let groups = vec![
+        crate::commands::ai::ReportGroup {
+            author: Some(author("Alice", "alice@corp.com")),
+            commit_data: vec![project_commits(1, vec![commit("a1")])],
+        },
+        crate::commands::ai::ReportGroup {
+            author: Some(author("Bob", "bob@corp.com")),
+            commit_data: vec![project_commits(1, vec![commit("b1")])],
+        },
+    ];
+    let (generated, failures) =
+        generate_schedule_reports(groups, "分作者日报", "2026-12-03", "zh-CN", |prompt| {
+            Box::pin(async move {
+                if prompt.contains("b1") {
+                    // 模拟第二位作者的 AI 调用失败
+                    Err(crate::error::AppError::coded(
+                        crate::error::ErrorCode::AiRequestFailed,
+                        "stub failure",
+                    ))
+                } else {
+                    Ok(crate::ai::sdk::ChatOutput {
+                        text: "Alice 的日报正文".to_string(),
+                        usage: None,
+                    })
+                }
+            })
+        })
+        .await;
+    assert_eq!(generated.len(), 1, "失败的那一份不能连累另一份");
+    assert_eq!(failures.len(), 1);
+    assert_eq!(
+        generated[0].author.as_ref().unwrap().email,
+        "alice@corp.com"
+    );
+    assert!(generated[0].result.contains("Alice"));
+}
+
+/// 分作者落库:每份一条历史、history.authors 可辨识作者、split_by_author=1。
+#[test]
+fn split_schedule_saves_one_history_row_per_author() {
+    let conn = test_conn_with_project();
+    let db = crate::db::Db(std::sync::Mutex::new(conn));
+    let schedule = split_schedule();
+    let from = "2026-12-03";
+    for (email, text) in [
+        ("alice@corp.com", "Alice 正文"),
+        ("bob@corp.com", "Bob 正文"),
+    ] {
+        let report = crate::scheduler::GeneratedScheduleReport {
+            author: Some(author(email.split('@').next().unwrap(), email)),
+            commit_data: vec![project_commits(1, vec![commit(email)])],
+            result: text.to_string(),
+            usage: None,
+            duration_ms: 12,
+        };
+        save_schedule_report(
+            &db,
+            &schedule,
+            &report,
+            from,
+            from,
+            from,
+            "zh-CN",
+            "stub-model",
+            "分作者日报",
+        )
+        .unwrap();
+    }
+
+    let conn = db.0.lock().unwrap();
+    let rows: Vec<(i64, String, String, i64)> = conn
+        .prepare("SELECT id, author_mode, authors, split_by_author FROM report_history ORDER BY id")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 2, "两位作者 → 两条历史");
+    assert_eq!(rows[0].1, "custom");
+    assert!(rows[0].2.contains("alice@corp.com"));
+    assert!(rows[1].2.contains("bob@corp.com"));
+    assert_eq!(rows[0].3, 1);
+    assert_eq!(rows[1].3, 1);
+    // 每条历史各自一条提交明细
+    let commits: i64 = conn
+        .query_row("SELECT COUNT(*) FROM report_commits", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(commits, 2);
+    // 用量日志按份写入(2 份报告 → 2 条 report 用量)
+    let usage: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM ai_usage_log WHERE task_type = 'report'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(usage, 2);
+}
+
+/// 关闭分作者 + custom 多作者:仍是一条汇总历史(不按作者拆分)。
+#[test]
+fn summary_schedule_writes_single_history_row() {
+    let conn = test_conn_with_project();
+    let db = crate::db::Db(std::sync::Mutex::new(conn));
+    let mut schedule = split_schedule();
+    schedule.split_by_author = false;
+    let report = crate::scheduler::GeneratedScheduleReport {
+        author: None,
+        commit_data: vec![project_commits(1, vec![commit("a1"), commit("b1")])],
+        result: "汇总正文".to_string(),
+        usage: None,
+        duration_ms: 5,
+    };
+    save_schedule_report(
+        &db,
+        &schedule,
+        &report,
+        "2026-12-03",
+        "2026-12-03",
+        "2026-12-03",
+        "zh-CN",
+        "stub-model",
+        "汇总日报",
+    )
+    .unwrap();
+    let conn = db.0.lock().unwrap();
+    let (authors, split): (String, i64) = conn
+        .query_row(
+            "SELECT authors, split_by_author FROM report_history",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(authors, "", "汇总报告不记单个作者");
+    assert_eq!(split, 0);
+}
+
+/// 分作者配置解析:custom 空名单 → invalid_author_mode(不会静默当「所有人」)。
+#[test]
+fn split_schedule_rejects_empty_custom_authors() {
+    let mut schedule = split_schedule();
+    schedule.authors = Vec::new();
+    let err = parse_author_filter(&schedule.author_mode, &schedule.authors).unwrap_err();
+    assert_eq!(err.code(), "invalid_author_mode");
+    // 同一 email 的两种写法在定时任务里也只会算一位作者(1 份历史/1 次投递)
+    let merged = parse_author_filter(
+        "custom",
+        &[
+            author("Alice", "alice@corp.com"),
+            author("", "alice@corp.com"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(merged.split_authors().len(), 1);
 }

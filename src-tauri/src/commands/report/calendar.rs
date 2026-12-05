@@ -7,7 +7,7 @@ use tauri::State;
 
 use super::history::{
     collect_report_triples, count_commits_batch, load_report_commits_batch, map_detail_row,
-    resolve_project_names_batch, ReportHistoryDetail,
+    resolve_project_names_batch, ReportHistoryDetail, HISTORY_DETAIL_COLS,
 };
 use crate::db::Db;
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -248,11 +248,7 @@ pub fn get_reports_by_range_impl(
     );
 
     let sql = format!(
-        "SELECT id, project_ids, date_from, date_to, range_label,
-                author_mode, language, period_type, created_at, result
-         FROM report_history h
-         WHERE {}
-         ORDER BY h.created_at DESC",
+        "SELECT {HISTORY_DETAIL_COLS} FROM report_history h WHERE {} ORDER BY h.created_at DESC",
         conditions.join(" AND ")
     );
     let mut stmt = conn.prepare(&sql)?;

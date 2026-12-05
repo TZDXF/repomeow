@@ -13,12 +13,22 @@ repomeow-cli report generate -p <项目目录1>,<项目目录2> --period-type we
 
 # 指定时间范围/作者/语言
 repomeow-cli report generate -p <项目目录> --period-type daily --date-from 2026-09-01 --date-to 2026-09-15 --author-mode me --language zh-CN
+
+# 指定作者(可多位、可同名不同邮箱),按作者各出一份报告
+repomeow-cli report generate -p <项目目录> --period-type daily --author-mode custom \
+  --author "Alice <alice@corp.com>" --author "Bob <bob@example.com>" --split-by-author
+
+# 指定作者但合并成一份汇总报告
+repomeow-cli report generate -p <项目目录> --period-type daily --author-mode custom \
+  --author "Alice <alice@corp.com>" --author "Bob <bob@example.com>"
 ```
 
 参数:
 
 - `--period-type`:`daily`(日报,缺省范围=今天)/ `weekly`(周报,缺省范围=最近 7 天)。
-- `--author-mode`:`all` 全部提交(默认)/ `me` 仅当前 git 用户。
+- `--author-mode`:`all` 全部提交(默认)/ `me` 仅当前 git 用户 / `custom` 指定作者(配合 `--author`,至少一位)。
+- `--author`:指定作者,可重复;`姓名 <邮箱>` / `邮箱` / `姓名`。email 非空时按 email 精确匹配(同名不同邮箱是两位作者);只有姓名时按姓名匹配。
+- `--split-by-author`:按作者分别生成,每位作者一份报告(仅 `custom` 生效;关掉即一份覆盖所选作者并集的汇总报告)。输出新增 `reports` 数组,每份含自己的 `historyId` 与 `author`。
 - `--language`:`zh-CN`(默认)/ `en-US`。
 
 ## 报告历史

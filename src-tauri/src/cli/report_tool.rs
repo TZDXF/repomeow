@@ -1,6 +1,7 @@
 use serde_json::{json, Value};
 
-use crate::commands::ai::{cli_generate_and_save_report, GenerateAndSaveReportRequest};
+use crate::commands::ai::{cli_generate_and_save_reports, GenerateAndSaveReportRequest};
+use crate::commands::report::parse_author_spec;
 
 use super::types::GenerateReportInput;
 use super::util::{data_root_or_default, open_db, resolve_project_id, truncate_text, ToolFailure};
@@ -57,21 +58,36 @@ pub(super) async fn generate_report_impl(
     } else {
         date_from.clone()
     };
-    let author_mode = match input
+    // 作者模式:all / me 语义与序列化保持不变;custom 需要 --author 至少一位
+    let raw_author_mode = input
         .author_mode
         .as_deref()
         .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
+        .filter(|value| !value.is_empty());
+    let author_mode = match raw_author_mode {
         None | Some("all") => "all",
         Some("me") => "me",
+        Some("custom") => "custom",
         Some(_) => {
             return Err(ToolFailure::new(
                 "invalid_author_mode",
-                "authorMode 必须是 all 或 me",
+                "authorMode 必须是 all、me 或 custom",
             ));
         }
     };
+    let authors: Vec<crate::models::GitAuthor> = input
+        .authors
+        .iter()
+        .filter_map(|raw| parse_author_spec(raw))
+        .collect();
+    if author_mode == "custom" && authors.is_empty() {
+        return Err(ToolFailure::new(
+            "invalid_author_mode",
+            "authorMode=custom 需要至少一个 --author(格式:\"姓名 <邮箱>\" / \"邮箱\" / \"姓名\")",
+        ));
+    }
+    // 分作者只对指定作者生效;me/all 保持单份汇总报告
+    let split_by_author = input.split_by_author && author_mode == "custom";
     let language = match input
         .language
         .as_deref()
@@ -116,35 +132,64 @@ pub(super) async fn generate_report_impl(
         date_to,
         range_label: range_label.clone(),
         author_mode: author_mode.to_string(),
+        authors: authors.clone(),
+        split_by_author,
         language: language.to_string(),
         period_type: period_type.to_string(),
     };
-    let Some(report) = cli_generate_and_save_report(&data_root, &db, &request)
+    let reports = cli_generate_and_save_reports(&data_root, &db, &request)
         .await
-        .map_err(|error| ToolFailure::from_app("生成报告失败", error))?
-    else {
+        .map_err(|error| ToolFailure::from_app("生成报告失败", error))?;
+    let Some(first) = reports.first() else {
         return Ok(json!({
             "generated": false,
             "rangeLabel": range_label,
             "message": "所选时间范围内没有提交记录,未生成报告。",
         }));
     };
-    let (result, result_truncated) = truncate_text(&report.result, REPORT_RESULT_MAX_BYTES);
-    Ok(json!({
-        "generated": true,
-        "historyId": report.history_id,
-        "rangeLabel": range_label,
-        "result": result,
-        "resultTruncated": result_truncated,
-        "projects": report
+    // 单份报告保持原有输出结构(historyId/result/projects 仍是首份),
+    // 分作者时额外给出 reports 数组,每份带自己的 historyId 与作者身份
+    let (result, result_truncated) = truncate_text(&first.result, REPORT_RESULT_MAX_BYTES);
+    let project_summary = |report: &crate::commands::ai::GeneratedReport| -> Value {
+        json!(report
             .commit_data
             .iter()
             .map(|project| json!({
                 "name": project.project_name,
                 "commits": project.commits.len(),
             }))
-            .collect::<Vec<_>>(),
-    }))
+            .collect::<Vec<_>>())
+    };
+    let mut payload = json!({
+        "generated": true,
+        "historyId": first.history_id,
+        "rangeLabel": range_label,
+        "result": result,
+        "resultTruncated": result_truncated,
+        "projects": project_summary(first),
+    });
+    if reports.len() > 1 || request.split_by_author {
+        payload["reports"] = json!(reports
+            .iter()
+            .map(|report| {
+                let (text, truncated) = truncate_text(&report.result, REPORT_RESULT_MAX_BYTES);
+                let mut item = json!({
+                    "historyId": report.history_id,
+                    "result": text,
+                    "resultTruncated": truncated,
+                    "projects": project_summary(report),
+                });
+                if let Some(author) = &report.author {
+                    item["author"] = json!({
+                        "name": author.name,
+                        "email": author.email,
+                    });
+                }
+                item
+            })
+            .collect::<Vec<_>>());
+    }
+    Ok(payload)
 }
 
 // ── 报告历史与调度管理 ─────────────────────────────────────────────────

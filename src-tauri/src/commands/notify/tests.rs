@@ -1452,10 +1452,26 @@ fn qq_providers_parse_success_and_failure() {
 
 #[test]
 fn migration_014_adds_options_to_existing_database() {
-    // 用 013 的原始 SQL 造一个 user_version = 13 的旧库
-    const MIGRATION_013: &str = include_str!("../../../migrations/013_notify_channels.sql");
+    // 用 001~013 的原始 SQL 造一个 user_version = 13 的完整旧库
+    // (后续迁移会碰 report_history 等表,半个 schema 的老库不是真实升级路径)
     let conn = Connection::open_in_memory().unwrap();
-    conn.execute_batch(MIGRATION_013).unwrap();
+    for sql in [
+        include_str!("../../../migrations/001_init.sql"),
+        include_str!("../../../migrations/002_favorite.sql"),
+        include_str!("../../../migrations/003_pinned_commands.sql"),
+        include_str!("../../../migrations/004_git_account_token_invalid.sql"),
+        include_str!("../../../migrations/005_auto_pull.sql"),
+        include_str!("../../../migrations/006_schedule_tag_ids.sql"),
+        include_str!("../../../migrations/007_daily_previous_day.sql"),
+        include_str!("../../../migrations/008_wiki_auto_update.sql"),
+        include_str!("../../../migrations/009_ai_usage_log.sql"),
+        include_str!("../../../migrations/010_ai_usage_cached_tokens.sql"),
+        include_str!("../../../migrations/011_system_schedules.sql"),
+        include_str!("../../../migrations/012_chat_history.sql"),
+        include_str!("../../../migrations/013_notify_channels.sql"),
+    ] {
+        conn.execute_batch(sql).unwrap();
+    }
     conn.pragma_update(None, "user_version", 13).unwrap();
     conn.execute(
         "INSERT INTO notify_channels (id, name, kind, webhook_url, secret, enabled, events,
@@ -1465,11 +1481,12 @@ fn migration_014_adds_options_to_existing_database() {
     )
     .unwrap();
 
-    crate::db::migrations::run(&conn).expect("13 → 14 迁移应成功");
+    // 迁移 014 = 通知渠道 options,015 = 报告作者维度;老库一路升到最新版本
+    crate::db::migrations::run(&conn).expect("13 → 最新版本迁移应成功");
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, crate::db::migrations::LATEST_VERSION);
     // 旧渠道数据不变,options 取默认 '{}'
     let (name, secret, options): (String, String, String) = conn
         .query_row(
@@ -1489,7 +1506,7 @@ fn migration_014_adds_options_to_existing_database() {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 14);
+    assert_eq!(version, crate::db::migrations::LATEST_VERSION);
 }
 
 // ── 脱敏 ───────────────────────────────────────────────────────────────

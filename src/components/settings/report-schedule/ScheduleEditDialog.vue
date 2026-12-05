@@ -21,7 +21,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import ScrollArea from "@/components/common/ScrollArea.vue";
+import { Switch } from "@/components/ui/switch";
 import { TimeField } from "@/components/ui/time-field";
+import ReportAuthorPicker from "@/components/report/ReportAuthorPicker.vue";
 import ReportProjectSelector from "@/components/report/ReportProjectSelector.vue";
 import TagCheckList from "@/components/tags/TagCheckList.vue";
 import {
@@ -32,9 +34,11 @@ import {
   weekdayShortNames,
   type ScheduleFormState,
 } from "@/composables/report-schedule/schedule-utils";
+import { listReportAuthors } from "@/lib/ai";
+import { formatDate } from "@/lib/format";
 import { useProjectsStore } from "@/stores/projects";
 import { useTagsStore } from "@/stores/tags";
-import type { ReportSchedule } from "@/types";
+import type { ReportAuthorCandidate, ReportSchedule } from "@/types";
 
 /** 定时报告 新建/编辑 对话框:只负责表单与校验,持久化由父组件经 submit 事件完成 */
 const props = defineProps<{ editing: ReportSchedule | null }>(),
@@ -46,7 +50,49 @@ const props = defineProps<{ editing: ReportSchedule | null }>(),
   form = ref<ScheduleFormState>(createEmptyScheduleForm()),
   /** 周一~周日的本地化短标签(浏览器 Intl,避免 i18n 数组不可靠);2024-01-01 是周一 */
   weekdayNames = computed(() => weekdayShortNames(locale.value)),
-  activeProjects = computed(() => projectStore.projects.filter((p) => !p.archived_at));
+  activeProjects = computed(() => projectStore.projects.filter((p) => !p.archived_at)),
+  /** 定时任务的作者候选:时间范围在保存时才知道,这里用最近 30 天做选人参考 */
+  authorCandidates = ref<ReportAuthorCandidate[]>([]),
+  loadingAuthors = ref(false);
+let authorsToken = 0;
+
+/** 候选作者来自「任务覆盖项目最近 30 天」的提交;未选项目时用全部未归档项目 */
+async function loadAuthors() {
+  const ids = form.value.projectIds,
+    token = ++authorsToken,
+    today = new Date(),
+    from = new Date(today);
+  from.setDate(from.getDate() - 30);
+  loadingAuthors.value = true;
+  try {
+    const candidates = await listReportAuthors({
+      projectIds: ids,
+      dateFrom: formatDate(from),
+      dateTo: formatDate(today),
+    });
+    if (token === authorsToken) {
+      authorCandidates.value = candidates;
+    }
+  } catch {
+    if (token === authorsToken) {
+      authorCandidates.value = [];
+    }
+  } finally {
+    if (token === authorsToken) {
+      loadingAuthors.value = false;
+    }
+  }
+}
+
+// 指定作者模式下,项目范围变化会改变候选来源;打开弹窗时也拉一次
+watch(
+  () => [open.value, form.value.authorMode, form.value.projectIds.join(",")].join("|"),
+  () => {
+    if (open.value && form.value.authorMode === "custom") {
+      void loadAuthors();
+    }
+  },
+);
 
 // 每次打开时重建表单;关键词/筛选标签等临时筛选状态随对话框卸载自动重置
 watch(open, (isOpen) => {
@@ -267,7 +313,7 @@ function submit() {
             <!-- author -->
             <div class="flex flex-col gap-1.5">
               <label class="text-sm font-medium">{{ t("reportSchedule.authorLabel") }}</label>
-              <div class="flex gap-1.5">
+              <div class="flex flex-wrap gap-1.5">
                 <Button
                   size="sm"
                   class="h-7 text-xs"
@@ -284,7 +330,41 @@ function submit() {
                 >
                   {{ t("reportSchedule.authorAll") }}
                 </Button>
+                <Button
+                  size="sm"
+                  class="h-7 text-xs"
+                  :variant="form.authorMode === 'custom' ? 'default' : 'outline'"
+                  @click="form.authorMode = 'custom'"
+                >
+                  {{ t("reportSchedule.authorCustom") }}
+                </Button>
               </div>
+
+              <template v-if="form.authorMode === 'custom'">
+                <ReportAuthorPicker
+                  v-model="form.authors"
+                  :candidates="authorCandidates"
+                  :loading="loadingAuthors"
+                />
+                <label class="flex items-start gap-2 text-xs">
+                  <Switch
+                    :model-value="form.splitByAuthor"
+                    :disabled="form.authors.length < 2"
+                    class="mt-0.5 shrink-0"
+                    @update:model-value="form.splitByAuthor = $event === true"
+                  />
+                  <span class="flex flex-col">
+                    <span class="font-medium">{{ t("reportSchedule.authorSplit") }}</span>
+                    <span class="text-[11px] text-muted-foreground">
+                      {{
+                        form.authors.length < 2
+                          ? t("reportSchedule.authorSplitNeedTwo")
+                          : t("reportSchedule.authorSplitHint", { count: form.authors.length })
+                      }}
+                    </span>
+                  </span>
+                </label>
+              </template>
             </div>
           </div>
         </ScrollArea>

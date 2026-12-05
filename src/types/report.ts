@@ -18,6 +18,23 @@ export interface WorkWeekRanges {
   lastWeek: WorkWeekRange;
 }
 
+/** 提交作者身份(name + email);email 为空表示仅按姓名匹配 */
+export interface GitAuthor {
+  name: string;
+  email: string;
+}
+
+/** 提交作者范围:me 仅自己 / all 所有人 / custom 指定作者(配合 authors) */
+export type ReportAuthorMode = "me" | "all" | "custom";
+
+/** 「指定作者」候选:所选项目在时间范围内实际提交过的作者 */
+export interface ReportAuthorCandidate {
+  name: string;
+  email: string;
+  /** 时间范围内的提交数(驱动排序与提示) */
+  commitCount: number;
+}
+
 /** 报告历史列表项 */
 export interface ReportHistoryItem {
   id: number;
@@ -25,7 +42,11 @@ export interface ReportHistoryItem {
   dateFrom: string;
   dateTo: string;
   rangeLabel: string;
-  authorMode: string;
+  authorMode: ReportAuthorMode;
+  /** 本份报告覆盖的作者(custom 模式的作者集合;me/all 为空) */
+  authors: GitAuthor[];
+  /** 是否按作者分别生成(分作者时同一批次会有多条历史) */
+  splitByAuthor: boolean;
   language: string;
   periodType: ReportPeriodType;
   createdAt: number;
@@ -40,7 +61,9 @@ export interface ReportHistoryDetail {
   dateFrom: string;
   dateTo: string;
   rangeLabel: string;
-  authorMode: string;
+  authorMode: ReportAuthorMode;
+  authors: GitAuthor[];
+  splitByAuthor: boolean;
   language: string;
   periodType: ReportPeriodType;
   createdAt: number;
@@ -76,7 +99,12 @@ export interface ReportSchedule {
   projectIds: number[];
   /** 按标签动态包含:执行时反查带有任一选中标签的未归档项目,与 projectIds 取并集 */
   tagIds: number[];
-  authorMode: "me" | "all";
+  /** 提交作者范围;custom 时按 authors 指定多位作者 */
+  authorMode: ReportAuthorMode;
+  /** 「指定作者」模式的作者集合 */
+  authors: GitAuthor[];
+  /** 按作者分别生成:N 位作者 → N 份报告 / N 条历史 / N 次通知 */
+  splitByAuthor: boolean;
   timeOfDay: string;
   /** 日报:仅周一~周五 */
   weekdaysOnly: boolean;

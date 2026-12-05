@@ -16,6 +16,11 @@ const MIGRATION_011: &str = include_str!("../../migrations/011_system_schedules.
 const MIGRATION_012: &str = include_str!("../../migrations/012_chat_history.sql");
 const MIGRATION_013: &str = include_str!("../../migrations/013_notify_channels.sql");
 const MIGRATION_014: &str = include_str!("../../migrations/014_notify_channel_options.sql");
+const MIGRATION_015: &str = include_str!("../../migrations/015_report_authors.sql");
+
+/// 当前 schema 版本(= 最新迁移编号)。测试与「老库升级」断言引用这个常量,
+/// 新增迁移时只需改这里与下面的迁移块,不用逐个改测试里的裸数字。
+pub const LATEST_VERSION: i64 = 15;
 
 /// 按 PRAGMA user_version 顺序应用迁移,保证幂等
 pub fn run(conn: &Connection) -> AppResult<()> {
@@ -75,6 +80,10 @@ pub fn run(conn: &Connection) -> AppResult<()> {
     if version < 14 {
         conn.execute_batch(MIGRATION_014)?;
         conn.pragma_update(None, "user_version", 14)?;
+    }
+    if version < LATEST_VERSION {
+        conn.execute_batch(MIGRATION_015)?;
+        conn.pragma_update(None, "user_version", LATEST_VERSION)?;
     }
     Ok(())
 }
