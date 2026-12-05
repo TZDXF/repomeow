@@ -1227,28 +1227,172 @@ export default {
   notifyChannel: {
     title: "Notification channels",
     description:
-      "Push project code updates, wiki updates, new releases and daily/weekly reports to Feishu groups",
+      "Push tracked code updates, wiki updates, new releases and daily/weekly reports to 12 channel types, including WeCom, DingTalk, Feishu, WeChat and QQ",
     create: "New channel",
     edit: "Edit channel",
     delete: "Delete channel",
     deleteConfirm: "Delete this notification channel?",
     empty: "No notification channels yet",
     nameLabel: "Channel name",
-    namePlaceholder: "Optional, falls back to a default name",
+    namePlaceholder: "Optional, falls back to the channel type name",
     kindLabel: "Channel type",
-    kindFeishu: "Feishu custom bot",
-    kindHint:
-      "Create one in the Feishu group under Settings → Bots → Add bot → Custom bot, then paste its webhook URL here.",
+    kindUnknown: "Unknown channel",
+    kindUnknownHint:
+      "This channel type is not supported by this build; pick another type and save.",
+    kindNames: {
+      feishu: "Feishu custom bot",
+      wecom: "WeCom group bot",
+      dingtalk: "DingTalk custom bot",
+      wechat: "WeChat (third-party relay)",
+      qq: "QQ (OneBot / relay)",
+      telegram: "Telegram bot",
+      slack: "Slack incoming webhook",
+      discord: "Discord webhook",
+      bark: "Bark (iOS)",
+      ntfy: "ntfy",
+      gotify: "Gotify",
+      generic: "Custom webhook",
+    },
+    kindHints: {
+      feishu:
+        "Create one in the Feishu group under Settings → Bots → Add bot → Custom bot, then paste its webhook URL here.",
+      wecom:
+        "Create one in the WeCom group under Group settings → Group bots → Add, then paste its webhook URL; group chats only, no personal WeChat support.",
+      dingtalk:
+        "Create one in the DingTalk group under Group settings → Smart group assistant → Add bot → Custom, then paste the webhook; if signing is enabled, put the secret below.",
+      wechat:
+        "Personal WeChat accounts have no official push API. Messages go through a third-party relay (Server酱 Turbo / PushPlus / WxPusher) and its servers see the content; decide for yourself whether that is acceptable.",
+      qq: "QQ has no official push API suitable for a desktop app. This supports a self-hosted OneBot v11 HTTP endpoint (NapCat, Lagrange, ...) or the Qmsg酱 relay; messages pass through that implementation.",
+      telegram:
+        "Create a bot with {'@'}BotFather for its token, then add it to the target group or message it once; chatId accepts {'@'}channelusername or a numeric ID.",
+      slack:
+        "Create an Incoming Webhook in your Slack app and paste the URL; content is sent as plain text, and Slack's Markdown dialect differs from the report body.",
+      discord:
+        "Create one under Channel settings → Integrations → Webhooks and paste the URL; a single message is capped at 2000 characters and gets truncated.",
+      bark: "Install Bark on your iPhone and copy the device key from its home screen; delivery uses the official Bark server (self-hosted Bark is not configurable here).",
+      ntfy: "Subscribe to a topic on ntfy.sh or your own server and enter that topic; set server for a self-hosted instance.",
+      gotify: "Create an application in Gotify for its token, then enter the server root URL.",
+      generic:
+        "Your own service receives RepoMeow's unified JSON body (event / title / markdown / at); use it for n8n or a custom gateway.",
+    },
     webhookLabel: "Webhook URL",
-    webhookPlaceholder: "https://open.feishu.cn/open-apis/bot/v2/hook/…",
     webhookInvalid: "Enter a full webhook URL starting with http(s)://",
     webhookFeishuOk: "Recognized as a Feishu custom bot URL",
-    secretLabel: "Signing secret",
-    secretPlaceholder: "Optional, required when signature verification is on",
+    webhookPlaceholder: {
+      feishu: "https://open.feishu.cn/open-apis/bot/v2/hook/…",
+      wecom: "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…",
+      dingtalk: "https://oapi.dingtalk.com/robot/send?access_token=…",
+      qq: "http://127.0.0.1:3000",
+      slack: "https://hooks.slack.com/services/…",
+      discord: "https://discord.com/api/webhooks/…",
+      generic: "https://your-service.example.com/repomeow",
+    },
     secretConfigured: "Already set ({preview}), leave empty to keep it",
-    secretHint:
-      "Copy the secret after choosing Signature verification in the bot security settings. The secret and webhook stay on this machine and are never echoed or logged.",
-    clearSecret: "Clear the saved secret",
+    clearSecret: "Clear the saved credential",
+    secretSet: "Credential set",
+    secret: {
+      feishu: {
+        label: "Signing secret",
+        hint: "Copy the secret after choosing Signature verification in the bot security settings; it stays on this machine and is never echoed or logged.",
+        placeholder: "Optional, required when signature verification is on",
+      },
+      dingtalk: {
+        label: "Signing secret",
+        hint: "Copy the secret (starting with SEC) after choosing Signing in the bot security settings; DingTalk signs differently from Feishu, just paste it here.",
+        placeholder: "Optional, required when signing is on",
+      },
+      wechat: {
+        label: "Relay credential",
+        hint: "Server酱 uses SendKey, PushPlus uses a token, WxPusher uses an appToken; it stays on this machine and is never echoed or logged.",
+        placeholder: "Server酱 SendKey / PushPlus token / WxPusher appToken",
+      },
+      qq: {
+        label: "Credential",
+        hint: "The OneBot access token (leave empty when auth is off), or the Qmsg酱 key; it stays on this machine and is never echoed or logged.",
+        placeholder: "OneBot access token or Qmsg酱 key",
+      },
+      telegram: {
+        label: "Bot token",
+        hint: "Get it from {'@'}BotFather (like 123456:ABC-DEF…); it stays on this machine and is never echoed or logged.",
+        placeholder: "123456:ABC-DEF…",
+      },
+      bark: {
+        label: "Device key",
+        hint: "The device key on the Bark home screen; it can push to your device, keep it private.",
+        placeholder: "Bark device key",
+      },
+      gotify: {
+        label: "Application token",
+        hint: "The token of a Gotify application (sent as X-Gotify-Key); it stays on this machine and is never echoed or logged.",
+        placeholder: "Gotify application token",
+      },
+      generic: {
+        label: "Bearer token",
+        hint: "Optional: when set, requests carry Authorization: Bearer <token> for simple auth on your own service.",
+        placeholder: "Optional Bearer token for your service",
+      },
+    },
+    option: {
+      wechat: { provider: "Relay service", uids: "Recipient UIDs" },
+      qq: { provider: "Connection", targetType: "Target type", targetId: "Group / QQ number" },
+      telegram: { chatId: "Chat ID" },
+      ntfy: { topic: "Topic", server: "Server URL" },
+      gotify: { server: "Server URL" },
+    },
+    optionPlaceholders: {
+      wechat: { uids: "UID1,UID2 (required for WxPusher)" },
+      qq: { targetId: "OneBot: required, numeric; Qmsg: empty = default receiver" },
+      telegram: { chatId: "{'@'}channelusername or numeric ID" },
+      ntfy: { topic: "repomeow-alerts", server: "Optional, defaults to https://ntfy.sh" },
+      gotify: { server: "https://gotify.example.com" },
+    },
+    optionHints: {
+      wechat: {
+        provider:
+          "All three relays hand the message to their own servers; personal WeChat has no official API and no official support is claimed.",
+        uids: "WxPusher only: copy UIDs from its console, comma-separated, at least one.",
+      },
+      qq: {
+        provider:
+          "OneBot requires you to run NapCat / Lagrange and enable its HTTP endpoint; Qmsg酱 is a third-party relay.",
+        targetType:
+          "Group messages go to a group number, private ones to a QQ number; required for OneBot.",
+        targetId:
+          "OneBot requires a numeric id; Qmsg may leave it empty to use the receiver bound to the key.",
+      },
+      telegram: {
+        chatId:
+          "The bot must be in the group or have been messaged once, otherwise you get 400/403.",
+      },
+      ntfy: {
+        topic: "Messages go to <server>/<topic>; subscribe to the same topic on your phone.",
+        server: "Set the root URL for a self-hosted ntfy; leave empty to use the public server.",
+      },
+      gotify: { server: "Gotify server root URL, without /message." },
+    },
+    choices: {
+      serverchan: "Server酱 Turbo",
+      pushplus: "PushPlus",
+      wxpusher: "WxPusher",
+      onebot: "OneBot v11 (self-hosted)",
+      qmsg: "Qmsg酱 (relay)",
+      group: "Group message",
+      private: "Private message",
+    },
+    error: {
+      kindUnknown: "Unsupported channel type",
+      optionRequired: "Fill in the required settings for this channel",
+      providerRequired: "Choose the relay service / connection",
+      targetTypeRequired: "Choose the target type",
+      chatIdRequired: "Enter the Telegram chat ID",
+      topicRequired: "Enter the ntfy topic",
+      serverRequired: "Enter the server URL",
+      serverInvalid: "The server URL must be a full http(s):// address",
+      uidsRequired: "WxPusher needs at least one recipient UID",
+      targetIdRequired: "OneBot needs a numeric group / QQ number",
+      targetIdDigits: "The group / QQ number must be numeric",
+      credentialRequired: "Enter the credential for this channel",
+    },
     eventsLabel: "Content to push",
     eventGitUpdate: "Project code updates",
     eventGitUpdateHint:
@@ -1264,9 +1408,8 @@ export default {
     eventsRequired: "Select at least one content type",
     enabled: "Enabled",
     disabled: "Disabled",
-    signed: "Signed",
     test: "Send test",
-    testSuccess: "Test message sent, check the group",
+    testSuccess: "Test message sent, check the target channel",
     testFailed: "Test send failed: {error}",
     saved: "Saved",
     saveFailed: "Failed to save",

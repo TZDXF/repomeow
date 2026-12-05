@@ -15,6 +15,7 @@ const MIGRATION_010: &str = include_str!("../../migrations/010_ai_usage_cached_t
 const MIGRATION_011: &str = include_str!("../../migrations/011_system_schedules.sql");
 const MIGRATION_012: &str = include_str!("../../migrations/012_chat_history.sql");
 const MIGRATION_013: &str = include_str!("../../migrations/013_notify_channels.sql");
+const MIGRATION_014: &str = include_str!("../../migrations/014_notify_channel_options.sql");
 
 /// 按 PRAGMA user_version 顺序应用迁移,保证幂等
 pub fn run(conn: &Connection) -> AppResult<()> {
@@ -70,6 +71,10 @@ pub fn run(conn: &Connection) -> AppResult<()> {
     if version < 13 {
         conn.execute_batch(MIGRATION_013)?;
         conn.pragma_update(None, "user_version", 13)?;
+    }
+    if version < 14 {
+        conn.execute_batch(MIGRATION_014)?;
+        conn.pragma_update(None, "user_version", 14)?;
     }
     Ok(())
 }

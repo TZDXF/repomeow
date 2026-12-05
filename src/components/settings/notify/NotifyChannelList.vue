@@ -3,7 +3,8 @@ import { useI18n } from "vue-i18n";
 import { FlaskConical, Loader2, Pencil, Power, PowerOff, Trash2 } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { eventLabelKey, maskWebhookUrl } from "@/lib/notify";
+import { kindDescriptor } from "@/lib/notifyChannels";
+import { channelSummary, eventLabelKey, hasSecretField } from "@/lib/notify";
 import type { NotifyChannel } from "@/types";
 
 /** 通知渠道列表:展示配置摘要,发出启停/编辑/删除/测试发送事件(不直接改数据) */
@@ -24,19 +25,25 @@ const { t } = useI18n();
       <div class="min-w-0 flex-1">
         <div class="flex items-center gap-2">
           <span class="truncate text-sm font-medium">{{ c.name }}</span>
-          <Badge variant="outline" class="text-[11px]">{{ t("notifyChannel.kindFeishu") }}</Badge>
+          <Badge variant="outline" class="text-[11px]">
+            {{ t(kindDescriptor(c.kind).labelKey) }}
+          </Badge>
           <Badge :variant="c.enabled ? 'default' : 'secondary'" class="text-[11px]">
             {{ c.enabled ? t("notifyChannel.enabled") : t("notifyChannel.disabled") }}
           </Badge>
-          <Badge v-if="c.secretSet" variant="secondary" class="text-[11px]">
-            {{ t("notifyChannel.signed") }}
+          <Badge
+            v-if="hasSecretField(c.kind) && c.secretSet"
+            variant="secondary"
+            class="text-[11px]"
+          >
+            {{ t("notifyChannel.secretSet") }}
           </Badge>
         </div>
         <div
           class="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground"
         >
-          <span class="max-w-64 truncate font-mono" :title="maskWebhookUrl(c.webhookUrl)">
-            {{ maskWebhookUrl(c.webhookUrl) }}
+          <span class="max-w-64 truncate font-mono" :title="channelSummary(c)">
+            {{ channelSummary(c) }}
           </span>
           <span v-for="event in c.events" :key="event">{{ t(eventLabelKey(event)) }}</span>
           <span v-if="!c.events.length" class="text-destructive">
