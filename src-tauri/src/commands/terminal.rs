@@ -294,11 +294,20 @@ fn spawn_err(e: impl std::fmt::Display) -> AppError {
 /// 所有会话均通过 PTY 拉起,保证子进程检测到 TTY 并启用交互能力。
 fn launch_session(app: &AppHandle, spec: &SessionSpec) -> AppResult<Launched> {
     let shell = spec.shell.unwrap_or_else(|| resolve_shell(app));
+    launch_pty(build_session_pty_command(shell, spec))
+}
+
+fn build_session_pty_command(shell: ShellKind, spec: &SessionSpec) -> CommandBuilder {
     let mut cmd = if spec.interactive {
         build_interactive_pty_command(shell, &spec.cwd)
     } else {
         build_command_pty_command(shell, &spec.command, &spec.cwd)
     };
+    // Finder/Dock 启动的进程只有系统 PATH,用登录 shell 的 PATH 补全 PTY 环境。
+    #[cfg(target_os = "macos")]
+    if let Some(path) = crate::commands::toolchain::macos_child_path() {
+        cmd.env("PATH", path);
+    }
     // CommandBuilder 在 Windows 构造时已实时读取注册表环境;显式 JAVA_HOME 最后覆盖。
     if let Some(home) = spec
         .java_home
@@ -308,7 +317,7 @@ fn launch_session(app: &AppHandle, spec: &SessionSpec) -> AppResult<Launched> {
     {
         cmd.env("JAVA_HOME", home.replace('"', ""));
     }
-    launch_pty(cmd)
+    cmd
 }
 
 /// 独立于 AppHandle 的 PTY 启动路径,便于对真实子进程交互做回归验证。
@@ -612,7 +621,8 @@ fn register_launch(
 /// 在项目内置终端执行命令。
 /// cwd 缺省为项目根 path(monorepo 子包内执行 npm run 时传子目录);
 /// java_home 非空时以进程环境注入 JAVA_HOME;kind/label 仅用于前端分组展示。
-#[tauri::command]
+#[cfg_attr(target_os = "macos", tauri::command(async))]
+#[cfg_attr(not(target_os = "macos"), tauri::command)]
 // #[tauri::command] 参数名即前端 IPC 契约(项目/命令/工作目录/JAVA_HOME/分组),
 // 前端「运行脚本」与「自定义命令」两条入口共用,合并成结构体会破坏调用方。
 #[allow(clippy::too_many_arguments)]
@@ -742,7 +752,8 @@ pub(crate) fn run_command_session_impl(
 
 /// 在当前项目(或选中的 worktree)目录手动打开可输入命令的 shell 会话。
 /// shell 为前端显式选择的类型(cmd/powershell/gitbash),缺省按设置项;不可用时回退 cmd。
-#[tauri::command]
+#[cfg_attr(target_os = "macos", tauri::command(async))]
+#[cfg_attr(not(target_os = "macos"), tauri::command)]
 pub fn create_shell_session(
     app: AppHandle,
     manager: State<'_, Arc<TerminalManager>>,
@@ -849,7 +860,8 @@ pub(crate) fn stop_command_session_impl(manager: &Arc<TerminalManager>, id: u64)
 
 /// 重启会话:运行中先整棵树停止,再以原参数重新拉起;会话 id 不变,
 /// 输出缓冲清空,代数递增使旧线程迟到事件失效
-#[tauri::command]
+#[cfg_attr(target_os = "macos", tauri::command(async))]
+#[cfg_attr(not(target_os = "macos"), tauri::command)]
 pub fn restart_command_session(
     app: AppHandle,
     manager: State<'_, Arc<TerminalManager>>,
@@ -1289,6 +1301,63 @@ mod tests {
             "输入未被命令处理: {output:?}"
         );
         assert_eq!(exit_code, 7);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pty_sessions_find_commands_from_macos_login_shell_path() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // 用子进程模拟 Finder 的 PATH,避免改动其他用例共享的环境和登录 shell 缓存。
+        if std::env::var_os("REPOMEOW_TEST_PTY_LOGIN_PATH").is_none() {
+            let profile_dir = std::env::temp_dir()
+                .join(format!("repomeow-pty-login-path-{}", std::process::id()));
+            std::fs::create_dir(&profile_dir).unwrap();
+            std::fs::write(
+                profile_dir.join(".zprofile"),
+                "export PATH=\"$ZDOTDIR:$PATH\"\n",
+            )
+            .unwrap();
+            let tool = profile_dir.join("repomeow-pty-path-test");
+            std::fs::write(&tool, "#!/bin/sh\nprintf 'PTY_PATH_OK\\n'\n").unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let result = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "commands::terminal::tests::pty_sessions_find_commands_from_macos_login_shell_path",
+                ])
+                .env("REPOMEOW_TEST_PTY_LOGIN_PATH", "1")
+                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                .env("SHELL", "/bin/zsh")
+                .env("ZDOTDIR", &profile_dir)
+                .output();
+            std::fs::remove_dir_all(profile_dir).unwrap();
+            let result = result.unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && stdout.contains("1 passed"),
+                "{stdout}"
+            );
+            return;
+        }
+
+        for interactive in [false, true] {
+            let spec = SessionSpec {
+                command: "repomeow-pty-path-test".into(),
+                cwd: ".".into(),
+                java_home: None,
+                interactive,
+                shell: None,
+            };
+            let mut cmd = build_session_pty_command(ShellKind::Cmd, &spec);
+            cmd.env_remove("ENV");
+            cmd.env("PS1", "REPOMEOW_PTY_PROMPT> ");
+            let input =
+                interactive.then_some(("REPOMEOW_PTY_PROMPT> ", "repomeow-pty-path-test; exit\r"));
+            let (output, exit_code) = exercise_pty_command(cmd, input);
+            assert_eq!(exit_code, 0, "{output:?}");
+            assert!(output.contains("PTY_PATH_OK"), "{output:?}");
+        }
     }
 
     #[cfg(windows)]
