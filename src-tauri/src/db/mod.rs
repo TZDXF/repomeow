@@ -52,6 +52,54 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
 mod tests {
     use super::*;
 
+    fn legacy_conn_at_version_13() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        for sql in [
+            include_str!("../../migrations/001_init.sql"),
+            include_str!("../../migrations/002_favorite.sql"),
+            include_str!("../../migrations/003_pinned_commands.sql"),
+            include_str!("../../migrations/004_git_account_token_invalid.sql"),
+            include_str!("../../migrations/005_auto_pull.sql"),
+            include_str!("../../migrations/006_schedule_tag_ids.sql"),
+            include_str!("../../migrations/007_daily_previous_day.sql"),
+            include_str!("../../migrations/008_wiki_auto_update.sql"),
+            include_str!("../../migrations/009_ai_usage_log.sql"),
+            include_str!("../../migrations/010_ai_usage_cached_tokens.sql"),
+            include_str!("../../migrations/011_system_schedules.sql"),
+            include_str!("../../migrations/012_chat_history.sql"),
+            include_str!("../../migrations/013_notify_channels.sql"),
+        ] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", 13).unwrap();
+        conn
+    }
+
+    fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
+        let mut statement = conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .unwrap();
+        let mut rows = statement.query([]).unwrap();
+        while let Some(row) = rows.next().unwrap() {
+            let existing: String = row.get(1).unwrap();
+            if existing == column {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn assert_report_author_columns(conn: &Connection) {
+        for (table, column) in [
+            ("report_history", "authors"),
+            ("report_history", "split_by_author"),
+            ("report_schedules", "authors"),
+            ("report_schedules", "split_by_author"),
+        ] {
+            assert!(has_column(conn, table, column), "{table}.{column} 应存在");
+        }
+    }
+
     #[test]
     fn open_creates_db_file_and_tables() {
         let dir = std::env::temp_dir().join(format!(
@@ -104,5 +152,48 @@ mod tests {
         drop(conn);
         drop(db);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migration_015_repairs_complete_interim_v14_state() {
+        // 开发期 015 曾编号为 014:列已经全部写完,但版本停在 14。
+        let conn = legacy_conn_at_version_13();
+        conn.execute_batch(
+            "ALTER TABLE report_history ADD COLUMN authors TEXT NOT NULL DEFAULT '';
+             ALTER TABLE report_history ADD COLUMN split_by_author INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE report_schedules ADD COLUMN authors TEXT NOT NULL DEFAULT '';
+             ALTER TABLE report_schedules ADD COLUMN split_by_author INTEGER NOT NULL DEFAULT 0;",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 14).unwrap();
+
+        migrations::run(&conn).expect("完整中间态 014 应无冲突地升级到最新版本");
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            migrations::LATEST_VERSION
+        );
+        assert_report_author_columns(&conn);
+        migrations::run(&conn).expect("升级后再次启动仍应幂等");
+    }
+
+    #[test]
+    fn migration_015_completes_partial_interim_v14_state() {
+        // 迁移中途崩溃也可能只留下部分列;缺的列要继续补齐,已有的列不能重复添加。
+        let conn = legacy_conn_at_version_13();
+        conn.execute_batch(
+            "ALTER TABLE report_history ADD COLUMN authors TEXT NOT NULL DEFAULT '';
+             ALTER TABLE report_schedules ADD COLUMN split_by_author INTEGER NOT NULL DEFAULT 0;",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 14).unwrap();
+
+        migrations::run(&conn).expect("半完成中间态 014 应补齐缺失列");
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            migrations::LATEST_VERSION
+        );
+        assert_report_author_columns(&conn);
     }
 }

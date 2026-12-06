@@ -16,11 +16,49 @@ const MIGRATION_011: &str = include_str!("../../migrations/011_system_schedules.
 const MIGRATION_012: &str = include_str!("../../migrations/012_chat_history.sql");
 const MIGRATION_013: &str = include_str!("../../migrations/013_notify_channels.sql");
 const MIGRATION_014: &str = include_str!("../../migrations/014_notify_channel_options.sql");
-const MIGRATION_015: &str = include_str!("../../migrations/015_report_authors.sql");
 
 /// 当前 schema 版本(= 最新迁移编号)。测试与「老库升级」断言引用这个常量,
 /// 新增迁移时只需改这里与下面的迁移块,不用逐个改测试里的裸数字。
 pub const LATEST_VERSION: i64 = 15;
+
+/// 015 曾在开发期短暂编号为 014,已应用该中间态的数据库会停在
+/// `user_version=14`,但报告作者列已经存在。已发布的迁移文件不能改写,
+/// 因此这里按列补齐而不是整段执行,避免重复 `ADD COLUMN` 让启动直接 panic。
+fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str) -> AppResult<()> {
+    let mut statement = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        let existing: String = row.get(1)?;
+        if existing == column {
+            return Ok(());
+        }
+    }
+
+    conn.execute_batch(&format!(
+        "ALTER TABLE {table} ADD COLUMN {column} {definition}"
+    ))?;
+    Ok(())
+}
+
+fn migrate_report_authors(conn: &Connection) -> AppResult<()> {
+    for (table, column, definition) in [
+        ("report_history", "authors", "TEXT NOT NULL DEFAULT ''"),
+        (
+            "report_history",
+            "split_by_author",
+            "INTEGER NOT NULL DEFAULT 0",
+        ),
+        ("report_schedules", "authors", "TEXT NOT NULL DEFAULT ''"),
+        (
+            "report_schedules",
+            "split_by_author",
+            "INTEGER NOT NULL DEFAULT 0",
+        ),
+    ] {
+        ensure_column(conn, table, column, definition)?;
+    }
+    Ok(())
+}
 
 /// 按 PRAGMA user_version 顺序应用迁移,保证幂等
 pub fn run(conn: &Connection) -> AppResult<()> {
@@ -82,7 +120,7 @@ pub fn run(conn: &Connection) -> AppResult<()> {
         conn.pragma_update(None, "user_version", 14)?;
     }
     if version < LATEST_VERSION {
-        conn.execute_batch(MIGRATION_015)?;
+        migrate_report_authors(conn)?;
         conn.pragma_update(None, "user_version", LATEST_VERSION)?;
     }
     Ok(())
