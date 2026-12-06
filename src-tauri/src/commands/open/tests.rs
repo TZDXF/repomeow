@@ -587,6 +587,20 @@ fn open_path_validation_blocks_executables_and_traversal() {
     assert!(validate_open_path("").is_err());
 }
 
+/// 本组 macOS 相关用例的平台盲区(队长要求写清,免得下一个人以为是遗漏):
+///
+/// 这些用例是 `#[test]` 无 `cfg` 门控,而 `BLOCKED_MACOS_EXTENSIONS` 的门控是
+/// `#[cfg(any(target_os = "macos", test))]` —— **`test` cfg 恒真**,所以在
+/// Windows 的 `--lib --tests` 那一遍里 macOS 黑名单同样会被编进来,这些用例
+/// 在 Windows 上跑也会「通过」。也就是说:**它们通过不等于「Windows lib 也拦了
+/// 这些扩展名」**。
+///
+/// 平台无泄漏的证据不是这些用例,而是「把生产 `path.rs` 原文的
+/// `target_os = "macos"` 替换成 `"linux"` 后实跑」(等价 Windows lib),
+/// 实测 `x.scpt` / `x.terminal` / `something.app` 全部仍放行、
+/// `setup.exe` / `build.jar` 仍拒绝。这条路用的是**生产文件原文**,
+/// 不存在「手抄一份表抄错」的风险。
+///
 /// #6 固定回归:macOS 的 `.app` 是**目录**,旧的 `if !path.is_dir()` 豁免会让它
 /// 绕过黑名单 —— 双击一个 `.app` 就是执行里面的可执行文件,与放行 `.exe` 等价。
 /// 这条用例用真实目录(macOS 上 `.app` 本来就是目录)钉住「目录也查扩展名」。
@@ -674,6 +688,33 @@ fn open_path_validation_blocks_script_and_terminal_settings_files() {
     );
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 边界:`.app`(只有点开头的隐藏目录)与 `x.app.`(尾随点)在 LaunchServices 里
+/// 是**普通文件夹**(`mdls` 实测 `kMDItemContentType = "public.folder"`),不是
+/// application bundle —— 所以判定放行是**正确行为**,不是漏洞。
+///
+/// `Path::extension()` 的真实语义(实测):`.app` → `None`(点开头不算扩展名);
+/// `x.app.` → `Some("")`(空扩展名,不在任何黑名单)。两者都不可能命中,
+/// 因此天然放行。
+///
+/// 钉住这条的理由是可维护性:任何人看到「`.app` 被放行」都会怀疑是漏洞,
+/// 而正确答案是放行才对(拦了反而会误拒正常的隐藏目录)。
+#[test]
+fn dotted_app_name_and_trailing_dot_are_not_bundles() {
+    use super::path::is_blocked_open_target;
+    use std::path::Path;
+
+    for path in ["/a/.app", "/a/x.app."] {
+        assert!(
+            !is_blocked_open_target(Path::new(path)),
+            "{path} 在 macOS 上是 public.folder(非 bundle),必须放行"
+        );
+    }
+    // 对照:真正的 bundle 与尾随点无关的正常形态仍要拒绝 / 仍要放行
+    assert!(is_blocked_open_target(Path::new("/a/x.app")));
+    assert!(!is_blocked_open_target(Path::new("/a/charts.app/2024")));
+    assert!(!is_blocked_open_target(Path::new("/a/weird.app.txt")));
 }
 
 /// 反证:`.app` 若是**文件**(或旧逻辑的 is_dir 豁免分支)就会漏过。

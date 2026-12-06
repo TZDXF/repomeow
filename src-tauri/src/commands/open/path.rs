@@ -110,6 +110,13 @@ pub(crate) fn is_blocked_open_target(path: &std::path::Path) -> bool {
 /// —— 因为 macOS 的 `.app` 等程序包本身就是目录(见 `is_blocked_open_target`)。
 /// 取代 opener 插件的 `opener:allow-open-path` 通配授权——那是唯一把
 /// "webview 内任意路径交给默认程序"升级为任意程序执行的入口。
+///
+/// **本函数是唯一闸口,不得绕过**:全仓它的生产调用点只有 `open_path` 一处,
+/// 前端统一走 `cmd("open_path")`(`src/lib/open-with.ts` 的 `openLocalPath`)。
+/// 这意味着「只堵这一处就够」,也意味着**任何新增的「交给系统默认程序」入口
+/// 都必须复用本函数校验**;一旦新开一条前端直连 `opener` 的路径(例如给
+/// capability 加 `allow-open-path`、或在 Rust 侧直接调 `app.opener()`),
+/// 就会静默绕过这里的黑名单与路径穿越检查。
 pub(crate) fn validate_open_path(raw: &str) -> AppResult<String> {
     // 空白输入直接拒绝(clean_str 会把纯分隔符输入归一为根,不能再靠 clean 判空)
     if raw.trim().is_empty() {
