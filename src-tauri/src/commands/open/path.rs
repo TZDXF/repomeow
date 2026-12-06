@@ -10,7 +10,7 @@ use crate::path_util::{clean_str, to_forward_slash_str};
 ///
 /// 跨平台共享这一份,是因为这些扩展名被误交出去之后在哪个平台都不安全
 /// (`.js`/`.jar` 跨平台可执行,`.bat`/`.ps1` 在装了 wine/mono 的机器上同样能跑);
-/// 平台专有的危险类型在下面 `BLOCKED_MACOS_BUNDLE_EXTENSIONS` 里追加。
+/// 平台专有的危险类型在下面 `BLOCKED_MACOS_EXTENSIONS` 里追加。
 const BLOCKED_OPEN_EXTENSIONS: [&str; 30] = [
     "exe",
     "msi",
@@ -44,21 +44,41 @@ const BLOCKED_OPEN_EXTENSIONS: [&str; 30] = [
     "appref-ms",
 ];
 
-/// macOS 上「目录形态的程序包」扩展名。
+/// macOS 专属的「交给默认处理程序即执行」扩展名。
 ///
-/// 这些类型在 macOS 上**是目录**(bundle),但双击由 LaunchServices 直接执行
-/// 里面的可执行文件,与单个文件的 `.exe` 等价。原来的实现用
-/// `if !path.is_dir() { 查扩展名 }` 把目录整体豁免,于是 `.app` / `.pkg` 这类
-/// 危险 bundle 恰好走了豁免分支 —— 这正是本组要堵的绕过路径。
+/// 分两类,两类都必须在黑名单里:
+/// 1. **目录形态的 bundle** —— `.app` / `.workflow` / `.command` / `.applescript`
+///    / `.pkg`。它们双击由 LaunchServices 执行包内可执行文件,与打开单个
+///    `.exe` 等价。它们之所以曾经被放行,是因为旧实现把扩展名检查包在
+///    `if !path.is_dir()` 里、把目录整体豁免了 —— 这是本组要堵的绕过分支。
+/// 2. **文件形态的可执行脚本** —— `.scpt` / `.terminal`。它们不是 bundle,
+///    所以从来没走上面那个 `is_dir()` 分支;它们没被拦住纯粹是因为**不在
+///    黑名单里**。威胁模型与 `.app` 完全相同(放行即执行):
+///    - `.scpt` 双击由 Script Editor / `osascript` 执行,脚本里
+///      `do shell script "..."` 能跑任意命令(已实测);
+///    - `.terminal` 是一个 plist,LaunchServices 交给 Terminal.app 后按
+///      `CommandString` 执行 shell 命令(已用 `plutil -lint` 验证构造有效)。
 ///
-/// `.pkg` 在 macOS 上可能是文件也可能被封装成 bundle,两种形态都要拒绝,
-/// 所以它同时在文件扩展名检查里生效(下面的判断不分目录/文件)。
+/// **经评估不列入**的 macOS 类型(写在这里,免得后续审查者以为漏了):
+/// - `.dmg`:双击只是**挂载**卷,挂载后仍需用户再点里面的 `.app` 才会执行,
+///   不是「放行即执行」,与 `.exe` 的威胁等级不同;
+/// - `.webloc`:只是一个 URL 书签,打开只跳转网址,不在本地执行代码;
+/// - `.tool`:`/usr/bin` 等处的可执行工具**不带扩展名**,`.tool` 并非
+///   LaunchServices 注册的可执行 bundle 类型,双击不出执行行为。
+///
 /// 不放进 `BLOCKED_OPEN_EXTENSIONS`:那些是「任何平台都不该交给默认程序」的,
-/// 这份只在 macOS 上追加,避免在 Windows 上误拒正常目录名(比如源码目录
-/// 恰好叫 `something.app`)。
+/// 这份只在 macOS 上追加,避免在 Windows 上误拒正常目录名或文件(比如源码
+/// 目录恰好叫 `something.app`、或有个 `x.scpt` 文本文件)。
 #[cfg(any(target_os = "macos", test))]
-const BLOCKED_MACOS_BUNDLE_EXTENSIONS: [&str; 5] =
-    ["app", "workflow", "command", "applescript", "pkg"];
+const BLOCKED_MACOS_EXTENSIONS: [&str; 7] = [
+    "app",
+    "workflow",
+    "command",
+    "applescript",
+    "pkg",
+    "scpt",
+    "terminal",
+];
 
 /// 路径的扩展名(小写),无扩展名或非 UTF-8 时为 None。
 fn lower_extension(path: &std::path::Path) -> Option<String> {
@@ -68,8 +88,8 @@ fn lower_extension(path: &std::path::Path) -> Option<String> {
 }
 
 /// 该路径是否属于「交给默认处理程序即执行」的类型。**目录也要查**:
-/// macOS 的 `.app` / `.workflow` / `.command` 都是目录形态的程序包,
-/// 用 `is_dir()` 豁免会正好放过它们。
+/// macOS 的 `.app` 等是目录形态的程序包,用 `is_dir()` 豁免会正好放过它们;
+/// 而 `.scpt` / `.terminal` 是文件形态的同类风险(见 `BLOCKED_MACOS_EXTENSIONS`)。
 pub(crate) fn is_blocked_open_target(path: &std::path::Path) -> bool {
     let Some(ext) = lower_extension(path) else {
         return false;
@@ -80,7 +100,7 @@ pub(crate) fn is_blocked_open_target(path: &std::path::Path) -> bool {
     // 就是这个);合成单一表达式后两边形态一致,不再依赖 cfg 组合。
     let blocked = BLOCKED_OPEN_EXTENSIONS.contains(&ext.as_str());
     #[cfg(any(target_os = "macos", test))]
-    let blocked = blocked || BLOCKED_MACOS_BUNDLE_EXTENSIONS.contains(&ext.as_str());
+    let blocked = blocked || BLOCKED_MACOS_EXTENSIONS.contains(&ext.as_str());
     blocked
 }
 
