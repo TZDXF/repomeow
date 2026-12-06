@@ -385,8 +385,13 @@ onMounted(() => {
               `xcode-select --install` 这条指令),也不能撑破卡片边框(行容器 overflow:
               visible,溢出会画到边框外)。做法:
               - 行容器 `flex-wrap`:空间不足时 hint 折到下一行,而不是挤出边框;
-              - `basis-full` + `sm:basis-auto`:窄视口(对应高缩放档,webview zoom 缩小
-                CSS 视口宽度)下 hint 独占一整行,拿到整行宽度折行显示;宽视口回到行内;
+              - `basis-full`:hint **无条件独占一整行**(不走 `sm:` 断点回退成行内)。
+                理由不是「某档会溢出」(实测两版都不裁不溢),而是**余量的稳定性**:
+                带 `sm:basis-auto` 时,≥640px 视口(hint 100%–150% 那几档)走单行,
+                余量随文案长度在 16.7–128.7px 之间波动;窄视口(175%/200%)才被迫
+                折行、余量 13px。去掉断点后所有档位统一 basis-full,余量恒为 13px,
+                最小余量从「部分档位」变成「每一档」,不再取决于断点落在哪一档,
+                也不再受真实字体/DPI 度量差异影响;
               - `min-w-0` 是让 flex item 能缩到小于内容宽度的前提(默认 `min-width:auto`
                 会卡在 min-content,长句就永远只能溢出);
               - `break-words` + `leading-snug`:折行时按词断开,长标识符也断得开。
@@ -394,7 +399,7 @@ onMounted(() => {
             -->
             <span
               v-if="hintText(tool)"
-              class="min-w-0 basis-full text-xs leading-snug break-words sm:basis-auto"
+              class="min-w-0 basis-full text-xs leading-snug break-words"
               :class="tool.found ? 'text-muted-foreground' : 'text-amber-600 dark:text-amber-400'"
             >
               {{ hintText(tool) }}
