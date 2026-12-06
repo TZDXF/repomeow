@@ -531,9 +531,19 @@ fn macos_candidate_homes_cover_own_install_dir_and_user_jvms() {
         joined.contains(".jdks"),
         "候选必须包含 ~/.jdks(本应用 install_jdk 的安装目录): {joined}"
     );
+    // 必须带 **home 前缀**:系统级 `/Library/Java/JavaVirtualMachines` 本身就含
+    // `Library/Java/JavaVirtualMachines` 这个子串,只用后者会被它误命中,
+    // 删掉 `~/Library/...` 整段仍会通过(队长指出的空断言)。
+    let user_jvms = root
+        .join("Library")
+        .join("Java")
+        .join("JavaVirtualMachines")
+        .to_string_lossy()
+        .replace('\\', "/");
     assert!(
-        joined.contains("Library/Java/JavaVirtualMachines"),
-        "候选必须包含 ~/Library/Java/JavaVirtualMachines: {joined}"
+        joined.contains(&user_jvms),
+        "候选必须包含 ~/Library/Java/JavaVirtualMachines(带 home 前缀): \
+         期望子串 {user_jvms} / 实际 {joined}"
     );
     assert!(
         joined.contains(".sdkman/candidates/java"),
@@ -563,13 +573,36 @@ fn macos_candidate_homes_cover_own_install_dir_and_user_jvms() {
 #[test]
 fn macos_java_path_probe_uses_shared_login_shell_path() {
     let src = include_str!("detection.rs");
+    // **必须滤掉注释行**:`detection.rs` 的文档注释里就有「复用
+    // `toolchain::macos_child_path()`」这几个字,全文 `contains` 会在真实调用被
+    // 删掉后仍然通过 —— 这正是我在 `macos_candidate_homes_...` 上踩过、队长在
+    // 这里又发现的同一个坑。
+    let code: String = src
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    // 断言对象再收窄到 `java_paths_on_path` 的函数体内,而不是全文 ——
+    // 否则别处用到 `macos_child_path` 也会让它通过。
+    let body = code
+        .split("fn java_paths_on_path()")
+        .nth(1)
+        .expect("java_paths_on_path 应当存在");
+    let body = body.split("\n#[cfg(").next().unwrap_or(body);
+
     assert!(
-        src.contains("macos_child_path"),
-        "必须复用 toolchain::macos_child_path(),不得自己再拼一份 PATH"
+        body.contains("macos_child_path"),
+        "java_paths_on_path 内必须复用 toolchain::macos_child_path(),不得自己再拼一份 PATH: {body}"
     );
     assert!(
-        src.contains("/usr/bin/which"),
-        "macOS 上要显式用 /usr/bin/which(不依赖 PATH 里的 which)"
+        body.contains("/usr/bin/which"),
+        "java_paths_on_path 内要显式用 /usr/bin/which(不依赖 PATH 里的 which): {body}"
+    );
+    // 且不得引用 base 上不存在的 `apply_child_path`
+    assert!(
+        !code.contains("apply_child_path"),
+        "base 上没有 apply_child_path(那是未合并的 PR #64 才有的),不能引用"
     );
 }
 
