@@ -74,14 +74,14 @@ pub(crate) fn is_blocked_open_target(path: &std::path::Path) -> bool {
     let Some(ext) = lower_extension(path) else {
         return false;
     };
-    if BLOCKED_OPEN_EXTENSIONS.contains(&ext.as_str()) {
-        return true;
-    }
+    // 用 `||` 而不是连续 `return true` 的 `if`:Windows 上 macOS 那份黑名单被
+    // `#[cfg]` 裁掉后,剩下的「`if` 返回字面量 true 再跟一个 `... ; false`」
+    // 会被 clippy 的 `if_same_then_else`/冗余判定报错(CI 的 Windows clippy 抓到的
+    // 就是这个);合成单一表达式后两边形态一致,不再依赖 cfg 组合。
+    let blocked = BLOCKED_OPEN_EXTENSIONS.contains(&ext.as_str());
     #[cfg(any(target_os = "macos", test))]
-    if BLOCKED_MACOS_BUNDLE_EXTENSIONS.contains(&ext.as_str()) {
-        return true;
-    }
-    false
+    let blocked = blocked || BLOCKED_MACOS_BUNDLE_EXTENSIONS.contains(&ext.as_str());
+    blocked
 }
 
 /// 校验用系统默认程序打开的本地路径:拒绝空路径、`..` 穿越组件、设备路径
