@@ -15,6 +15,7 @@ import ScrollArea from "@/components/common/ScrollArea.vue";
 import ScriptItem from "@/components/scripts/ScriptItem.vue";
 import { useCollapsibleOpen } from "@/composables/useCollapsibleOpen";
 import { copyToClipboard } from "@/lib/utils";
+import { packageScriptCommand } from "@/lib/package-manager";
 import { cmd } from "@/lib/tauri";
 import { usePinsStore } from "@/stores/pins";
 import { useTerminalStore } from "@/stores/terminal";
@@ -167,10 +168,10 @@ function toggleScriptHidden(dir: string, name: string, hidden: boolean) {
 }
 
 async function run(group: PackageScriptsGroup, script: PackageScript) {
-  // monorepo 子包:在其所在目录内执行 npm run
+  // monorepo 子包:在其所在目录内执行;命令按该包声明的包管理器拼
   const cwd = group.dir === "." ? undefined : `${props.project.path}/${group.dir}`;
   try {
-    await terminalStore.run(props.project, `npm run ${script.name}`, {
+    await terminalStore.run(props.project, packageScriptCommand(group, script), {
       cwd,
       kind: "npm",
       label: script.name,
@@ -182,8 +183,8 @@ async function run(group: PackageScriptsGroup, script: PackageScript) {
 }
 
 /** 右键菜单复制:复制完整可执行命令,与终端里实际执行的一致 */
-function copyScript(script: PackageScript) {
-  void copyToClipboard(`npm run ${script.name}`);
+function copyScript(group: PackageScriptsGroup, script: PackageScript) {
+  void copyToClipboard(packageScriptCommand(group, script));
 }
 
 /** 切换单条脚本的「常用命令」标记(托盘弹窗中可快速执行) */
@@ -197,7 +198,7 @@ async function togglePin(group: PackageScriptsGroup, script: PackageScript) {
         kind: "packageScript",
         targetKey: key,
         label: script.name,
-        command: `npm run ${script.name}`,
+        command: packageScriptCommand(group, script),
         // 存相对目录而非绝对路径:项目迁移目录(Relocate)后标记仍可用,执行时再拼接 project.path
         cwd: group.dir === "." ? undefined : group.dir,
       },
@@ -312,7 +313,7 @@ onCliDataChanged(["hidden", "file"], () => load(false));
                     <Play class="h-3.5 w-3.5 text-emerald-600" />
                     {{ t("scripts.item.run") }}
                   </ContextMenuItem>
-                  <ContextMenuItem class="gap-2 text-xs" @select="copyScript(x.script)">
+                  <ContextMenuItem class="gap-2 text-xs" @select="copyScript(d.group, x.script)">
                     <Copy class="h-3.5 w-3.5" />
                     {{ t("scripts.item.copy") }}
                   </ContextMenuItem>

@@ -38,6 +38,12 @@ export interface PackageScriptsGroup {
   dir: string;
   /** package.json 的 name 字段,可能为空 */
   package_name: string | null;
+  /**
+   * 该包该用哪个包管理器跑脚本("pnpm" / "yarn" / "bun" / "npm")——
+   * 后端按 packageManager 字段 → lockfile → 默认 npm 判定。
+   * 后端旧版本无该字段时按 npm 处理(向下兼容)。
+   */
+  package_manager?: string;
   scripts: PackageScript[];
 }
 
