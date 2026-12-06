@@ -549,12 +549,12 @@ fn macos_candidate_homes_cover_own_install_dir_and_user_jvms() {
         joined.contains(".sdkman/candidates/java"),
         "候选必须包含 ~/.sdkman/candidates/java(macOS 上 sdkman 同样常用): {joined}"
     );
-    // 系统级目录恒在(不依赖 home)
-    assert!(
-        joined.contains("/Library/Java/JavaVirtualMachines"),
-        "候选必须包含系统级 /Library/Java/JavaVirtualMachines: {joined}"
-    );
-
+    // 系统级 `/Library/Java/JavaVirtualMachines` **不在这里断言**:
+    // - 「包含该子串」是恒真的(`macos_home_candidates` 无条件先加它),证明不了事;
+    // - 「形态断言」在本机也不执行(需要系统级真有 JDK,而写 `/Library` 要 root),
+    //   那是一种看不出痕迹的空断言,比恒真的更差。
+    // 系统级来源的正确性由 `bundle_home` 的单元语义 + 代码审阅覆盖;
+    // 这一条用例只负责**用户级**那三处(能用临时 home 真实构造的部分)。
     // `~/.jdks` 的条目必须是包根:`java_bin` 自己会穿透 bundle 布局,
     // 预拼会得到 Contents/Home/Contents/Home 这种假路径。
     assert!(
