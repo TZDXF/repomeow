@@ -103,6 +103,11 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            // macOS 从 Finder/Dock 启动时只有最小 PATH。登录 Shell 的 PATH 探测是
+            // 阻塞的(上限 5s),而 docker / git 会在 async 任务里首次用到它;
+            // 在启动阶段先预热一次,首次进详情页/首次 clone 不再承担这份阻塞。
+            commands::toolchain::warm_startup();
+
             // 数据库文件: ~/.repomeow/projects.db
             // (Windows: C:\Users\<user>\.repomeow\projects.db)
             let dir = app_data_dir(app.handle())?;

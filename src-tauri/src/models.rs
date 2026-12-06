@@ -618,6 +618,13 @@ pub struct ToolchainStatus {
 }
 /// 前端可直接展示的工具状态提示(目前只有 xcode 用:区分「仅 CLT / 完整 Xcode /
 /// 都没装」三种状态,避免用户只看到一句「未检测到」)
+///
+/// `allow(dead_code)` 的理由:这个枚举被 `ToolchainStatus.hint` 在所有平台引用,
+/// 但四个变体只在 macOS 的 `detect_xcode_status` 里构造(macOS 专属状态)。
+/// 非 macOS 的 lib 目标因此一个变体都构造不到,而删枚举又会破坏在所有平台都
+/// 需要序列化的 `ToolchainStatus`:故单点放行非 macOS 的 dead_code,不加全局 allow。
+/// test 目标不放行——单测会构造全部变体(`xcode.rs` 的 `hint_maps_to_found_and_spotlight`)。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolchainHint {

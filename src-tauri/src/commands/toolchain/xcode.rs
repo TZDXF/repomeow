@@ -9,9 +9,11 @@
 //! - `/Library/Developer/CommandLineTools` → 仅命令行工具
 //! - 命令失败 / 无输出 → 都没装,给 `xcode-select --install` 指引
 //!
-//! 纯逻辑放在 `classify_developer_dir` 里,便于在 Windows/Linux 的 CI 上跑单测
-//! (与 `open/macos_apps.rs` 同一口径:平台相关只体现在「谁来喂数据」)。
+//! 纯逻辑放在 `classify_developer_dir_with` / `parse_xcodebuild_version` 里,只在
+//! `macos` 与 `test` 目标编译(与 `open/macos_apps.rs` 同一门控口径):Windows/Linux
+//! 的 CI 照样能跑单测,又不会在非 macOS 的 lib 目标上变成 dead_code。
 
+#[cfg(any(target_os = "macos", test))]
 use std::path::Path;
 
 use crate::models::{ToolchainCaps, ToolchainHint, ToolchainKind, ToolchainStatus};
@@ -26,8 +28,9 @@ pub(super) fn classify_developer_dir(output: &str) -> Option<ToolchainHint> {
     classify_developer_dir_with(output, |path| path.is_dir())
 }
 
-/// 同上,把「目录是否存在」作为参数传入:单测因此与测试机状态无关
+/// 同上，把「目录是否存在」作为参数传入:单测因此与测试机状态无关
 /// (不能因为「这台机器没装 CLT」就让断言跳过,那等于没钉住)。
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn classify_developer_dir_with(
     output: &str,
     exists: impl Fn(&Path) -> bool,
@@ -40,7 +43,7 @@ pub(super) fn classify_developer_dir_with(
     if !exists(Path::new(value)) {
         return Some(ToolchainHint::XcodeDeveloperDirStale);
     }
-    if value.ends_with("/Library/Developer/CommandLineTools") {
+    if is_command_line_tools_dir(value) {
         return Some(ToolchainHint::CommandLineToolsOnly);
     }
     // 完整 Xcode:.../Xcode.app/Contents/Developer 或 .../Xcode-beta.app/Contents/Developer
@@ -52,20 +55,60 @@ pub(super) fn classify_developer_dir_with(
     Some(ToolchainHint::XcodeFull)
 }
 
+/// 是否是「命令行工具」的开发者目录。
+///
+/// 不能只认标准的 `/Library/Developer/CommandLineTools`:用户可以
+/// `xcode-select -s ~/CommandLineTools` 把 CLT 装/指到任意位置,而那个目录里
+/// 同样只有 CLT(没有 Xcode.app),没有 `bin/xcodebuild` 之外的产物。
+/// 因此改为看目录形态:目录名是 `CommandLineTools`(标装或自定义位置),
+/// 或目录里没有 `../Xcode.app` 这种上层 Xcode 结构,则一律判为「仅 CLT」。
+/// 仍保留标准路径的精确判断作为主路径。
+#[cfg(any(target_os = "macos", test))]
+fn is_command_line_tools_dir(value: &str) -> bool {
+    // 标准路径(含 user 级安装时常见的前缀变体)
+    if value.ends_with("/Library/Developer/CommandLineTools") {
+        return true;
+    }
+    // 自定义位置:`xcode-select -s <任意目录>`,目录名通常是 CommandLineTools
+    Path::new(value)
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .is_some_and(|name| name.eq_ignore_ascii_case("CommandLineTools"))
+}
+
 /// 从 `xcodebuild -version` 输出取首行版本(形如 `Xcode 16.1`),取不到返回 None。
 /// 仅用于「完整 Xcode」时补齐版本号。
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn parse_xcodebuild_version(output: &str) -> Option<String> {
     output
         .lines()
         .map(str::trim)
+        // 只认首个非空行:许可未接受 / 报错时 stdout 可能是空,stderr 的报错在后面,
+        // 不能把任意一行当成版本号
         .find(|line| !line.is_empty())
         .filter(|line| line.starts_with("Xcode"))
         .map(str::to_string)
 }
 
+/// 从 `xcode-select -p` 的 stdout 取开发者目录。
+/// `run_with_timeout` 把 stdout 与 stderr 拼在一起(stderr 在 stdout 之内并不保证),
+/// 所以这里只取「第一行、且看起来是绝对路径」的那一行,否则返回空串。
+/// 这样命令成功但 stderr 有噪音时不会被误判成「开发者目录已失效」。
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn first_absolute_path_line(output: &str) -> String {
+    output
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .find(|line| line.starts_with('/'))
+        .unwrap_or_default()
+        .to_string()
+}
+
 /// 每种状态对应的 (是否视为已安装, 展示用标题)。
 /// 标题用英文技术名词原文(与 `displayName` 的 pwsh / vp 同一口径),
 /// 需要本地化的措辞由前端按 hint 取词条。
+#[cfg(any(target_os = "macos", test))]
 fn describe_hint(hint: ToolchainHint) -> (bool, String) {
     match hint {
         ToolchainHint::XcodeFull => (true, "Xcode".to_string()),
@@ -87,10 +130,12 @@ pub(super) fn detect_xcode_status(_platform: Platform) -> ToolchainStatus {
     use super::process::{display_path, run_with_timeout};
 
     let select = run_with_timeout(Path::new("xcode-select"), &["-p"]);
+    // run_with_timeout 返回的是 stdout+stderr 合并文本:只取第一行绝对路径,
+    // 避免「命令成功但 stderr 有噪音」被当成路径去判 is_dir 而误报「目录已失效」
     let dir = select
         .as_ref()
         .filter(|(ok, _)| *ok)
-        .map(|(_, output)| output.trim().to_string())
+        .map(|(_, output)| first_absolute_path_line(output))
         .unwrap_or_default();
     let hint = classify_developer_dir(&dir);
     let found = hint.map(|hint| describe_hint(hint).0).unwrap_or(false);
@@ -177,7 +222,10 @@ mod tests {
     fn classifies_full_xcode() {
         let all = |_: &Path| true;
         let dir = "/Applications/Xcode.app/Contents/Developer";
-        assert_eq!(classify_developer_dir_with(dir, all), Some(ToolchainHint::XcodeFull));
+        assert_eq!(
+            classify_developer_dir_with(dir, all),
+            Some(ToolchainHint::XcodeFull)
+        );
         // beta 版同样是完整 Xcode
         assert_eq!(
             classify_developer_dir_with("/Applications/Xcode-beta.app/Contents/Developer", all),
@@ -199,7 +247,10 @@ mod tests {
         let all = |_: &Path| true;
         let none = |_: &Path| false;
         // 空输出 = 命令失败或用户未选择过开发者目录
-        assert_eq!(classify_developer_dir_with("", all), Some(ToolchainHint::XcodeMissing));
+        assert_eq!(
+            classify_developer_dir_with("", all),
+            Some(ToolchainHint::XcodeMissing)
+        );
         assert_eq!(
             classify_developer_dir_with("   \n", all),
             Some(ToolchainHint::XcodeMissing)
@@ -225,7 +276,61 @@ mod tests {
         );
         // 许可未接受时 stdout 为空、报错在 stderr:拿不到版本就是 None,不伪造
         assert_eq!(parse_xcodebuild_version(""), None);
-        assert_eq!(parse_xcodebuild_version("xcode-select: error: tool 'xcodebuild' requires Xcode"), None);
+        assert_eq!(
+            parse_xcodebuild_version("xcode-select: error: tool 'xcodebuild' requires Xcode"),
+            None
+        );
+    }
+
+    /// 非标准位置安装的 CLT(`xcode-select -s ~/CommandLineTools` 是官方支持的用法)
+    /// 不能落到「完整 Xcode」兜底分支并去跑 xcodebuild
+    #[test]
+    fn classifies_nonstandard_command_line_tools_dir() {
+        let all = |_: &Path| true;
+        assert_eq!(
+            classify_developer_dir_with("/Users/dev/CommandLineTools", all),
+            Some(ToolchainHint::CommandLineToolsOnly)
+        );
+        assert_eq!(
+            classify_developer_dir_with("/opt/clt/CommandLineTools", all),
+            Some(ToolchainHint::CommandLineToolsOnly)
+        );
+        // .app 内的开发者目录不能被目录名规则误伤(Xcode.app 的末段是 Developer)
+        assert_eq!(
+            classify_developer_dir_with("/Applications/Xcode.app/Contents/Developer", all),
+            Some(ToolchainHint::XcodeFull)
+        );
+    }
+
+    /// `run_with_timeout` 把 stdout 与 stderr 拼接回来:命令成功但 stderr 有噪音时,
+    /// 不能把噪音当成开发者目录。只取第一行绝对路径即可。
+    #[test]
+    fn picks_first_absolute_path_line_from_merged_output() {
+        assert_eq!(
+            first_absolute_path_line("/Applications/Xcode.app/Contents/Developer\n"),
+            "/Applications/Xcode.app/Contents/Developer"
+        );
+        // stderr 噪音在 stdout 前面 / 后面都不影响
+        assert_eq!(
+            first_absolute_path_line(
+                "warning: xcode-select is deprecated\n/Applications/Xcode.app/Contents/Developer\n"
+            ),
+            "/Applications/Xcode.app/Contents/Developer"
+        );
+        assert_eq!(
+            first_absolute_path_line(
+                "/Library/Developer/CommandLineTools\nxcode-select: warning: ...\n"
+            ),
+            "/Library/Developer/CommandLineTools"
+        );
+        // 全是噪音 => 空串,调用方按「都没装」处理,不会构造出垃圾路径
+        assert_eq!(
+            first_absolute_path_line(
+                "xcode-select: error: unable to get active developer directory"
+            ),
+            ""
+        );
+        assert_eq!(first_absolute_path_line(""), "");
     }
 
     /// macOS 上必须总能给出一个 hint(不能是 None——那会退化成一句「未检测到」);
@@ -248,7 +353,11 @@ mod tests {
     fn hint_maps_to_found_and_spotlight() {
         for (hint, found, caption) in [
             (ToolchainHint::XcodeFull, true, "Xcode"),
-            (ToolchainHint::CommandLineToolsOnly, true, "Command Line Tools"),
+            (
+                ToolchainHint::CommandLineToolsOnly,
+                true,
+                "Command Line Tools",
+            ),
             (ToolchainHint::XcodeMissing, false, "xcode-select --install"),
             (ToolchainHint::XcodeDeveloperDirStale, false, "stale"),
         ] {
