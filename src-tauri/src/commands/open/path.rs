@@ -7,6 +7,10 @@ use crate::path_util::{clean_str, to_forward_slash_str};
 /// 交给系统默认处理程序等于直接执行的扩展名(Windows 上 .js/.vbs/.lnk 等双击
 /// 即运行),拒绝用默认程序打开;文档/图片/源码等数据类文件不受影响。项目源码
 /// 应经编辑器打开(`open_in_editor`),不走这里。
+///
+/// 跨平台共享这一份,是因为这些扩展名被误交出去之后在哪个平台都不安全
+/// (`.js`/`.jar` 跨平台可执行,`.bat`/`.ps1` 在装了 wine/mono 的机器上同样能跑);
+/// 平台专有的危险类型在下面 `BLOCKED_MACOS_BUNDLE_EXTENSIONS` 里追加。
 const BLOCKED_OPEN_EXTENSIONS: [&str; 30] = [
     "exe",
     "msi",
@@ -40,8 +44,50 @@ const BLOCKED_OPEN_EXTENSIONS: [&str; 30] = [
     "appref-ms",
 ];
 
+/// macOS 上「目录形态的程序包」扩展名。
+///
+/// 这些类型在 macOS 上**是目录**(bundle),但双击由 LaunchServices 直接执行
+/// 里面的可执行文件,与单个文件的 `.exe` 等价。原来的实现用
+/// `if !path.is_dir() { 查扩展名 }` 把目录整体豁免,于是 `.app` / `.pkg` 这类
+/// 危险 bundle 恰好走了豁免分支 —— 这正是本组要堵的绕过路径。
+///
+/// `.pkg` 在 macOS 上可能是文件也可能被封装成 bundle,两种形态都要拒绝,
+/// 所以它同时在文件扩展名检查里生效(下面的判断不分目录/文件)。
+/// 不放进 `BLOCKED_OPEN_EXTENSIONS`:那些是「任何平台都不该交给默认程序」的,
+/// 这份只在 macOS 上追加,避免在 Windows 上误拒正常目录名(比如源码目录
+/// 恰好叫 `something.app`)。
+#[cfg(any(target_os = "macos", test))]
+const BLOCKED_MACOS_BUNDLE_EXTENSIONS: [&str; 5] =
+    ["app", "workflow", "command", "applescript", "pkg"];
+
+/// 路径的扩展名(小写),无扩展名或非 UTF-8 时为 None。
+fn lower_extension(path: &std::path::Path) -> Option<String> {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+}
+
+/// 该路径是否属于「交给默认处理程序即执行」的类型。**目录也要查**:
+/// macOS 的 `.app` / `.workflow` / `.command` 都是目录形态的程序包,
+/// 用 `is_dir()` 豁免会正好放过它们。
+pub(crate) fn is_blocked_open_target(path: &std::path::Path) -> bool {
+    let Some(ext) = lower_extension(path) else {
+        return false;
+    };
+    if BLOCKED_OPEN_EXTENSIONS.contains(&ext.as_str()) {
+        return true;
+    }
+    #[cfg(any(target_os = "macos", test))]
+    if BLOCKED_MACOS_BUNDLE_EXTENSIONS.contains(&ext.as_str()) {
+        return true;
+    }
+    false
+}
+
 /// 校验用系统默认程序打开的本地路径:拒绝空路径、`..` 穿越组件、设备路径
-/// (`\\.\` / `\\?\`)与可执行/脚本类扩展名(目录不检查扩展名,目录名可含点)。
+/// (`\\.\` / `\\?\`)与可执行/脚本类扩展名。
+/// 扩展名检查对目录同样生效,只跳过「无扩展名」与「扩展名不在黑名单」的目录
+/// —— 因为 macOS 的 `.app` 等程序包本身就是目录(见 `is_blocked_open_target`)。
 /// 取代 opener 插件的 `opener:allow-open-path` 通配授权——那是唯一把
 /// "webview 内任意路径交给默认程序"升级为任意程序执行的入口。
 pub(crate) fn validate_open_path(raw: &str) -> AppResult<String> {
@@ -56,19 +102,16 @@ pub(crate) fn validate_open_path(raw: &str) -> AppResult<String> {
     {
         return Err(AppError::coded(ErrorCode::InvalidPath, raw.to_string()));
     }
+    // 扩展名检查**不再按 is_dir() 豁免**:macOS 的 `.app`/`.workflow`/`.command`
+    // 是目录形态的程序包,`is_dir()` 豁免正好把它们放过去(本项目此前的真实绕过)。
+    // 目录名里含点的普通目录不受影响 —— 只看最后一段的扩展名,且只有出现在
+    // 黑名单里的才拒绝。
     let path = std::path::Path::new(&clean);
-    if !path.is_dir() {
-        let blocked = path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .map(|ext| ext.to_ascii_lowercase())
-            .is_some_and(|ext| BLOCKED_OPEN_EXTENSIONS.contains(&ext.as_str()));
-        if blocked {
-            return Err(AppError::coded(
-                ErrorCode::InvalidPath,
-                "executable files cannot be opened by the system default handler",
-            ));
-        }
+    if is_blocked_open_target(path) {
+        return Err(AppError::coded(
+            ErrorCode::InvalidPath,
+            "executable files cannot be opened by the system default handler",
+        ));
     }
     Ok(clean)
 }

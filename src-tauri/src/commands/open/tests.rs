@@ -587,6 +587,53 @@ fn open_path_validation_blocks_executables_and_traversal() {
     assert!(validate_open_path("").is_err());
 }
 
+/// #6 固定回归:macOS 的 `.app` 是**目录**,旧的 `if !path.is_dir()` 豁免会让它
+/// 绕过黑名单 —— 双击一个 `.app` 就是执行里面的可执行文件,与放行 `.exe` 等价。
+/// 这条用例用真实目录(macOS 上 `.app` 本来就是目录)钉住「目录也查扩展名」。
+#[test]
+fn open_path_validation_blocks_macos_app_bundles() {
+    use super::path::validate_open_path;
+    use crate::time_util::now_ts_nanos;
+
+    let root = std::env::temp_dir().join(format!("repomeow-open-bundle-{}", now_ts_nanos()));
+    std::fs::create_dir_all(&root).unwrap();
+
+    // 真实形态:目录 + 危险扩展名 → 必须拒绝
+    for name in ["Installer.app", "Evil.APP", "Run.workflow", "Run.command", "x.pkg"] {
+        let bundle = root.join(name);
+        std::fs::create_dir_all(&bundle).unwrap();
+        let p = bundle.to_string_lossy().to_string();
+        assert!(
+            validate_open_path(&p).is_err(),
+            "{name} 是目录形态的可执行程序包,必须拒绝;实际放行了"
+        );
+    }
+
+    // 对照:同样含点的普通目录必须继续放行,不能因为堵绕过而误伤
+    for name in ["docs.v2", "src.app.backup", "a.tar.gz.d", "node_modules"] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.to_string_lossy().to_string();
+        assert!(validate_open_path(&p).is_ok(), "{name} 是普通目录,不该被拒绝");
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 反证:`.app` 若是**文件**(或旧逻辑的 is_dir 豁免分支)就会漏过。
+/// 这里直接钉住判定函数本身,保证「目录豁免」不可能再悄悄回来。
+#[test]
+fn blocked_target_check_does_not_exempt_directories() {
+    use super::path::is_blocked_open_target;
+    let p = std::path::Path::new("/Applications/Installer.app");
+    assert!(
+        is_blocked_open_target(p),
+        "判定函数对 .app 路径必须返回 true(不论它在磁盘上是否存在、是否目录)"
+    );
+    assert!(!is_blocked_open_target(std::path::Path::new("/tmp/readme.md")));
+    assert!(!is_blocked_open_target(std::path::Path::new("/tmp/docs.v2")));
+}
+
 fn clean_str_for_test(s: &str) -> String {
     crate::path_util::clean_str(s)
 }
