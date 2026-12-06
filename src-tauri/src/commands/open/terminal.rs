@@ -4,6 +4,9 @@ use crate::error::AppResult;
 use crate::error::{AppError, ErrorCode};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+/// `Command` 只在 Windows 分支用到(构造 powershell/cmd 进程);macOS 分支改走
+/// `mac_terminal` 的 `osascript`,Linux 分支是 stub,故按平台门控避免 unused import。
+#[cfg(windows)]
 use std::process::Command;
 
 /// spawn_terminal 一次执行所需的 shell 解析结果(种类之外的附属信息)
@@ -17,10 +20,20 @@ pub(super) struct ShellTools<'a> {
     pub(super) ps: &'a str,
 }
 
+/// 设置项键:macOS 用哪个终端应用(Terminal / iTerm / Warp / Ghostty)。
+/// 只在 macOS 的 `spawn_terminal` 读取,故挂平台门控避免非 macOS 目标的 dead_code。
+#[cfg(target_os = "macos")]
+const MAC_TERMINAL_SETTING_KEY: &str = "macTerminal";
+
 /// 在系统终端打开目录,可选执行命令(跑完不关窗口),终端类型由设置项 `terminal` 决定。
 /// 优先用 Windows Terminal(wt.exe);未安装或启动失败时退回 start 拉起对应 shell。
+///
+/// `app` 在本平台不参与决策(Windows 用 `shell` 参数 + 设置项 `terminal`),
+/// 但保留在签名里,让三个平台的调用点写法一致 —— 否则 macOS 需要 `app` 而
+/// Windows 不需要,`cfg` 分叉会蔓延到所有调用方。
 #[cfg(windows)]
 pub fn spawn_terminal(
+    _app: &tauri::AppHandle,
     path: &str,
     title: &str,
     command: Option<&str>,
@@ -383,30 +396,30 @@ pub(crate) fn find_git_bash() -> Option<String> {
         .find(|p| std::path::Path::new(p).is_file())
 }
 
+/// macOS:终端应用由设置项 `macTerminal` 决定(Terminal / iTerm / Warp / Ghostty),
+/// 不可用时回退系统 Terminal(见 `mac_terminal::resolve_app`)。
+///
+/// 与 Windows 分支一样把多行命令摊平 —— 这里摊平是**必要**的:命令是作为
+/// 一段文本喂给终端应用新建的 shell,不是喂给 `eval`,换行会让终端把每一行
+/// 当成一条待执行的命令(于是 `cd ... && ` 之后的内容被拆散)。
 #[cfg(target_os = "macos")]
 pub fn spawn_terminal(
+    app: &tauri::AppHandle,
     path: &str,
     _title: &str,
     command: Option<&str>,
     _shell: ShellKind,
 ) -> AppResult<()> {
     let command = flatten_multiline(command, "; ");
-    let command = command.as_deref();
-    let inner = match command {
-        Some(c) => format!(
-            "cd '{}' && {}",
-            path.replace('\'', "'\\''"),
-            c.replace('"', "\\\"")
-        ),
-        None => format!("cd '{}'", path.replace('\'', "'\\''")),
-    };
-    let script = format!("tell application \"Terminal\" to do script \"{inner}\"");
-    Command::new("osascript").args(["-e", &script]).spawn()?;
-    Ok(())
+    let app_choice = super::mac_terminal::resolve_app(
+        crate::tray::read_setting_string(app, MAC_TERMINAL_SETTING_KEY).as_deref(),
+    );
+    super::mac_terminal::spawn_with_app(app_choice, path, command.as_deref())
 }
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn spawn_terminal(
+    _app: &tauri::AppHandle,
     _path: &str,
     _title: &str,
     _command: Option<&str>,

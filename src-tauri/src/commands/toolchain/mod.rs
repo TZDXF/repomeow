@@ -56,7 +56,12 @@ pub async fn check_toolchain_update(tool: String) -> AppResult<ToolchainUpdateIn
         .map_err(|error| AppError::coded(ErrorCode::IoError, error.to_string()))
 }
 #[tauri::command]
-pub fn toolchain_op(tool: String, op: String, version: Option<String>) -> AppResult<()> {
+pub fn toolchain_op(
+    app: tauri::AppHandle,
+    tool: String,
+    op: String,
+    version: Option<String>,
+) -> AppResult<()> {
     let tool = tool.trim();
     let op = op.trim();
     if TOOLS.iter().any(|spec| spec.id == tool) {
@@ -81,6 +86,7 @@ pub fn toolchain_op(tool: String, op: String, version: Option<String>) -> AppRes
         );
         #[cfg(not(windows))]
         return spawn_terminal(
+            &app,
             &home,
             &format!("Toolchain: {tool}"),
             Some(&command),

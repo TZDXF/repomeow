@@ -2,6 +2,22 @@ import { cmd } from "@/lib/tauri";
 import type { TerminalKind } from "@/stores/settings";
 import type { Project, TerminalSessionInfo } from "@/types";
 
+/** macOS 可选终端应用(与后端 `MacTerminalApp` 的序列化名一致) */
+export type MacTerminalApp = "terminal" | "iterm" | "warp" | "ghostty";
+
+/** macOS 各终端应用的安装状态;非 macOS 平台后端恒返 false */
+export interface MacTerminalCapabilities {
+  terminal: boolean;
+  iterm: boolean;
+  warp: boolean;
+  ghostty: boolean;
+}
+
+/** 探测 macOS 终端应用安装情况;非 macOS 上各项恒为 false */
+export function getMacTerminalCapabilities(): Promise<MacTerminalCapabilities | null> {
+  return cmd<MacTerminalCapabilities>("detect_mac_terminal_capabilities").catch(() => null);
+}
+
 export interface TerminalCapabilities {
   isWindows: boolean;
   windowsTerminal: boolean;

@@ -1851,6 +1851,16 @@ export default {
       powershellHint: "命令经编码传递,对特殊字符更稳健;装有 PowerShell 7 时优先使用 pwsh",
       gitbash: "Git Bash",
       gitbashHint: "Git for Windows 自带的 Bash,适合 bash 风格命令;未检测到 Git 时回退 cmd",
+      // macOS 终端应用选择(C 组 #5)。单独一个段而不是塞进上面的 Shell 选项里:
+      // Shell 是「用哪个 shell」,这里是「用哪个终端应用」,两个维度。
+      // 首次调用会弹系统授权框(Apple Event),ad-hoc 签名下每次更新都会再问一次
+      // —— 所以提示放在设置页可回看,不做一次性 toast。
+      macApp: "系统终端应用",
+      macAppHint: "在系统终端打开项目时使用的终端应用;未检测到的选项会自动回退 Terminal",
+      macPermissionHint:
+        "首次使用会弹出系统授权框(系统询问是否允许本应用控制终端),点允许即可。本应用使用 ad-hoc 签名,更新到新版本后系统会再次询问,这是预期行为。",
+      macWarpHint: "Warp 不支持脚本内直接执行命令,选它时只打开项目目录",
+      macUnavailable: "未检测到,选择时回退 Terminal",
     },
     autostart: {
       launchAtLogin: "开机自动启动",
