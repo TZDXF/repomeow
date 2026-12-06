@@ -332,7 +332,7 @@ onMounted(() => {
           class="rounded-lg border"
           :class="!tool.found && 'border-dashed'"
         >
-          <div class="flex items-center gap-3 px-3 py-2.5">
+          <div class="flex flex-wrap items-center gap-3 px-3 py-2.5">
             <span
               class="w-24 shrink-0 font-mono text-sm font-medium"
               :class="!tool.found && 'text-muted-foreground'"
@@ -378,10 +378,23 @@ onMounted(() => {
             >
               {{ t("settings.devEnv.tools.managedByRustup") }}
             </span>
-            <!-- xcode:三种状态要能区分,并给出该做什么(而不是一句「未检测到」) -->
+            <!--
+              xcode:三种状态要能区分,并给出该做什么(而不是一句「未检测到」)。
+              布局约束(真机排版验收的返修点):hint 是本行唯一的「可读文本 + 用户唯一能
+              照做的动作」,既不能像版本号那样被省略号截断(`truncate` 会吃掉
+              `xcode-select --install` 这条指令),也不能撑破卡片边框(行容器 overflow:
+              visible,溢出会画到边框外)。做法:
+              - 行容器 `flex-wrap`:空间不足时 hint 折到下一行,而不是挤出边框;
+              - `basis-full` + `sm:basis-auto`:窄视口(对应高缩放档,webview zoom 缩小
+                CSS 视口宽度)下 hint 独占一整行,拿到整行宽度折行显示;宽视口回到行内;
+              - `min-w-0` 是让 flex item 能缩到小于内容宽度的前提(默认 `min-width:auto`
+                会卡在 min-content,长句就永远只能溢出);
+              - `break-words` + `leading-snug`:折行时按词断开,长标识符也断得开。
+              下面的 `flex-1` 空档仍在 hint 之后,宽裕时把按钮组推到行尾。
+            -->
             <span
               v-if="hintText(tool)"
-              class="shrink-0 text-xs"
+              class="min-w-0 basis-full text-xs leading-snug break-words sm:basis-auto"
               :class="tool.found ? 'text-muted-foreground' : 'text-amber-600 dark:text-amber-400'"
             >
               {{ hintText(tool) }}
