@@ -62,12 +62,19 @@ fn sentinel_token() -> String {
     )
 }
 
-/// 登录 Shell 内执行的脚本:先打哨兵,再把命令本体 `eval` 一遍。
+/// 登录 Shell 内执行的脚本:先关 xtrace,再打哨兵,最后把命令本体 `eval` 一遍。
 /// 哨兵与命令本体都经环境变量传入,不拼进脚本文本 → 无需再做引号转义,
 /// 也避免了 `sh -c` 与 `-ilc` 之间引号规则的差异。
+///
+/// 为什么第一步是 `set +x`:用户的 rc 里可能开了 `set -x`(p10k / oh-my-zsh /
+/// 调试期常见)。那些 rc 在 `-c` 命令执行**之前**就已 source 完,所以这里的
+/// `set +x` 一定跑在最后一条 rc 之后 —— 关掉之后,哨兵行与整个 `eval` 都不再被
+/// trace,输出里不会残留 `+zsh:1> eval ...` 这种行。
+/// 这件事必须在这里做,不能交给读取端按「以 `+` 开头」过滤:用户命令自己的输出
+/// 完全可能以 `+` 开头(比如 `diff` 的 `+` 行),读取端没有依据把它和 trace 区分开。
 #[cfg(target_os = "macos")]
 fn macos_command_script() -> String {
-    format!("printf '%s\\n' \"${{{CMD_SENTINEL_ENV}}}\"; eval \"${{{CMD_ENV_NAME}}}\"")
+    format!("set +x; printf '%s\\n' \"${{{CMD_SENTINEL_ENV}}}\"; eval \"${{{CMD_ENV_NAME}}}\"")
 }
 
 /// 会话元数据变更(启动/退出/停止/重启),payload 为 TerminalSessionInfo
@@ -306,30 +313,22 @@ fn build_command_pty_command(
     // shell hook 工具可用)+ 登录(读 profile,补全 PATH)+ 执行命令。
     // 命令经环境变量传递并用 printf %q 式转义,不拼进命令串。
     #[cfg(target_os = "macos")]
-    let (mut cmd, sentinel) = {
+    let (cmd, sentinel) = {
         // macOS 固定走登录 Shell(不看 shell 设置:cmd/powershell/gitbash 都是
         // Windows 概念)。此处显式忽略,避免 unused 告警。
         let _ = shell;
         let sentinel = format!("{CMD_SENTINEL_PREFIX}{}", sentinel_token());
-        let flat = crate::commands::open::flatten_multiline(Some(command), "; ")
-            .map(|flat| flat.to_string());
-        let mut c = match flat {
-            Some(body) => {
-                let script = macos_command_script();
-                let mut c = CommandBuilder::new(user_login_shell());
-                c.args(["-ilc", &script]);
-                c.env(CMD_ENV_NAME, &body);
-                c.env(CMD_SENTINEL_ENV, &sentinel);
-                c
-            }
-            None => {
-                // 多行摊平失败(理论上只可能是空输入)时退化为原来的 `sh -c`
-                let mut c = CommandBuilder::new("sh");
-                c.arg("-c");
-                c.arg(command);
-                c
-            }
-        };
+        // 命令原文**不摊平**、原样交给 `eval`:
+        // 摊平(`flatten_multiline` 把换行换成 `; `)会把 heredoc、跨行的
+        // 引号/续行弄坏(`cat <<EOF\nhello\nEOF` 变成 `cat <<EOF; hello; EOF`),
+        // 而自定义命令是多行 textarea(`CommandEditor.vue`),旧 `sh -c` 路径
+        // 是原样传原文的,摊平属于本轮新增的行为退化。
+        // `eval` 里多行本来就成立,所以这里根本不需要摊平这一步。
+        let script = macos_command_script();
+        let mut c = CommandBuilder::new(user_login_shell());
+        c.args(["-ilc", &script]);
+        c.env(CMD_ENV_NAME, command);
+        c.env(CMD_SENTINEL_ENV, &sentinel);
         c.cwd(cwd);
         c.env("TERM", "xterm-256color");
         (c, Some(sentinel))
@@ -404,8 +403,13 @@ struct CommandSentinelReader {
     sentinel: String,
     /// 还没遇到哨兵时为 false:此时读到的一切都丢弃
     armed: bool,
-    /// 已通过但不能跨块放行的字节(哨兵行尾部 / 半读的 token)
+    /// 已通过但不能跨块放行的字节(哨兵行尾部 / 半读的 token)。
+    /// 注意它不是「哨兵之前的所有字节」:已被排除的整行会即时丢弃(见 `read`),
+    /// 这里只留最后一行未结束的尾巴,所以内存与 rc 噪音总量无关。
     pending: Vec<u8>,
+    /// 累计读到的字节数(含已丢弃的前缀),只用于 16 KiB 兜底判定 ——
+    /// 不能用 `pending.len()`,因为它现在会被即时裁剪,永远到不了阈值。
+    seen: usize,
 }
 
 impl CommandSentinelReader {
@@ -416,6 +420,7 @@ impl CommandSentinelReader {
             sentinel,
             armed: false,
             pending: Vec::new(),
+            seen: 0,
         }
     }
 
@@ -427,21 +432,44 @@ impl CommandSentinelReader {
             sentinel,
             armed: false,
             pending: Vec::new(),
+            seen: 0,
         }
     }
 
-    /// 从累积字节里找哨兵;找到则返回「哨兵之后」的偏移。
-    /// 哨兵可能被 read 切成两半,所以没找到时要把尾部保留下来。
+    /// 从累积字节里找哨兵行;找到则返回「该行之后」的偏移(含行尾换行)。
+    ///
+    /// **必须按整行相等匹配,不能用子串/滑窗匹配**。原因是有真实反例的:
+    /// 用户的 rc 里开 `set -x`(p10k / oh-my-zsh / 调试期常见)时,shell 会把
+    /// 每条命令的 trace 打到屏幕上,于是哨兵行**之前**先出现一行
+    /// `+zsh:1> printf '%s\n' REPOMEOW_CMD_OUT_123-0` —— 串搜索会命中这行
+    /// trace 里的 token,从那之后切,结果是把哨兵行本身和自己后面的 trace
+    /// 一起漏给用户(既没剥离噪音,又把内部标识暴露出来)。
+    /// 整行匹配时 trace 行以 `+` 开头、整行不等于 token,因此不会被误命中,
+    /// 只有真正被 printf 打出来的那一行(整行恰等于 token)才命中。
+    ///
+    /// 只认同「已经读到行尾」的行:跨 read 被切两半的哨兵行要等下一块补齐。
     fn find_sentinel(&self) -> Option<usize> {
         let bytes = &self.pending;
         let sentinel = self.sentinel.as_bytes();
-        if sentinel.is_empty() || bytes.len() < sentinel.len() {
+        if sentinel.is_empty() {
             return None;
         }
-        bytes
-            .windows(sentinel.len())
-            .position(|window| window == sentinel)
-            .map(|offset| offset + sentinel.len())
+        let mut start = 0;
+        while let Some(offset) = bytes[start..].iter().position(|b| *b == b'\n') {
+            let end = start + offset;
+            let mut line = &bytes[start..end];
+            // `set -x` 的 trace 走到这里也不会命中;这里只容忍 Windows 风格 CRLF
+            // (登录 Shell 输出是 LF,但 PTY 在某些转发路径上可能补 \r)
+            if line.last() == Some(&b'\r') {
+                line = &line[..line.len() - 1];
+            }
+            if line == sentinel {
+                // 返回行尾换行之后:哨兵行连同换行整行丢弃,输出不以空行开头
+                return Some(end + 1);
+            }
+            start = end + 1;
+        }
+        None
     }
 }
 
@@ -462,20 +490,25 @@ impl Read for CommandSentinelReader {
                     n => n,
                 };
                 self.pending.extend_from_slice(&buf[..n]);
+                self.seen += n;
                 if let Some(after) = self.find_sentinel() {
                     self.armed = true;
+                    // 哨兵行连同它的换行一起丢掉(整行匹配已经把行尾算进去了)
                     self.pending.drain(..after);
-                    // 哨兵后紧跟可能还有换行:一并去掉,避免输出以空行开头
-                    if self.pending.first() == Some(&b'\r') {
-                        self.pending.remove(0);
-                    }
-                    if self.pending.first() == Some(&b'\n') {
-                        self.pending.remove(0);
-                    }
-                } else if self.pending.len() > 16 * 1024 {
-                    // 兜底:哨兵迟迟不出现(脚本被用户 rc 覆盖)时不能无限攒内存,
-                    // 放弃剥离直接放行剩下的内容,让用户至少看到命令的报错
+                } else if self.seen > 16 * 1024 {
+                    // 兜底:哨兵迟迟不出现(脚本被用户 rc 覆盖 / rc 把 shell 弄挂)时,
+                    // 不能永久丢弃后续字节,否则用户连命令的报错都看不到。
+                    // 放弃「等哨兵」直接放行 pending(其中只剩最后一段未结束的行;
+                    // 之前已判定不是哨兵的整行在下面被即时丢弃,不会在此涌出)。
                     self.armed = true;
+                } else {
+                    // 还没命中:把已读完的整行就地丢弃,只留最后一行未结束的尾巴。
+                    // 这样 `pending` 的长度与 rc 噪音总量无关(重度 .zshrc 打几十 KB
+                    // 也不会堆积),同时下一块仍然能和这半行拼起来。
+                    // 连一个换行都没有时整块都是同一行的前缀,原样留着等下一块
+                    if let Some(last_nl) = self.pending.iter().rposition(|b| *b == b'\n') {
+                        self.pending.drain(..last_nl + 1);
+                    }
                 }
                 continue;
             }
@@ -1554,6 +1587,125 @@ mod tests {
                 "rc 回显未剥离,输出里仍能看到 {noise}: {output:?}"
             );
         }
+    }
+
+    /// TZD-186 B 组 P1 固定回归:rc 里开 `set -x` 时,剥离仍必须成立。
+    ///
+    /// 这条用例是质检用**真实 PTY 抓字节**复现出来的缺陷,补上是为了让
+    /// 「测试有爪子」这件事真正覆盖到 `set -x` —— 上面那条 rc-noise 用例只喂了
+    /// `echo` 噪音,恰好绕开了这一情形,所以旧实现下它绿而缺陷在。
+    ///
+    /// `set -x` 会让 shell 把每条命令的 trace 打到屏幕上,顺序是:
+    /// ```
+    /// +zsh:1> printf '%s\n' REPOMEOW_CMD_OUT_<pid>-<n>   ← trace 里先出现 token
+    /// REPOMEOW_CMD_OUT_<pid>-<n>                          ← 真正的哨兵行
+    /// +zsh:1> eval 'echo REAL_OUTPUT:42'                  ← 哨兵之后的 trace
+    /// +(eval):1> echo REAL_OUTPUT:42
+    /// REAL_OUTPUT:42
+    /// ```
+    /// 旧实现用子串滑窗找 token,于是命中在**第一行 trace** 里,从那之后切 ——
+    /// 结果哨兵行本身和它后面的 trace 全漏给用户。整行锚定匹配才不会被 trace
+    /// 行(整行不等于 token)误命中。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_command_session_strips_rc_noise_even_with_xtrace() {
+        let profile_dir = std::env::temp_dir().join(format!(
+            "repomeow-rc-xtrace-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        // rc 只开 trace,不产生别的噪音 —— 这样失败时只剩「trace 泄漏」一种解释
+        std::fs::write(profile_dir.join(".zprofile"), "set -x\n").unwrap();
+
+        let sentinel = format!("{CMD_SENTINEL_PREFIX}{}", sentinel_token());
+        let mut cmd = CommandBuilder::new("/bin/zsh");
+        cmd.args(["-ilc", &macos_command_script()]);
+        cmd.env(CMD_ENV_NAME, "printf 'REAL_OUTPUT:%s\\n' \"$((40+2))\"");
+        cmd.env(CMD_SENTINEL_ENV, &sentinel);
+        cmd.cwd(".");
+        cmd.env("ZDOTDIR", &profile_dir);
+        let (output, exit_code) =
+            exercise_pty_command_with_sentinel(cmd, Some(sentinel.clone()), None);
+
+        let _ = std::fs::remove_dir_all(&profile_dir);
+
+        assert_eq!(exit_code, 0, "`set -x` 下命令未正常结束: {output:?}");
+        assert!(
+            output.contains("REAL_OUTPUT:42"),
+            "命令输出丢失: {output:?}"
+        );
+        // 核心断言一:哨兵 token(内部标识)绝不能出现在用户终端里
+        assert!(
+            !output.contains(CMD_SENTINEL_PREFIX),
+            "哨兵行泄漏给用户了(token {} 出现在输出里): {output:?}",
+            sentinel
+        );
+        // 核心断言二:哨兵之后的 trace 也不能漏
+        assert!(
+            !output.contains("+zsh:") && !output.contains("+(eval):"),
+            "`set -x` 的 trace 未被剥离: {output:?}"
+        );
+    }
+
+    /// 整行锚定匹配的单元级反例:质检给的那串真实 PTY 字节直接喂给读取器。
+    /// 与上面那条的真实 PTY 用例互补 —— 一条钉「端到端」,一条钉「匹配策略」。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sentinel_reader_ignores_token_that_only_appears_inside_trace_line() {
+        let sentinel = "REPOMEOW_CMD_OUT_123-0".to_string();
+        // 顺序与真实 PTY 一致:trace 在先,哨兵行在后,然后才是命令输出
+        // 前半段是 `set -x` 下真实存在的 trace(哨兵行之前);后半段是哨兵行
+        // 之后的命令输出。生产脚本在同一步里已用 `set +x` 掐掉哨兵之后的 trace
+        // (见 `macos_command_script`),所以这里不再构造哨兵后的 trace 行 ——
+        // 读取端的职责只是「别被哨兵之前的 trace 里的 token 误命中」。
+        let raw = format!(
+            "+zsh:1> printf '%s\\n' {sentinel}\n\
+             +zsh:1> set +x\n\
+             {sentinel}\n\
+             REAL_OUTPUT:42\n"
+        );
+        let mut reader =
+            CommandSentinelReader::new(Box::new(std::io::Cursor::new(raw.into_bytes())), sentinel);
+        let mut out = String::new();
+        reader.read_to_string(&mut out).unwrap();
+        assert_eq!(
+            out, "REAL_OUTPUT:42\n",
+            "读取器应只放行命令自身输出;实际放行: {out:?}"
+        );
+    }
+
+    /// 多行命令必须原样执行:heredoc 在应用内嵌终端里也要成立。
+    /// 摊平(`; ` 连接)会把 `cat <<EOF / hello / EOF` 变成
+    /// `cat <<EOF; hello; EOF`,heredoc 直接坏掉 —— 这条用例钉住「不摊平」。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_command_session_runs_multiline_heredoc() {
+        let profile_dir = std::env::temp_dir().join(format!(
+            "repomeow-rc-heredoc-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        std::fs::write(profile_dir.join(".zprofile"), "").unwrap();
+
+        let command = "cat <<EOF\nheredoc_line_one\nheredoc_line_two\nEOF";
+        let sentinel = format!("{CMD_SENTINEL_PREFIX}{}", sentinel_token());
+        let mut cmd = CommandBuilder::new("/bin/zsh");
+        cmd.args(["-ilc", &macos_command_script()]);
+        cmd.env(CMD_ENV_NAME, command);
+        cmd.env(CMD_SENTINEL_ENV, &sentinel);
+        cmd.cwd(".");
+        cmd.env("ZDOTDIR", &profile_dir);
+        let (output, exit_code) = exercise_pty_command_with_sentinel(cmd, Some(sentinel), None);
+
+        let _ = std::fs::remove_dir_all(&profile_dir);
+
+        assert_eq!(exit_code, 0, "多行命令执行失败: {output:?}");
+        assert!(
+            output.contains("heredoc_line_one") && output.contains("heredoc_line_two"),
+            "heredoc 被摊平破坏(命令原文必须原样交给 eval): {output:?}"
+        );
     }
 
     /// 反证:哨兵为 None(等同修复前的旧实现)时,rc 噪音会留在输出里。
