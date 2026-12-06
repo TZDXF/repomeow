@@ -14,9 +14,9 @@
 //! 副作用是首次使用时系统会弹「RepoMeow 想控制 Terminal」的授权框,这是 macOS
 //! 的既定行为;UI 里有说明(见 `settings.terminal.macPermissionHint`)。
 
-/// 仅 `spawn_with_app` 用到;该函数只在 macOS 有调用方,故这里同步门控,
-/// 否则 Windows 目标裁掉函数后会报 unused import。
-#[cfg(any(target_os = "macos", test))]
+/// 仅 `spawn_with_app` 用到,故与它同门控(只 macOS,不带 test)——
+/// 否则 Windows 的 `--lib --tests` 那一遍会报 unused import。
+#[cfg(target_os = "macos")]
 use crate::error::{AppError, AppResult, ErrorCode};
 
 /// 可选终端应用。`Terminal` 是 macOS 自带、恒可用;其余按 bundle 是否存在判断。
@@ -150,7 +150,12 @@ pub(crate) fn build_osascript_source(
 }
 
 /// 统一入口:按设置项拉起终端;应用不可用时回退 Terminal。
-#[cfg(any(target_os = "macos", test))]
+/// 只挂 `target_os = "macos"`(不带 `test`):它的唯一调用方是 macOS 的
+/// `spawn_terminal`,测试从不直接调用它。带 `test` 会在 Windows 的
+/// `--lib --tests` 那一遍把函数编进来却没有调用方,报 `never used` ——
+/// 这正是 CI 第三次红了之后查到的差异:上面几个函数测试要用所以带 `test`,
+/// 这一个不带,两者不能一刀切。
+#[cfg(target_os = "macos")]
 pub(crate) fn spawn_with_app(
     app: MacTerminalApp,
     path: &str,
