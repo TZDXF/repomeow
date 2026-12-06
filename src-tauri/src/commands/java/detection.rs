@@ -23,8 +23,10 @@ pub(super) fn detect_jdks_blocking() -> AppResult<Vec<JdkCandidate>> {
             continue;
         }
         if let Some(version) = probe_java_version(&java) {
+            // 对外报 `Contents/Home`(macOS bundle)而不是 `.jdk` 包根,
+            // 否则用户拿这个值当 JAVA_HOME 时 `$JAVA_HOME/bin` 是空的
             result.push(JdkCandidate {
-                path: display_path(&home),
+                path: display_path(&jdk_home(&home)),
                 version,
             });
         }
@@ -122,21 +124,45 @@ fn child_dirs(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// JDK 根目录下的 java 可执行文件;不存在则该候选无效
+/// 候选目录里的 java 可执行文件;两种布局都认,不存在则该候选无效。
+///
+/// macOS 发行包(Adoptium/Zulu 的 `mac` 资产)是 **`.jdk` bundle 布局**:
+/// 解压出来 `<top>/Contents/Home/bin/java`,而不是 `<top>/bin/java`。
+/// 已用真实包核实(OpenJDK21U-jdk_aarch64_mac ... .tar.gz 里唯一一条
+/// `bin/java` 是 `jdk-21.0.13.1+2/Contents/Home/bin/java`)。
+/// 所以这里在 macOS 上先按标准布局找,再回退 `Contents/Home` ——
+/// 否则「在线安装成功但安装完立刻判无效」,install 与探测两处都会失败。
 pub(super) fn java_bin(home: &Path) -> Option<PathBuf> {
-    if cfg!(windows) {
-        let exe = home.join("bin").join("java.exe");
-        if exe.is_file() {
-            return Some(exe);
-        }
-        None
-    } else {
-        let bin = home.join("bin").join("java");
-        if bin.is_file() {
-            return Some(bin);
-        }
-        None
+    let exe = if cfg!(windows) { "java.exe" } else { "java" };
+    // 标准布局(Windows / Linux / macOS 的 Linux 式打包)
+    let direct = home.join("bin").join(exe);
+    if direct.is_file() {
+        return Some(direct);
     }
+    // macOS bundle 布局:`<name>.jdk/Contents/Home/bin/java`
+    if cfg!(target_os = "macos") {
+        let bundled = home.join("Contents").join("Home").join("bin").join(exe);
+        if bundled.is_file() {
+            return Some(bundled);
+        }
+    }
+    None
+}
+
+/// 把一个候选目录规整成「真正的 JDK home」:macOS 上若传入的是 `.jdk` 包根
+/// (`<name>.jdk/`),返回其 `Contents/Home`;其余情况原样返回。
+///
+/// 用途:UI/持久化里记录的是能作为 JAVA_HOME 的目录。`java_bin` 已经能透过
+/// bundle 找到 java,但 `JAVA_HOME` 若指向 `.jdk` 包根,`javac`/构建工具按
+/// `$JAVA_HOME/bin` 拼路径会找不到 —— 所以对外暴露的 path 必须是 `Contents/Home`。
+pub(super) fn jdk_home(home: &Path) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        let inner = home.join("Contents").join("Home");
+        if inner.is_dir() {
+            return inner;
+        }
+    }
+    home.to_path_buf()
 }
 
 /// 去重用的稳定 key:canonicalize 失败(目录已消失等)回退原路径

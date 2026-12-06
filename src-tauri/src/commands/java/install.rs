@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter};
 use sha2::{Digest, Sha256};
 
-use super::detection::{display_path, env_dir, java_bin, probe_java_version};
+use super::detection::{display_path, env_dir, java_bin, jdk_home, probe_java_version};
 use super::remote::{asset_checksum, http_client, resolve_asset};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{JdkCandidate, JdkVendor};
@@ -351,7 +351,8 @@ fn install_jdk_blocking(app: &AppHandle, vendor: JdkVendor, major: u32) -> AppRe
                     AppError::coded(ErrorCode::JdkInstallFailed, display_path(&target))
                 })?;
             return Ok(JdkCandidate {
-                path: display_path(&target),
+                // macOS 上是 `.jdk` 包根,对外报 `Contents/Home`
+                path: display_path(&jdk_home(&target)),
                 version,
             });
         }
@@ -367,7 +368,7 @@ fn install_jdk_blocking(app: &AppHandle, vendor: JdkVendor, major: u32) -> AppRe
         let version = probe_java_version(&java)
             .ok_or_else(|| AppError::coded(ErrorCode::JdkInstallFailed, display_path(&target)))?;
         Ok(JdkCandidate {
-            path: display_path(&target),
+            path: display_path(&jdk_home(&target)),
             version,
         })
     })();

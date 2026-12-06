@@ -3,7 +3,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use super::builds::java_builds_from_files;
-use super::detection::{check_jdk, detect_jdks_blocking, parse_java_version};
+use super::detection::{check_jdk, detect_jdks_blocking, java_bin, jdk_home, parse_java_version};
 use super::install::{extract_zip, move_dir};
 use super::remote::{
     is_zulu_jdk_zip, list_adoptium_releases, list_openjdk_releases, list_zulu_releases,
@@ -186,7 +186,9 @@ fn wrapper_prefix_follows_wrapper_not_platform() {
         .find(|g| g.tool == JavaBuildTool::Maven)
         .unwrap();
     assert!(
-        maven_group.run_command.starts_with(&format!("{maven} spring-boot:run")) ,
+        maven_group
+            .run_command
+            .starts_with(&format!("{maven} spring-boot:run")),
         "有 wrapper 时应执行 `{maven} spring-boot:run`,实际: {}",
         maven_group.run_command
     );
@@ -405,4 +407,81 @@ fn lists_openjdk_releases_newest_first() {
             .iter()
             .all(|r| r.version.starts_with(&format!("{}+", r.major))));
     }
+}
+
+/// #11 macOS 收尾:Adoptium/Zulu 的 mac 资产是 `.jdk` bundle 布局,
+/// 解压出来是 `<name>.jdk/Contents/Home/bin/java`,不是 `<name>/bin/java`。
+///
+/// 已用真实包核实(OpenJDK21U-jdk_aarch64_mac ... .tar.gz 的顶层唯一目录是
+/// `jdk-21.0.13.1+2/`,且其中唯一一条 `bin/java` 位于
+/// `jdk-21.0.13.1+2/Contents/Home/bin/java`)。
+/// 这条用例用**同样的目录形状**造两套布局,钉住两件事:
+/// 1) `java_bin` 两种布局都能找到 java,否则「安装成功但装完立刻判无效」;
+/// 2) `jdk_home` 对 bundle 布局返回 `Contents/Home`,否则用户拿这个值当
+///    JAVA_HOME 时 `$JAVA_HOME/bin` 是空的。
+#[test]
+fn macos_bundle_layout_is_recognised_by_java_bin_and_jdk_home() {
+    let root = temp_project_dir("jdk-layout");
+
+    // 标准布局(Linux/Windows 式)
+    let flat = root.join("jdk-flat");
+    fs::create_dir_all(flat.join("bin")).unwrap();
+    let flat_bin = flat
+        .join("bin")
+        .join(if cfg!(windows) { "java.exe" } else { "java" });
+    fs::write(&flat_bin, b"bin").unwrap();
+    assert_eq!(
+        java_bin(&flat).as_deref(),
+        Some(flat_bin.as_path()),
+        "标准布局必须能找到 java"
+    );
+    assert_eq!(
+        jdk_home(&flat),
+        flat,
+        "标准布局的 home 就是它自己,不能被改写"
+    );
+
+    // macOS bundle 布局:`<name>.jdk/Contents/Home/bin/java`
+    let bundle = root.join("jdk-21.jdk");
+    let contents_home = bundle.join("Contents").join("Home");
+    fs::create_dir_all(contents_home.join("bin")).unwrap();
+    let bundled_bin =
+        contents_home
+            .join("bin")
+            .join(if cfg!(windows) { "java.exe" } else { "java" });
+    fs::write(&bundled_bin, b"bin").unwrap();
+
+    // 「认 bundle 布局」只在 macOS 生效:Windows/Linux 的 JDK 发行包从来不是
+    // `.jdk` bundle(Windows 是 zip 里 `<name>/bin/java.exe`、Linux 是
+    // `<name>/bin/java`),那里刻意**不**认这个布局,避免把 `Contents/Home`
+    // 这种路径误当成候选。
+    //
+    // 断言用 `cfg!`(运行期常量)而不是 `#[cfg]`:生产实现本身也是 `cfg!`,
+    // 这样「模拟 Windows 形态」时(把实现里的 `cfg!(macos)` 换成别的平台)
+    // 断言会跟着一起变,不会出现「实现已改、断言仍是 macos 分支」的假红。
+    if cfg!(target_os = "macos") {
+        assert_eq!(
+            java_bin(&bundle).as_deref(),
+            Some(bundled_bin.as_path()),
+            "macOS bundle 布局必须能找到 java(否则在线安装装完就判无效)"
+        );
+        assert_eq!(
+            jdk_home(&bundle),
+            contents_home,
+            "macOS 上对外必须报 Contents/Home,不能报 .jdk 包根"
+        );
+    } else {
+        assert!(
+            java_bin(&bundle).is_none(),
+            "非 macOS 不该认 bundle 布局(与改动前行为一致)"
+        );
+        assert_eq!(jdk_home(&bundle), bundle, "非 macOS 的 home 恒等于传入值");
+    }
+
+    // bundle 里没有 java 时不能被误判为有效候选
+    let empty_bundle = root.join("nothing.jdk");
+    fs::create_dir_all(empty_bundle.join("Contents").join("Home")).unwrap();
+    assert!(java_bin(&empty_bundle).is_none());
+
+    fs::remove_dir_all(root).ok();
 }
