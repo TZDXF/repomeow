@@ -215,7 +215,7 @@ fn open_dir_with_app(app: MacTerminalApp, path: &str) -> AppResult<()> {
 /// 而这两个错误码几乎总是同一个原因:macOS 的自动化授权没给。
 /// UI 的 `macPermissionHint` 已解释「首次会弹框、ad-hoc 签名下更新后会再问」,
 /// 错误路径这里把「去哪儿点」说清楚,不让用户面对一串数字。
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn describe_osascript_failure(code: i32, stderr: &str, app: MacTerminalApp) -> String {
     match code {
         // errAEEventNotPermitted / errAEEventWouldRequireUserConsent
