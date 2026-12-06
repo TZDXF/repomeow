@@ -12,13 +12,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import ReportAuthorPicker from "@/components/report/ReportAuthorPicker.vue";
+import { authorLabel, uniqueAuthors } from "@/components/report/author-spec";
 import ReportCommitList from "@/components/report/ReportCommitList.vue";
 import ReportPeriodControls from "@/components/report/ReportPeriodControls.vue";
 import ReportProjectSelector from "@/components/report/ReportProjectSelector.vue";
 import ReportResultPanel from "@/components/report/ReportResultPanel.vue";
 import type { TagFilterMode } from "@/components/report/project-selector";
 import { createDefaultReportPeriod, toLocalDate } from "@/components/report/report-period";
-import { generateAndSaveReport, type ProjectCommits } from "@/lib/ai";
+import { generateAndSaveReports, listReportAuthors, type ProjectCommits } from "@/lib/ai";
 import { planBatchItems, type BatchItem } from "@/lib/batch-report";
 import { formatDate, parseDateStr } from "@/lib/format";
 import { copyToClipboard } from "@/lib/utils";
@@ -28,13 +30,20 @@ import { useBatchReportStore } from "@/stores/batch-report";
 import { useProjectsStore } from "@/stores/projects";
 import { useSettingsStore } from "@/stores/settings";
 import { useTagsStore } from "@/stores/tags";
-import type { GitCommitInfo, GitUser, WorkWeekRanges } from "@/types";
+import type {
+  GitAuthor,
+  GitCommitInfo,
+  GitUser,
+  ReportAuthorCandidate,
+  ReportAuthorMode,
+  WorkWeekRanges,
+} from "@/types";
+import { Switch } from "@/components/ui/switch";
 
-type AuthorMode = "me" | "all";
-
-const AUTHOR_OPTIONS: { value: AuthorMode; labelKey: string }[] = [
+const AUTHOR_OPTIONS: { value: ReportAuthorMode; labelKey: string }[] = [
     { value: "me", labelKey: "report.authorMe" },
     { value: "all", labelKey: "report.authorAll" },
+    { value: "custom", labelKey: "report.authorCustom" },
   ],
   { t } = useI18n(),
   props = defineProps<{ presetProjectId?: number; tagFilterMode?: TagFilterMode }>(),
@@ -57,10 +66,20 @@ const AUTHOR_OPTIONS: { value: AuthorMode; labelKey: string }[] = [
   selectedIds = ref<number[]>([]),
   // shallowRef 避免把日期类实例展开为结构类型；子组件每次以完整对象更新选择。
   period = shallowRef(createDefaultReportPeriod()),
-  authorMode = ref<AuthorMode>("me"),
+  authorMode = ref<ReportAuthorMode>("me"),
+  /** 「指定作者」模式的作者集合(与分作者开关一起决定产出几份报告) */
+  selectedAuthors = ref<GitAuthor[]>([]),
+  /** 按作者分别生成:每位作者各一份报告 */
+  splitByAuthor = ref(false),
+  /** 候选作者(所选项目在时间范围内实际提交过的人) */
+  authorCandidates = ref<ReportAuthorCandidate[]>([]),
+  loadingAuthors = ref(false),
   generating = ref(false),
-  result = ref(""),
-  savedHistoryId = ref<number | null>(null),
+  /** 本次生成的报告(分作者时多份,用右上角作者切换查看) */
+  reports = ref<{ historyId: number; result: string; author?: GitAuthor }[]>([]),
+  activeReportIndex = ref(0),
+  result = computed(() => reports.value[activeReportIndex.value]?.result ?? ""),
+  savedHistoryId = computed(() => reports.value[activeReportIndex.value]?.historyId ?? null),
   // ── 批量生成(进度在右下角浮窗展示,见 stores/batch-report) ──────────────
   batchStore = useBatchReportStore(),
   isBatch = computed(() => period.value.execMode === "batch"),
@@ -173,10 +192,13 @@ watch(open, (v) => {
   if (!v) {
     return;
   }
-  result.value = "";
-  savedHistoryId.value = null;
+  reports.value = [];
+  activeReportIndex.value = 0;
   period.value = createDefaultReportPeriod();
   authorMode.value = "me";
+  selectedAuthors.value = [];
+  splitByAuthor.value = false;
+  authorCandidates.value = [];
   commitData.value = [];
   if (!tagsStore.tags.length) {
     void tagsStore.fetchTags();
@@ -196,6 +218,38 @@ watch(open, (v) => {
 const loadingCommits = ref(false);
 /** 筛选快速变化时防止旧请求覆盖新结果 */
 let commitsToken = 0;
+
+/** 候选作者:所选项目在时间范围内实际提交过的人(「指定作者」模式专用)。
+ *  与提交预览同口径(libgit2、跳过合并提交),换项目/时间范围时重新拉取。 */
+async function loadAuthors() {
+  if (authorMode.value !== "custom" || isBatch.value) {
+    return;
+  }
+  const ids = effectiveProjectIds.value,
+    token = ++authorsToken;
+  loadingAuthors.value = true;
+  try {
+    const candidates = await listReportAuthors({
+      projectIds: ids,
+      dateFrom: formatDate(range.value.from),
+      dateTo: formatDate(range.value.to),
+    });
+    if (token === authorsToken) {
+      authorCandidates.value = candidates;
+    }
+  } catch (e) {
+    if (token === authorsToken) {
+      authorCandidates.value = [];
+      toast.error(t("report.loadAuthorsFailed", { error: e instanceof Error ? e.message : e }));
+    }
+  } finally {
+    if (token === authorsToken) {
+      loadingAuthors.value = false;
+    }
+  }
+}
+/** 候选请求的竞态守卫(筛选连续变化时只认最后一次) */
+let authorsToken = 0;
 
 /** 按当前项目/时间范围/作者过滤拉取提交记录(打开弹窗与筛选变化时自动触发)。
  *  批量模式下不预拉提交(跨度大,逐时段在执行时拉取) */
@@ -217,11 +271,17 @@ async function loadCommits() {
       until = `${formatDate(range.value.to)} 23:59:59`,
       data = await Promise.all(
         projects.map(async (p) => {
-          // "仅自己":取该仓库 git 用户身份作为 --author 过滤;未配置则不过滤
+          // "仅自己":取该仓库 git 用户身份作为 --author 过滤;未配置则不过滤。
+          // "指定作者"的精确过滤在后端,这里只做预览(split 时按各作者取并集)。
           let author: string | undefined;
           if (authorMode.value === "me") {
             const user = await cmd<GitUser>("git_current_user", { path: p.path }).catch(() => null);
             author = user?.name || user?.email || undefined;
+          }
+          if (authorMode.value === "custom" && selectedAuthors.value.length === 1) {
+            // 单人指定作者时预览可用 --author 精确到该身份,多人则不预过滤(取并集)
+            const [only] = selectedAuthors.value;
+            author = only.email.trim() || only.name.trim() || undefined;
           }
           return {
             projectName: p.name,
@@ -264,9 +324,13 @@ watch(
       formatDate(range.value.from),
       formatDate(range.value.to),
       authorMode.value,
+      authorMode.value === "custom" ? selectedAuthors.value.map(authorLabel).join(",") : "",
       period.value.execMode,
     ].join("|"),
-  () => void loadCommits(),
+  () => {
+    void loadCommits();
+    void loadAuthors();
+  },
 );
 
 async function generate() {
@@ -279,35 +343,49 @@ async function generate() {
     return;
   }
   // 预览数据只用于提前反馈；后端会重新读取项目和 Git 提交并保存一致的快照。
-  if (!commitData.value.some((project) => project.commits.length)) {
-    result.value = "";
+  // 指定作者模式下预览可能因单人过滤而偏少,交给后端判定(全部无提交时返回空数组)
+  if (authorMode.value !== "custom" && !commitData.value.some((p) => p.commits.length)) {
+    reports.value = [];
     toast.info(t("report.noCommits"));
     return;
   }
+  if (authorMode.value === "custom" && !selectedAuthors.value.length) {
+    toast.error(t("report.authorRequired"));
+    return;
+  }
   generating.value = true;
-  savedHistoryId.value = null;
+  reports.value = [];
   try {
     const dateFrom = formatDate(range.value.from),
       dateTo = formatDate(range.value.to),
       rangeLabel =
         dateFrom === dateTo ? dateFrom : t("report.rangeLabel", { from: dateFrom, to: dateTo }),
-      generated = await generateAndSaveReport({
+      generated = await generateAndSaveReports({
         projectIds: ids,
         dateFrom,
         dateTo,
         rangeLabel,
         authorMode: authorMode.value,
+        authors: authorMode.value === "custom" ? uniqueAuthors(selectedAuthors.value) : [],
+        splitByAuthor: authorMode.value === "custom" && splitByAuthor.value,
         language: settings.language,
         periodType: period.value.mode,
       });
-    if (!generated) {
-      result.value = "";
+    if (!generated.length) {
+      reports.value = [];
       toast.info(t("report.noCommits"));
       return;
     }
-    result.value = generated.result;
-    commitData.value = generated.commitData.filter((d) => d.commits.length);
-    savedHistoryId.value = generated.historyId;
+    reports.value = generated.map((report) => ({
+      historyId: report.historyId,
+      result: report.result,
+      author: report.author,
+    }));
+    activeReportIndex.value = 0;
+    commitData.value = generated[0].commitData.filter((d) => d.commits.length);
+    if (generated.length > 1) {
+      toast.success(t("report.splitGenerated", { count: generated.length }));
+    }
   } catch (e) {
     toast.error(e instanceof Error ? e.message : String(e));
   } finally {
@@ -365,11 +443,17 @@ async function startBatch() {
     return;
   }
 
+  if (authorMode.value === "custom" && !selectedAuthors.value.length) {
+    toast.error(t("report.authorRequired"));
+    return;
+  }
   const projects = activeProjects.value.filter((p) => ids.includes(p.id));
   void batchStore.start(items, {
     periodType: period.value.mode,
     projects,
     authorMode: authorMode.value,
+    authors: authorMode.value === "custom" ? uniqueAuthors(selectedAuthors.value) : [],
+    splitByAuthor: authorMode.value === "custom" && splitByAuthor.value,
     language: settings.language,
     concurrency: settings.aiConcurrency,
   });
@@ -442,6 +526,33 @@ async function startBatch() {
                   </span>
                 </Button>
               </div>
+
+              <!-- 指定作者:多选候选 + 手动补录;分作者开关决定产出几份报告 -->
+              <template v-if="authorMode === 'custom'">
+                <ReportAuthorPicker
+                  v-model="selectedAuthors"
+                  :candidates="authorCandidates"
+                  :loading="loadingAuthors"
+                />
+                <label class="mt-1 flex items-start gap-2 text-xs">
+                  <Switch
+                    :model-value="splitByAuthor"
+                    :disabled="selectedAuthors.length < 2"
+                    class="mt-0.5 shrink-0"
+                    @update:model-value="splitByAuthor = $event === true"
+                  />
+                  <span class="flex flex-col">
+                    <span class="font-medium">{{ t("report.splitByAuthor") }}</span>
+                    <span class="text-[11px] text-muted-foreground">
+                      {{
+                        selectedAuthors.length < 2
+                          ? t("report.splitByAuthorNeedTwo")
+                          : t("report.splitByAuthorHint", { count: selectedAuthors.length })
+                      }}
+                    </span>
+                  </span>
+                </label>
+              </template>
             </div>
 
             <ReportCommitList v-if="!isBatch && commitData.length" :commit-data="commitData" />
@@ -479,15 +590,32 @@ async function startBatch() {
              批量进度不在此展示,由右下角浮窗(BatchProgressFloat)承载。
              结果面板用 absolute 脱离文档流:行高只由左侧配置栏决定,
              预览高度以左侧为准,Markdown 再长也只走面板内部滚动,不会撑高弹窗 -->
-        <div v-if="result || generating" class="relative min-h-0 min-w-0 flex-1">
-          <ReportResultPanel
-            class="absolute inset-0"
-            :result="result"
-            :generating="generating"
-            :saved-history-id="savedHistoryId"
-            :language="settings.language"
-            @copy="copyResult"
-          />
+        <div v-if="result || generating" class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
+          <!-- 分作者:每份报告一个页签,标题带作者身份 -->
+          <div v-if="reports.length > 1" class="flex shrink-0 flex-wrap items-center gap-1.5">
+            <Button
+              v-for="(report, index) in reports"
+              :key="report.historyId"
+              size="sm"
+              class="h-7 max-w-56 px-2.5 text-xs"
+              :variant="index === activeReportIndex ? 'default' : 'outline'"
+              @click="activeReportIndex = index"
+            >
+              <span class="truncate">{{
+                report.author ? authorLabel(report.author) : t("report.authorAll")
+              }}</span>
+            </Button>
+          </div>
+          <div class="relative min-h-0 min-w-0 flex-1">
+            <ReportResultPanel
+              class="absolute inset-0"
+              :result="result"
+              :generating="generating"
+              :saved-history-id="savedHistoryId"
+              :language="settings.language"
+              @copy="copyResult"
+            />
+          </div>
         </div>
       </div>
     </DialogContent>

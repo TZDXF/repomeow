@@ -69,6 +69,13 @@ pub(super) fn arg_u64_opt(args: &Value, key: &str) -> Result<Option<u64>, ToolEx
     }
 }
 
+pub(super) fn arg_bool_opt(args: &Value, key: &str) -> Result<bool, ToolExecutionError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(false),
+        Some(value) => value.as_bool().ok_or_else(|| tool_err(invalid_arg(key))),
+    }
+}
+
 /// 按 UTF-8 边界截断并标注原始长度。
 pub(super) fn truncate_bytes(text: String, max_bytes: usize) -> String {
     if text.len() <= max_bytes {

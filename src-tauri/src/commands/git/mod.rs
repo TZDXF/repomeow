@@ -18,10 +18,10 @@ use crate::commands::account;
 use crate::db::Db;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{
-    GitAuthorStat, GitBranchTrack, GitBranches, GitCommitContext, GitCommitFile, GitCommitFileDiff,
-    GitCommitInfo, GitDayStat, GitFileTypeStat, GitGraphBatch, GitGraphCommit, GitMergeResult,
-    GitProjectStats, GitPullResult, GitRebaseResult, GitStash, GitStatus, GitUntrackedFile,
-    GitUser, GitWorktree, GitWorktreeFile,
+    GitAuthor, GitAuthorStat, GitBranchTrack, GitBranches, GitCommitContext, GitCommitFile,
+    GitCommitFileDiff, GitCommitInfo, GitDayStat, GitFileTypeStat, GitGraphBatch, GitGraphCommit,
+    GitMergeResult, GitProjectStats, GitPullResult, GitRebaseResult, GitStash, GitStatus,
+    GitUntrackedFile, GitUser, GitWorktree, GitWorktreeFile,
 };
 
 mod fetch;

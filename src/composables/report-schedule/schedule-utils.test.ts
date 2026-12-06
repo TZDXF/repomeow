@@ -6,6 +6,7 @@ import {
   createEmptyScheduleForm,
   isScheduleFormValid,
   projectNames,
+  scheduleAuthorLabel,
   scheduleToForm,
   tagNames,
   weekdayModeOf,
@@ -21,6 +22,8 @@ function makeSchedule(overrides: Partial<ReportSchedule> = {}): ReportSchedule {
     projectIds: [1, 2],
     tagIds: [3],
     authorMode: "all",
+    authors: [],
+    splitByAuthor: false,
     timeOfDay: "18:30",
     weekdaysOnly: true,
     chineseWorkdayOnly: false,
@@ -54,6 +57,53 @@ describe("scheduleToForm", () => {
     expect(form.tagIds).not.toBe(s.tagIds);
   });
 
+  it("缺省 authors/splitByAuthor 的老配置回填为空作者 + 不分作者(等于现状)", () => {
+    // 迁移 014 之前落库的行没有这两个字段,后端读出来是默认值;这里模拟前端拿到旧结构
+    const legacy = makeSchedule({ authorMode: "me" }) as Partial<ReportSchedule>;
+    delete legacy.authors;
+    delete legacy.splitByAuthor;
+    const form = scheduleToForm(legacy as ReportSchedule);
+    expect(form.authors).toEqual([]);
+    expect(form.splitByAuthor).toBe(false);
+    expect(form.authorMode).toBe("me");
+  });
+
+  it("指定作者 + 分作者开关往返一致,且作者数组是拷贝", () => {
+    const authors = [
+      { name: "Alice", email: "alice@corp.com" },
+      { name: "Alice", email: "alice@home.com" },
+    ];
+    const editing = makeSchedule({
+        authorMode: "custom",
+        authors,
+        splitByAuthor: true,
+      }),
+      form = scheduleToForm(editing),
+      rebuilt = buildScheduleFromForm(form, editing);
+    expect(form.authors).toEqual(authors);
+    expect(form.authors).not.toBe(authors);
+    expect(rebuilt.authorMode).toBe("custom");
+    expect(rebuilt.authors).toEqual(authors);
+    expect(rebuilt.splitByAuthor).toBe(true);
+    // 编辑时保留 id / enabled / lastRunAt,不能因作者维度扩展而丢
+    expect(rebuilt.id).toBe(editing.id);
+    expect(rebuilt.enabled).toBe(editing.enabled);
+    expect(rebuilt.lastRunAt).toBe(editing.lastRunAt);
+  });
+
+  it("切回 me/all 时不残留作者名单与分作者开关", () => {
+    const form = {
+      ...createEmptyScheduleForm(),
+      authorMode: "all" as const,
+      authors: [{ name: "Alice", email: "alice@corp.com" }],
+      splitByAuthor: true,
+      projectIds: [1],
+    };
+    const s = buildScheduleFromForm(form, null);
+    expect(s.authors).toEqual([]);
+    expect(s.splitByAuthor).toBe(false);
+  });
+
   it("weeklyStartWeekday/weeklyEndWeekday 为 0 时回退到 1/5", () => {
     const form = scheduleToForm(makeSchedule({ weeklyStartWeekday: 0, weeklyEndWeekday: 0 }));
     expect(form.weeklyStart).toBe(1);
@@ -71,9 +121,10 @@ describe("weekdayModeOf", () => {
 
 describe("isScheduleFormValid", () => {
   it("项目或包含标签至少一项", () => {
-    expect(isScheduleFormValid({ projectIds: [], tagIds: [] })).toBe(false);
-    expect(isScheduleFormValid({ projectIds: [1], tagIds: [] })).toBe(true);
-    expect(isScheduleFormValid({ projectIds: [], tagIds: [2] })).toBe(true);
+    const base = { authorMode: "me" as const, authors: [] };
+    expect(isScheduleFormValid({ ...base, projectIds: [], tagIds: [] })).toBe(false);
+    expect(isScheduleFormValid({ ...base, projectIds: [1], tagIds: [] })).toBe(true);
+    expect(isScheduleFormValid({ ...base, projectIds: [], tagIds: [2] })).toBe(true);
   });
 });
 
@@ -151,5 +202,45 @@ describe("projectNames / tagNames", () => {
     ];
     expect(projectNames([2, 99, 1], projects)).toEqual(["乙", "甲"]);
     expect(tagNames([1], [])).toEqual([]);
+  });
+});
+
+describe("scheduleAuthorLabel", () => {
+  const labels = { me: "仅我自己", all: "所有人", split: "分作者", unset: "未配置作者" };
+
+  it("me/all 用固定文案,custom 列姓名并可带分作者标记", () => {
+    expect(
+      scheduleAuthorLabel({ authorMode: "me", authors: [], splitByAuthor: false }, labels),
+    ).toBe("仅我自己");
+    expect(
+      scheduleAuthorLabel({ authorMode: "all", authors: [], splitByAuthor: false }, labels),
+    ).toBe("所有人");
+    expect(
+      scheduleAuthorLabel(
+        {
+          authorMode: "custom",
+          authors: [
+            { name: "Alice", email: "alice@corp.com" },
+            { name: "Bob", email: "bob@example.com" },
+          ],
+          splitByAuthor: false,
+        },
+        labels,
+      ),
+    ).toBe("Alice、Bob");
+    expect(
+      scheduleAuthorLabel(
+        { authorMode: "custom", authors: [{ name: "Alice", email: "" }], splitByAuthor: true },
+        labels,
+      ),
+    ).toBe("Alice(分作者)");
+    // 名单为空时显式显示「未配置作者」:后端会以 invalid_author_mode 拒绝执行,
+    // 回落成「所有人」会让配置损坏看起来正常
+    expect(
+      scheduleAuthorLabel({ authorMode: "custom", authors: [], splitByAuthor: false }, labels),
+    ).toBe("未配置作者");
+    expect(
+      scheduleAuthorLabel({ authorMode: "custom", authors: [], splitByAuthor: true }, labels),
+    ).toBe("未配置作者");
   });
 });

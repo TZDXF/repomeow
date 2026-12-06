@@ -1,7 +1,14 @@
 import { generateBatchReports } from "@/lib/ai";
 import { cmd } from "@/lib/tauri";
 import type { SupportedLocale } from "@/i18n";
-import type { BatchRange, Project, ReportDateRange, ReportPeriodType } from "@/types";
+import type {
+  BatchRange,
+  GitAuthor,
+  Project,
+  ReportAuthorMode,
+  ReportDateRange,
+  ReportPeriodType,
+} from "@/types";
 
 export type BatchItemStatus =
   | "pending"
@@ -86,7 +93,11 @@ export interface BatchRunOptions {
   periodType: ReportPeriodType;
   /** 选中的项目(已按归档过滤) */
   projects: Project[];
-  authorMode: "me" | "all";
+  authorMode: ReportAuthorMode;
+  /** 「指定作者」模式的作者集合(authorMode = custom 时生效) */
+  authors: GitAuthor[];
+  /** 按作者分别生成:每个时段按作者各出一份报告 */
+  splitByAuthor: boolean;
   language: SupportedLocale;
   /** 并发上限(同时生成的报告份数) */
   concurrency: number;
@@ -120,6 +131,8 @@ export async function runBatchItems(
       items,
       projectIds: options.projects.map((project) => project.id),
       authorMode: options.authorMode,
+      authors: options.authors,
+      splitByAuthor: options.splitByAuthor,
       language: options.language,
       periodType: options.periodType,
       concurrency: options.concurrency,

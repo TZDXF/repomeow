@@ -289,6 +289,18 @@ pub struct GitUser {
     pub email: String,
 }
 
+/// 提交作者身份(name + email),用于「指定作者」过滤与分作者生成。
+/// 匹配规则见 `commands::git::author_matches`:email 非空时按 email 精确匹配,
+/// 否则按姓名匹配 —— 同名不同 email 的两个人可以被区分开。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitAuthor {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub email: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Project {
     pub id: i64,

@@ -17,7 +17,10 @@ use calendar::{daily_filters_allow, daily_report_date};
 #[cfg(test)]
 use config::default_schedule_name;
 #[cfg(test)]
-use execution::{delete_report_history_row, mark_last_run};
+use execution::{
+    delete_report_history_row, generate_schedule_reports, mark_last_run, save_schedule_report,
+    GeneratedScheduleReport,
+};
 
 #[cfg(test)]
 mod tests;

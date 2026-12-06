@@ -105,7 +105,7 @@ repomeow-cli project commands -p <项目目录>
 ### `report`
 
 ```powershell
-repomeow-cli report generate -p <项目目录1>,<项目目录2> --period-type daily|weekly [--date-from YYYY-MM-DD] [--date-to YYYY-MM-DD] [--author-mode all|me] [--language zh-CN|en-US]
+repomeow-cli report generate -p <项目目录1>,<项目目录2> --period-type daily|weekly [--date-from YYYY-MM-DD] [--date-to YYYY-MM-DD] [--author-mode all|me|custom [--author "姓名 <邮箱>"]... [--split-by-author]] [--language zh-CN|en-US]
 repomeow-cli report history-get --id <报告id>
 repomeow-cli report history-delete --id <报告id>
 repomeow-cli report schedules
@@ -116,7 +116,7 @@ repomeow-cli report system-schedule-save --enabled true|false --interval-minutes
 
 其中 `system-schedules` / `system-schedule-save` 管理的是 Git 后台检查,不是报告调度。
 
-`generate` 同步等待(通常十几秒到一分钟),调用 AI 生成正文并写入报告历史,消耗用户在 RepoMeow 配置的 AI 额度;范围内无提交时不生成(`generated=false`)。`schedules-save` 全量覆盖(结构同 `schedules` 输出数组);同目录 GUI 的调度循环自动感知变更。
+`generate` 同步等待(通常十几秒到一分钟),调用 AI 生成正文并写入报告历史,消耗用户在 RepoMeow 配置的 AI 额度;范围内无提交时不生成(`generated=false`)。`--author-mode custom` 需要至少一个 `--author`(格式 `姓名 <邮箱>` / `邮箱` / `姓名`,email 非空时按 email 精确匹配同名作者);加 `--split-by-author` 后每位作者各生成一份报告,输出里额外带 `reports` 数组(每份有自己的 `historyId` 与 `author`)。`schedules-save` 全量覆盖(结构同 `schedules` 输出数组);同目录 GUI 的调度循环自动感知变更。
 
 ### `tag`
 

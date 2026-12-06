@@ -22,15 +22,32 @@ pub(crate) async fn git_log(
     .await
 }
 
-/// git_log 核心逻辑,供 scheduler 等内部模块复用;参数均为引用以避免不必要的 clone。
-/// 非 git 仓库或尚无提交时返回空数组而非报错(多项目汇总时容错)
-pub(crate) fn run_git_log(
+/// 「指定作者」匹配规则:按作者集合过滤提交、分作者归组与作者候选去重共用这一语义。
+/// - `spec.email` 非空:按 email 精确匹配(大小写不敏感),姓名只作为展示标签;
+///   同名不同 email 的两位作者因此能被区分开;
+/// - `spec.email` 为空且 `spec.name` 非空:按姓名精确匹配(大小写不敏感);
+/// - 两者皆空:不匹配任何提交(空作者不会把别人的提交算进来)。
+pub fn author_matches(spec: &GitAuthor, name: &str, email: &str) -> bool {
+    let spec_email = spec.email.trim().to_lowercase();
+    if !spec_email.is_empty() {
+        return email.trim().to_lowercase() == spec_email;
+    }
+    let spec_name = spec.name.trim().to_lowercase();
+    !spec_name.is_empty() && name.trim().to_lowercase() == spec_name
+}
+
+/// 带作者身份的提交记录遍历(`run_git_log` / 作者维度两条调用链共用)。
+/// `accept(name, email)` 为 false 的提交被跳过;跳过的提交不占用 max_count 额度。
+fn walk_log<F>(
     path: &str,
     since: Option<&str>,
     until: Option<&str>,
     max_count: Option<u32>,
-    author: Option<&str>,
-) -> AppResult<Vec<GitCommitInfo>> {
+    accept: F,
+) -> AppResult<Vec<(GitCommitInfo, GitAuthor)>>
+where
+    F: Fn(&str, &str) -> bool,
+{
     let Some(repo) = open_repo(path)? else {
         return Ok(Vec::new());
     };
@@ -52,7 +69,6 @@ pub(crate) fn run_git_log(
     let until_ts = until
         .filter(|s| !s.trim().is_empty())
         .and_then(parse_log_datetime);
-    let author = author.map(str::trim).filter(|a| !a.is_empty());
     let limit = max_count.unwrap_or(200).min(1000) as usize;
 
     let mut commits = Vec::new();
@@ -71,33 +87,83 @@ pub(crate) fn run_git_log(
         }
         let author_sig = commit.author();
         let author_name = author_sig.name().unwrap_or_default();
-        // --author 语义:匹配 "Name <email>"(git 为正则,这里用包含匹配覆盖常规用法)
-        if let Some(a) = author {
-            let full = format!(
-                "{} <{}>",
-                author_name,
-                author_sig.email().unwrap_or_default()
-            );
-            if !full.contains(a) {
-                continue;
-            }
+        let author_email = author_sig.email().unwrap_or_default();
+        if !accept(author_name, author_email) {
+            continue;
         }
-        commits.push(GitCommitInfo {
-            hash: short_hash(&commit),
-            author: author_name.to_string(),
-            date: format_git_time(author_sig.when()),
-            subject: commit
-                .summary()
-                .ok()
-                .flatten()
-                .unwrap_or_default()
-                .to_string(),
-        });
+        commits.push((
+            GitCommitInfo {
+                hash: short_hash(&commit),
+                author: author_name.to_string(),
+                date: format_git_time(author_sig.when()),
+                subject: commit
+                    .summary()
+                    .ok()
+                    .flatten()
+                    .unwrap_or_default()
+                    .to_string(),
+            },
+            GitAuthor {
+                name: author_name.to_string(),
+                email: author_email.to_string(),
+            },
+        ));
         if commits.len() >= limit {
             break;
         }
     }
     Ok(commits)
+}
+
+/// git_log 核心逻辑,供 scheduler 等内部模块复用;参数均为引用以避免不必要的 clone。
+/// 非 git 仓库或尚无提交时返回空数组而非报错(多项目汇总时容错)
+pub(crate) fn run_git_log(
+    path: &str,
+    since: Option<&str>,
+    until: Option<&str>,
+    max_count: Option<u32>,
+    author: Option<&str>,
+) -> AppResult<Vec<GitCommitInfo>> {
+    let author = author.map(str::trim).filter(|a| !a.is_empty());
+    let pairs = walk_log(path, since, until, max_count, |name, email| {
+        match author {
+            // --author 语义:匹配 "Name <email>"(git 为正则,这里用包含匹配覆盖常规用法)
+            Some(needle) => format!("{name} <{email}>").contains(needle),
+            None => true,
+        }
+    })?;
+    Ok(pairs.into_iter().map(|(commit, _)| commit).collect())
+}
+
+/// 按作者集合过滤提交,并回传每条提交的真实作者身份(分作者归组用)。
+/// `authors` 为空时返回空结果(不降级成「所有人」,避免空选择被误读成全量)。
+pub(crate) fn run_git_log_by_authors(
+    path: &str,
+    since: Option<&str>,
+    until: Option<&str>,
+    max_count: Option<u32>,
+    authors: &[GitAuthor],
+) -> AppResult<Vec<(GitCommitInfo, GitAuthor)>> {
+    if authors.is_empty() {
+        return Ok(Vec::new());
+    }
+    walk_log(path, since, until, max_count, |name, email| {
+        authors.iter().any(|spec| author_matches(spec, name, email))
+    })
+}
+
+/// 列出时间范围内实际提交过的作者身份(未去重;调用方按 name+email 聚合计数)。
+/// 用于前端「指定作者」候选:与生成报告时的过滤口径一致(同样跳过合并提交)。
+pub(crate) fn run_git_author_candidates(
+    path: &str,
+    since: Option<&str>,
+    until: Option<&str>,
+    max_count: Option<u32>,
+) -> AppResult<Vec<GitAuthor>> {
+    Ok(walk_log(path, since, until, max_count, |_, _| true)?
+        .into_iter()
+        .map(|(_, author)| author)
+        .collect())
 }
 
 /// 读取「上次已推送 HEAD → 当前 HEAD」之间的新增提交(最多 max_count 条,时间倒序)。
@@ -145,7 +211,12 @@ pub(crate) fn run_git_log_since_head(
             hash: short_hash(&commit),
             author: author_sig.name().unwrap_or_default().to_string(),
             date: format_git_time(author_sig.when()),
-            subject: commit.summary().ok().flatten().unwrap_or_default().to_string(),
+            subject: commit
+                .summary()
+                .ok()
+                .flatten()
+                .unwrap_or_default()
+                .to_string(),
         });
         if commits.len() >= limit {
             break;

@@ -8,6 +8,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import ScrollArea from "@/components/common/ScrollArea.vue";
+import { authorLabel } from "@/components/report/author-spec";
 import { formatCommitTime, formatLocalDateTime } from "@/lib/format";
 import type { createBeforeDownload } from "@/lib/markdown-download";
 import type { ReportHistoryDetail } from "@/types";
@@ -68,6 +69,26 @@ const emit = defineEmits<{
       </Badge>
       <Badge variant="secondary" class="shrink-0 text-[11px]">
         {{ t("reportHistory.totalCommits", { count: report.totalCommits }) }}
+      </Badge>
+      <!-- 作者维度:指定作者的报告直接列出面向的作者,分作者时再加一枚标记 -->
+      <Badge
+        v-if="report.authors.length || report.authorMode === 'custom'"
+        variant="outline"
+        class="max-w-48 shrink-0 truncate text-[11px]"
+        :title="
+          report.authors.length
+            ? report.authors.map(authorLabel).join('、')
+            : t('reportHistory.authorCustom')
+        "
+      >
+        {{
+          report.authors.length
+            ? report.authors.map(authorLabel).join("、")
+            : t("reportHistory.authorCustom")
+        }}
+        <span v-if="report.splitByAuthor" class="ml-1 opacity-70">
+          · {{ t("reportHistory.splitBadge") }}
+        </span>
       </Badge>
       <Button
         variant="ghost"

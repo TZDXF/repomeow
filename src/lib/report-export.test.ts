@@ -21,6 +21,8 @@ function report(overrides: Partial<ReportHistoryDetail> = {}): ReportHistoryDeta
     dateTo: "2026-08-29",
     rangeLabel: "2026-08-29",
     authorMode: "all",
+    authors: [],
+    splitByAuthor: false,
     language: "zh-CN",
     periodType: "daily",
     createdAt: 123,

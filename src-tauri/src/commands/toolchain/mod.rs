@@ -25,6 +25,8 @@ use crate::models::{ToolchainRemoteVersion, ToolchainStatus, ToolchainUpdateInfo
 
 use detect::{detect_toolchains_blocking, TOOLS};
 use operation::{resolve_op, unsupported};
+#[cfg(target_os = "macos")]
+pub(crate) use process::macos_child_path;
 use process::{classify_source, cli_hits_on_path, display_path, user_home_path};
 use remote::list_toolchain_versions_blocking;
 

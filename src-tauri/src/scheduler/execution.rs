@@ -1,11 +1,11 @@
-//! 调度执行:加载项目路径,标记上次运行时间,执行一次定时任务(拉提交 → 调 AI → 落库 → emit)。
-use std::collections::HashMap;
+//! 调度执行:标记上次运行时间,执行一次定时任务(拉提交 → 调 AI → 落库 → emit)。
+//! 「指定作者」模式的定时任务在开启分作者后一次触发产出多份报告(每位作者一份),
+//! 每份各自落库、各自推送通知渠道;单份失败不丢弃其它作者的报告。
 use std::path::Path;
 
 use chrono::Datelike;
 use tauri::{AppHandle, Emitter, Manager};
 
-use crate::commands::git::{run_git_current_user, run_git_log};
 use crate::commands::report::{ReportGeneratedPayload, ReportSchedule};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::GitCommitInfo;
@@ -16,29 +16,6 @@ use super::config::{
     build_report_prompt, call_ai, default_prompt, default_schedule_name, load_ai_config,
     load_language, load_report_prompt,
 };
-/// 复用 AppHandle 托管的 Db 连接,与主线程共享同一把锁,避免独立连接同文件
-/// 的毫秒级竞争窗口。
-pub fn load_project_paths(app: &AppHandle) -> AppResult<HashMap<i64, (String, String, String)>> {
-    let db = app.state::<crate::db::Db>();
-    let conn = db.0.lock().unwrap();
-    let mut stmt =
-        conn.prepare("SELECT id, path, name, description FROM projects WHERE archived_at IS NULL")?;
-    let rows = stmt.query_map([], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, String>(3)?,
-        ))
-    })?;
-    let mut map = HashMap::new();
-    for row in rows {
-        let (id, path, name, desc) = row?;
-        map.insert(id, (path, name, desc));
-    }
-    Ok(map)
-}
-
 /// 更新 last_run_at,并要求恰好命中一个定时任务。
 /// 调用方传入 AppHandle 托管的数据库连接,避免使用独立连接。
 pub fn mark_last_run(conn: &rusqlite::Connection, schedule_id: &str) -> AppResult<()> {
@@ -78,6 +55,148 @@ pub fn delete_report_history_row(conn: &rusqlite::Connection, history_id: i64) -
 
 // ── schedule execution ─────────────────────────────────────────────────
 
+/// 定时任务生成的一份报告(分作者时一位作者一份)。
+pub(crate) struct GeneratedScheduleReport {
+    pub(crate) author: Option<crate::models::GitAuthor>,
+    /// 该份报告覆盖的项目(项目 id / 名称 / 描述 / 提交,落库与推送都用这份快照)
+    pub(crate) commit_data: Vec<crate::commands::ai::ReportProjectCommits>,
+    pub(crate) result: String,
+    pub(crate) usage: Option<crate::ai::sdk::TokenUsage>,
+    pub(crate) duration_ms: i64,
+}
+
+/// 逐份调用 AI 生成正文:某一位作者失败只记录,不影响其它已生成的报告。
+///
+/// AI 调用通过闭包注入,便于在单测里用 stub 覆盖「分作者下某一份失败」这条路径,
+/// 不必构造 `AppHandle`。
+#[allow(clippy::type_complexity)]
+pub(crate) async fn generate_schedule_reports<'a, F>(
+    groups: Vec<crate::commands::ai::ReportGroup>,
+    schedule_name: &str,
+    range_label: &str,
+    language: &str,
+    mut ai: F,
+) -> (Vec<GeneratedScheduleReport>, Vec<String>)
+where
+    F: FnMut(
+        String,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = AppResult<crate::ai::sdk::ChatOutput>> + Send + 'a>,
+    >,
+{
+    let mut generated: Vec<GeneratedScheduleReport> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    for group in groups {
+        let prompt_data: Vec<(String, String, Vec<GitCommitInfo>)> = group
+            .commit_data
+            .iter()
+            .map(|project| {
+                (
+                    project.project_name.clone(),
+                    project.project_description.clone(),
+                    project.commits.clone(),
+                )
+            })
+            .collect();
+        let user_prompt = build_report_prompt(&prompt_data, range_label, language);
+        let author_label = group
+            .author
+            .as_ref()
+            .map(crate::commands::report::author_label)
+            .filter(|label| !label.is_empty())
+            .unwrap_or_else(|| schedule_name.to_string());
+        let ai_started = std::time::Instant::now();
+        match ai(user_prompt).await {
+            Ok(output) => generated.push(GeneratedScheduleReport {
+                author: group.author,
+                commit_data: group.commit_data,
+                result: output.text,
+                usage: output.usage,
+                duration_ms: ai_started.elapsed().as_millis() as i64,
+            }),
+            Err(error) => {
+                eprintln!("[scheduler] {schedule_name}({author_label}): AI 调用失败: {error}");
+                failures.push(format!("{author_label}: {error}"));
+            }
+        }
+    }
+    (generated, failures)
+}
+
+/// 单份报告落库(报告历史 + 提交明细 + 用量),同一个事务。
+/// 供 `fire_schedule` 逐份调用;测试可直接用内存库验证分作者落库语义。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn save_schedule_report(
+    db: &crate::db::Db,
+    schedule: &ReportSchedule,
+    report: &GeneratedScheduleReport,
+    date_from: &str,
+    date_to: &str,
+    range_label: &str,
+    language: &str,
+    ai_model: &str,
+    schedule_name: &str,
+) -> AppResult<i64> {
+    let mut conn = db.0.lock().unwrap();
+    let tx = conn.transaction()?;
+    let now = crate::time_util::now_ts();
+    let project_ids: Vec<i64> = report
+        .commit_data
+        .iter()
+        .filter_map(|project| project.project_id)
+        .collect();
+    let ids_json = serde_json::to_string(&project_ids).unwrap_or_default();
+    let authors: Vec<crate::models::GitAuthor> = report.author.iter().cloned().collect();
+    let authors_json = crate::commands::report::authors_to_json(&authors);
+    tx.execute(
+        "INSERT INTO report_history (project_ids, date_from, date_to, range_label, author_mode, authors, split_by_author, language, period_type, result, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        rusqlite::params![
+            ids_json,
+            date_from,
+            date_to,
+            range_label,
+            &schedule.author_mode,
+            authors_json,
+            (schedule.split_by_author && report.author.is_some()) as i64,
+            language,
+            schedule.report_type,
+            &report.result,
+            now,
+        ],
+    )?;
+    let report_id = tx.last_insert_rowid();
+    for project in &report.commit_data {
+        let commits_json = serde_json::to_string(&project.commits).unwrap_or_default();
+        tx.execute(
+            "INSERT INTO report_commits (report_id, project_id, project_name, project_description, commit_data)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![
+                report_id,
+                project.project_id,
+                project.project_name,
+                project.project_description,
+                commits_json,
+            ],
+        )?;
+    }
+    // 用量日志与报告同事务落库;记录失败仅记日志,不影响报告保存
+    let usage_record = crate::models::AiUsageRecord {
+        task_type: "report".to_string(),
+        model: ai_model.to_string(),
+        input_tokens: report.usage.as_ref().and_then(|usage| usage.input_tokens),
+        output_tokens: report.usage.as_ref().and_then(|usage| usage.output_tokens),
+        total_tokens: report.usage.as_ref().and_then(|usage| usage.total_tokens),
+        duration_ms: Some(report.duration_ms),
+        cached_tokens: report.usage.as_ref().and_then(|usage| usage.cached_tokens),
+    };
+    if let Err(e) = crate::commands::usage::insert_usage_row(&tx, &usage_record, now) {
+        eprintln!("[scheduler] {schedule_name}: 用量日志写入失败: {e}");
+    }
+    tx.commit()?;
+    Ok(report_id)
+}
+
 /// 执行一次定时任务:拉取提交 → 调 AI → 写报告历史 → 更新运行时间 → emit 事件。
 /// 成功返回报告历史 id;任何失败以 Err 返回。
 ///
@@ -101,13 +220,7 @@ pub(crate) async fn fire_schedule(
         crate::time_util::now_local().format("%Y-%m-%d %H:%M")
     );
 
-    // 1. 读取项目路径(复用 AppHandle 托管 Db 锁)
-    let projects = load_project_paths(app).map_err(|e| {
-        eprintln!("[scheduler] 读取项目列表失败: {e}");
-        e
-    })?;
-
-    // 1.5 按标签反查项目,与显式选择的 project_ids 取并集
+    // 1. 按标签反查项目,与显式选择的 project_ids 取并集
     // (任一选中标签命中即纳入;新项目打上标签后自动生效,无需修改任务)
     let effective_project_ids: Vec<i64> = {
         let db = app.state::<crate::db::Db>();
@@ -191,8 +304,6 @@ pub(crate) async fn fire_schedule(
         let date = report_date.format("%Y-%m-%d").to_string();
         (date.clone(), date)
     };
-    let since = format!("{date_from} 00:00:00");
-    let until = format!("{date_to} 23:59:59");
     let range_label = if date_from == date_to {
         date_from.clone()
     } else if language == "zh-CN" {
@@ -201,165 +312,151 @@ pub(crate) async fn fire_schedule(
         format!("{date_from} ~ {date_to}")
     };
 
-    // 5. 对每个项目拉取 git_log
-    let mut commits_by_project: Vec<(i64, String, String, Vec<GitCommitInfo>)> = Vec::new();
-    for &pid in &effective_project_ids {
-        if let Some((path, name, desc)) = projects.get(&pid) {
-            // 解析作者过滤
-            let author: Option<String> = if schedule.author_mode == "me" {
-                run_git_current_user(path).ok().and_then(|u| {
-                    let name = u.name;
-                    if name.is_empty() {
-                        None
-                    } else {
-                        Some(name)
-                    }
-                })
-            } else {
-                None
-            };
-            let commits = run_git_log(
-                path,
-                Some(&since),
-                Some(&until),
-                Some(500),
-                author.as_deref(),
-            )
-            .unwrap_or_default();
-            commits_by_project.push((pid, name.clone(), desc.clone(), commits));
-        }
-    }
+    // 5. 解析作者过滤并逐项目拉取提交("指定作者"模式按 name+email 精确匹配)
+    let filter =
+        crate::commands::report::parse_author_filter(&schedule.author_mode, &schedule.authors)
+            .map_err(|error| {
+                eprintln!("[scheduler] {schedule_name}: 作者模式非法: {error}");
+                error
+            })?;
+    let db_state = app.state::<crate::db::Db>();
+    let groups = crate::commands::ai::collect_report_groups(
+        &db_state,
+        &effective_project_ids,
+        &date_from,
+        &date_to,
+        &filter,
+        schedule.split_by_author,
+        // 定时任务与改动前一致:单个项目读不到提交就跳过,不让整次触发失败
+        true,
+    )
+    .await?;
 
-    // 过滤掉时间范围内没有提交的项目(不进 prompt、不写历史)
-    commits_by_project.retain(|(_, _, _, c)| !c.is_empty());
-
-    if commits_by_project.is_empty() {
+    if groups.is_empty() {
         eprintln!("[scheduler] {schedule_name}: 无提交记录,跳过");
         // 不写历史、不更新 last_run_at,让下一次循环再次尝试
         return Err(AppError::coded(ErrorCode::SchedulerNoCommits, ""));
     }
     background_task.set_completed(2);
 
-    // 6. 组装 prompt
-    let prompt_data: Vec<(String, String, Vec<GitCommitInfo>)> = commits_by_project
-        .iter()
-        .map(
-            |(_, name, desc, commits): &(i64, String, String, Vec<GitCommitInfo>)| {
-                (name.clone(), desc.clone(), commits.clone())
-            },
-        )
-        .collect();
-    let user_prompt = build_report_prompt(&prompt_data, &range_label, &language);
-
-    // 7. 调用 AI(失败不写历史、不更新 last_run_at)
-    let ai_started = std::time::Instant::now();
-    let output = call_ai(&ai_config, &system_prompt, &user_prompt)
+    // 6-7. 逐份生成:分作者模式下每位作者一份正文;某一份失败不丢弃其它已生成的报告
+    let (generated, failures) = {
+        let ai_config = ai_config.clone();
+        let system_prompt = system_prompt.clone();
+        generate_schedule_reports(groups, &schedule_name, &range_label, &language, |prompt| {
+            let config = ai_config.clone();
+            let prompt_system = system_prompt.clone();
+            Box::pin(async move { call_ai(&config, &prompt_system, &prompt).await })
+        })
         .await
-        .map_err(|e| {
-            eprintln!("[scheduler] {schedule_name}: AI 调用失败: {e}");
-            e
-        })?;
-    let result = output.text;
-    let ai_usage = output.usage;
+    };
     background_task.set_completed(3);
 
-    // 8. 一次性事务保存报告历史 + 关联 commits,失败回滚。
-    // 复用 AppHandle 托管 Db 锁,避免与主线程独立连接产生毫秒级竞争窗口。
-    // 整段包在独立作用域里:Db 锁是 std MutexGuard(非 Send),必须先释放,
-    // 后面第 11 步的通知投递才能 await。
-    let (history_id, mark_error) = {
+    if generated.is_empty() {
+        // 全部失败:不写历史、不更新 last_run_at(与改动前一致)
+        return Err(AppError::coded(
+            ErrorCode::ReportTaskFailed,
+            failures.join("; "),
+        ));
+    }
+
+    // 8. 逐份事务落库(报告历史 + 提交明细 + 用量)。单份失败只丢那一份。
+    let mut saved: Vec<(i64, Option<crate::models::GitAuthor>, String, Vec<String>)> = Vec::new();
+    let mut save_errors: Vec<String> = Vec::new();
+    for report in &generated {
+        let project_names: Vec<String> = report
+            .commit_data
+            .iter()
+            .map(|project| project.project_name.clone())
+            .collect();
+        match save_schedule_report(
+            &db_state,
+            schedule,
+            report,
+            &date_from,
+            &date_to,
+            &range_label,
+            &language,
+            &ai_config.ai_model,
+            &schedule_name,
+        ) {
+            Ok(history_id) => saved.push((
+                history_id,
+                report.author.clone(),
+                report.result.clone(),
+                project_names,
+            )),
+            Err(error) => {
+                eprintln!("[scheduler] {schedule_name}: 报告落库失败: {error}");
+                save_errors.push(error.to_string());
+            }
+        }
+    }
+
+    if saved.is_empty() {
+        // 一份都没落下:不更新 last_run_at(与改动前一致)
+        return Err(AppError::coded(
+            ErrorCode::ReportTaskFailed,
+            save_errors.join("; "),
+        ));
+    }
+
+    // 9. 更新 last_run_at(整次触发只更新一次);失败时清理本次已提交的历史并保留原始错误
+    let mark_failed = {
         let db = app.state::<crate::db::Db>();
-        let mut conn = db.0.lock().unwrap();
-        let history_id = {
-            let tx = conn.transaction()?;
-            let now = crate::time_util::now_ts();
-            let project_ids: Vec<i64> =
-                commits_by_project.iter().map(|(id, _, _, _)| *id).collect();
-            let ids_json = serde_json::to_string(&project_ids).unwrap_or_default();
-
-            tx.execute(
-            "INSERT INTO report_history (project_ids, date_from, date_to, range_label, author_mode, language, period_type, result, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            rusqlite::params![ids_json, date_from, date_to, range_label, &schedule.author_mode, language, schedule.report_type, result, now],
-        )?;
-            let report_id = tx.last_insert_rowid();
-
-            for (pid, name, desc, commits) in &commits_by_project {
-                let commits_json = serde_json::to_string(commits).unwrap_or_default();
-                tx.execute(
-                "INSERT INTO report_commits (report_id, project_id, project_name, project_description, commit_data)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                rusqlite::params![report_id, pid, name, desc, commits_json],
-            )?;
-            }
-
-            // 用量日志与报告同事务落库;记录失败仅记日志,不影响报告保存
-            let usage_record = crate::models::AiUsageRecord {
-                task_type: "report".to_string(),
-                model: ai_config.ai_model.clone(),
-                input_tokens: ai_usage.as_ref().and_then(|usage| usage.input_tokens),
-                output_tokens: ai_usage.as_ref().and_then(|usage| usage.output_tokens),
-                total_tokens: ai_usage.as_ref().and_then(|usage| usage.total_tokens),
-                duration_ms: Some(ai_started.elapsed().as_millis() as i64),
-                cached_tokens: ai_usage.as_ref().and_then(|usage| usage.cached_tokens),
-            };
-            if let Err(e) = crate::commands::usage::insert_usage_row(&tx, &usage_record, now) {
-                eprintln!("[scheduler] {schedule_name}: 用量日志写入失败: {e}");
-            }
-
-            tx.commit()?;
-            report_id
-        };
-
-        // 9. 更新 last_run_at;失败时清理已提交的历史并保留原始错误。
+        let conn = db.0.lock().unwrap();
         match mark_last_run(&conn, &schedule.id) {
-            Ok(()) => (history_id, None),
+            Ok(()) => None,
             Err(mark_err) => {
-                match delete_report_history_row(&conn, history_id) {
-                    Ok(()) => eprintln!(
-                        "[scheduler] 清理孤儿历史成功: history_id={history_id}, schedule_id={}",
-                        schedule.id
-                    ),
-                    Err(cleanup_err) => eprintln!(
-                        "[scheduler] 清理孤儿历史失败: history_id={history_id}, cleanup_err={cleanup_err}; \
-                         保留原始 mark_last_run 错误继续上抛"
-                    ),
+                for (history_id, ..) in &saved {
+                    match delete_report_history_row(&conn, *history_id) {
+                        Ok(()) => eprintln!(
+                            "[scheduler] 清理孤儿历史成功: history_id={history_id}, schedule_id={}",
+                            schedule.id
+                        ),
+                        Err(cleanup_err) => eprintln!(
+                            "[scheduler] 清理孤儿历史失败: history_id={history_id}, cleanup_err={cleanup_err}; 保留原始 mark_last_run 错误继续上抛"
+                        ),
+                    }
                 }
-                (history_id, Some(mark_err))
+                Some(mark_err)
             }
         }
     };
-    if let Some(mark_err) = mark_error {
+    if let Some(mark_err) = mark_failed {
         return Err(mark_err);
     }
     background_task.set_completed(4);
 
-    // 10. 通知前端
-    let payload = ReportGeneratedPayload {
-        schedule_name: schedule_name.clone(),
-        history_id,
-        date_from,
-        date_to,
-    };
-    if let Err(e) = app.emit("report://generated", payload) {
-        eprintln!("[scheduler] 发送前端通知失败: {e}");
+    // 10-11. 逐份通知前端与通知渠道:分作者 N 人 → N 条历史 + N 次渠道投递
+    let mut first_history_id: Option<i64> = None;
+    for (history_id, author, result, project_names) in saved {
+        if first_history_id.is_none() {
+            first_history_id = Some(history_id);
+        }
+        let payload = ReportGeneratedPayload {
+            schedule_name: schedule_name.clone(),
+            history_id,
+            date_from: date_from.clone(),
+            date_to: date_to.clone(),
+        };
+        if let Err(e) = app.emit("report://generated", payload) {
+            eprintln!("[scheduler] 发送前端通知失败: {e}");
+        }
+        // 分作者时在既有 schedule_name 后缀上作者,不改通知模块的消息格式
+        let notify_name = match author.as_ref().map(crate::commands::report::author_label) {
+            Some(label) if !label.is_empty() => format!("{schedule_name} · {label}"),
+            _ => schedule_name.clone(),
+        };
+        crate::commands::notify::notify_report(
+            app,
+            &notify_name,
+            &range_label,
+            &project_names,
+            &result,
+        )
+        .await;
+        eprintln!("[scheduler] {schedule_name}: 报告已生成 (id={history_id})");
     }
-
-    // 11. 通知渠道(飞书等)推送日报/周报。投递失败只写通知记录与日志,
-    // 不影响已落库的报告(通知是旁路)。
-    let project_names: Vec<String> = commits_by_project
-        .iter()
-        .map(|(_, name, _, _)| name.clone())
-        .collect();
-    crate::commands::notify::notify_report(
-        app,
-        &schedule_name,
-        &range_label,
-        &project_names,
-        &result,
-    )
-    .await;
-
-    eprintln!("[scheduler] {schedule_name}: 报告已生成 (id={history_id})");
-    Ok(history_id)
+    Ok(first_history_id.unwrap_or_default())
 }

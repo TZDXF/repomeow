@@ -2,7 +2,13 @@ import { Channel } from "@tauri-apps/api/core";
 import type { SupportedLocale } from "@/i18n";
 import type { AiApiType } from "@/lib/ai-config";
 import { cmd } from "@/lib/tauri";
-import type { GitCommitInfo, ReportPeriodType } from "@/types";
+import type {
+  GitAuthor,
+  GitCommitInfo,
+  ReportAuthorCandidate,
+  ReportAuthorMode,
+  ReportPeriodType,
+} from "@/types";
 
 /** 一个项目在给定时间范围内的提交记录(日报输入) */
 export interface ProjectCommits {
@@ -16,6 +22,8 @@ export interface GeneratedReport {
   historyId: number;
   result: string;
   commitData: ProjectCommits[];
+  /** 分作者生成时这份报告面向的作者;汇总报告没有该字段 */
+  author?: GitAuthor;
 }
 
 export interface ReportGenerationInput {
@@ -23,7 +31,11 @@ export interface ReportGenerationInput {
   dateFrom: string;
   dateTo: string;
   rangeLabel: string;
-  authorMode: "me" | "all";
+  authorMode: ReportAuthorMode;
+  /** 「指定作者」模式的作者集合(authorMode = custom 时生效) */
+  authors?: GitAuthor[];
+  /** 按作者分别生成:N 位作者 → N 份报告(仅 custom 生效) */
+  splitByAuthor?: boolean;
   language: SupportedLocale;
   periodType: ReportPeriodType;
 }
@@ -111,16 +123,22 @@ export async function generateAgentsMd(
     unbind();
   }
 }
-/** Git 提交收集、AI 生成与历史保存作为一个后端操作完成。 */
-export async function generateAndSaveReport(
+/** Git 提交收集、AI 生成与历史保存作为一个后端操作完成。
+ *  返回报告数组:汇总模式 0 或 1 份;分作者模式每位有提交的作者一份。 */
+export async function generateAndSaveReports(
   input: ReportGenerationInput,
   signal?: AbortSignal,
-): Promise<GeneratedReport | null> {
+): Promise<GeneratedReport[]> {
   const id = runId("report"),
     unbind = bindCancellation(id, signal);
   try {
-    return await cmd<GeneratedReport | null>("ai_generate_and_save_report", {
-      request: { runId: id, ...input },
+    return await cmd<GeneratedReport[]>("ai_generate_and_save_reports", {
+      request: {
+        runId: id,
+        ...input,
+        authors: input.authors ?? [],
+        splitByAuthor: input.splitByAuthor ?? false,
+      },
     });
   } finally {
     unbind();
@@ -132,7 +150,9 @@ export async function generateBatchReports(
   input: {
     items: BatchReportBridgeItem[];
     projectIds: number[];
-    authorMode: "me" | "all";
+    authorMode: ReportAuthorMode;
+    authors: GitAuthor[];
+    splitByAuthor: boolean;
     language: SupportedLocale;
     periodType: ReportPeriodType;
     concurrency: number;
@@ -152,6 +172,19 @@ export async function generateBatchReports(
   } finally {
     unbind();
   }
+}
+
+/** 「指定作者」候选:所选项目在时间范围内实际提交过的作者(去重)。 */
+export async function listReportAuthors(input: {
+  projectIds: number[];
+  dateFrom?: string;
+  dateTo?: string;
+}): Promise<ReportAuthorCandidate[]> {
+  return cmd<ReportAuthorCandidate[]>("list_report_authors", {
+    projectIds: input.projectIds,
+    dateFrom: input.dateFrom ?? null,
+    dateTo: input.dateTo ?? null,
+  });
 }
 
 /** 使用后端 SDK 的 Models API，允许设置页用尚未保存的表单配置探测。 */
