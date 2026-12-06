@@ -33,6 +33,7 @@ pub(crate) enum MacTerminalApp {
 impl MacTerminalApp {
     /// 从设置项字符串解析;未知值回退 `Terminal`(而不是报错,避免坏设置把
     /// 「在终端打开」整条功能锁死)。
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn from_setting(value: Option<&str>) -> Self {
         match value {
             Some("iterm") => Self::Iterm,
@@ -43,6 +44,7 @@ impl MacTerminalApp {
     }
 
     /// AppleScript 里的应用名(给 `tell application "..."` 用)。
+    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn script_name(self) -> &'static str {
         match self {
             Self::Terminal => "Terminal",

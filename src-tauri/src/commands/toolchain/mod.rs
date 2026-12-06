@@ -57,7 +57,9 @@ pub async fn check_toolchain_update(tool: String) -> AppResult<ToolchainUpdateIn
 }
 #[tauri::command]
 pub fn toolchain_op(
-    app: tauri::AppHandle,
+    // 非 Windows 上要交给 `spawn_terminal`(它按 macOS 设置项选终端应用);
+    // Windows 分支固定走 cmd 不需要它,故按平台禁用以免 unused variable。
+    #[cfg_attr(windows, allow(unused_variables))] app: tauri::AppHandle,
     tool: String,
     op: String,
     version: Option<String>,
