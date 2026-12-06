@@ -209,6 +209,26 @@ fn open_dir_with_app(app: MacTerminalApp, path: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// 把 `osascript` 的失败翻译成用户能照做的一句话。
+///
+/// AppleScript 的原始 stderr 对用户毫无帮助(`execution error: ... (-1743)`),
+/// 而这两个错误码几乎总是同一个原因:macOS 的自动化授权没给。
+/// UI 的 `macPermissionHint` 已解释「首次会弹框、ad-hoc 签名下更新后会再问」,
+/// 错误路径这里把「去哪儿点」说清楚,不让用户面对一串数字。
+#[cfg(target_os = "macos")]
+fn describe_osascript_failure(code: i32, stderr: &str, app: MacTerminalApp) -> String {
+    match code {
+        // errAEEventNotPermitted / errAEEventWouldRequireUserConsent
+        -1743 | -1744 | -1712 => format!(
+            "系统未授权本应用控制 {}(错误码 {code})。             请到「系统设置 → 隐私与安全性 → 自动化」里勾选 {} 后重试;             本应用是 ad-hoc 签名,更新版本后可能需要再次勾选。",
+            app.script_name(),
+            app.script_name()
+        ),
+        _ if stderr.is_empty() => format!("AppleScript 执行失败(退出码 {code}),无详细输出"),
+        _ => format!("AppleScript 执行失败(退出码 {code}): {stderr}"),
+    }
+}
+
 /// 统一入口:按设置项拉起终端;应用不可用时回退 Terminal。
 ///
 /// **失败一律返回 Err,不吞**:`osascript` 只是启动子进程,脚本是否执行成功
@@ -216,9 +236,10 @@ fn open_dir_with_app(app: MacTerminalApp, path: &str) -> AppResult<()> {
 /// Ghostty(它们的 AppleScript 字典里没有 `do script`)会让用户「点了没反应、
 /// UI 也不报错」—— 与本轮批评的「看起来执行了其实没有」是同一类问题。
 ///
-/// 降级链:应用支持脚本执行 → 发 AppleScript;失败(含 TCC 拒绝 -1743 /
-/// 脚本语法错)→ 回退 `open -a` 只打开目录;`open` 也失败 → 返回 Err。
-/// 这样「什么都没有发生」不可能静默发生。
+/// 失败处理:应用支持脚本执行 → 发 AppleScript;**任何失败**(`osascript`
+/// 非零退出,含 TCC 拒绝 `-1743`、`-1712` 超时、脚本语法错)都**直接返回 Err**,
+/// 不做「回退 `open -a` 只打开目录」—— 那样「命令没执行」又会变回静默成功。
+/// 不带命令时才允许降级为只开目录。这样「什么都没有发生」不可能静默发生。
 #[cfg(target_os = "macos")]
 pub(crate) fn spawn_with_app(
     app: MacTerminalApp,
@@ -226,7 +247,24 @@ pub(crate) fn spawn_with_app(
     command: Option<&str>,
 ) -> AppResult<()> {
     if !supports_scripted_command(app) {
-        // Warp / Ghostty:没有脚本接口,只能打开目录
+        // Warp / Ghostty:没有脚本接口,只能打开目录。
+        //
+        // **带命令时不能静默降级成「只开目录」**:上一版就是 `return
+        // open_dir_with_app(app, path)` 并返回 `Ok(())`,于是用户把终端设成
+        // Warp 后点工具链面板的 `nvm alias default 20`,命令一条没跑、UI 却显示
+        // 成功 —— 比「发了错命令失败」更隐蔽。工具链操作不是「打开终端查看」
+        // 这类可降级动作,它就是要执行命令,所以这里明确报错、让用户自己改用
+        // Terminal,而不是替他决定。
+        if command.is_some() {
+            return Err(AppError::coded(
+                ErrorCode::TerminalNotSupported,
+                format!(
+                    "{} 不支持在脚本里执行命令,请把设置里的系统终端应用改为 Terminal 或 iTerm",
+                    app.script_name()
+                ),
+            ));
+        }
+        // 不带命令时「只打开目录」正是用户要的,可以降级
         return open_dir_with_app(app, path);
     }
     let source = build_osascript_source(app, path, command);
@@ -238,12 +276,13 @@ pub(crate) fn spawn_with_app(
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let code = output.status.code().unwrap_or(-1);
     Err(AppError::coded(
         ErrorCode::TerminalNotSupported,
         format!(
-            "{} AppleScript failed ({}): {stderr}",
+            "{}: {}",
             app.script_name(),
-            output.status.code().unwrap_or(-1)
+            describe_osascript_failure(code, &stderr, app)
         ),
     ))
 }
@@ -430,6 +469,73 @@ mod tests {
         assert!(
             body.contains("TerminalNotSupported"),
             "失败路径必须返回 Err(TerminalNotSupported)"
+        );
+    }
+
+    /// P1 回归:**Warp/Ghostty 带命令时必须报错,不能静默「只开目录 + Ok(())」**。
+    ///
+    /// 上一版 `spawn_with_app` 对不支持脚本执行的应用无条件
+    /// `return open_dir_with_app(app, path)`,于是工具链操作
+    /// (`toolchain_op` 传 `Some(&command)`)在 Warp 下「命令一条没跑、UI 显示成功」。
+    /// 工具链操作不能降级成「打开终端看看」,所以带命令时明确 Err。
+    ///
+    /// 这条用源码不变式钉住(不依赖装了 Warp):分支里必须先判 `command.is_some()`
+    /// 再返回 Err,且「只开目录」只能在无命令时发生。
+    #[test]
+    fn unsupported_app_with_command_errors_instead_of_opening_dir() {
+        let src = include_str!("mac_terminal.rs");
+        let body = src
+            .split("pub(crate) fn spawn_with_app(")
+            .nth(1)
+            .expect("spawn_with_app 应当存在");
+        // 收窄到函数体:到下一个顶层项(doc 注释开头的项)为止。
+        // 注意 `open_dir_with_app` 定义在 `spawn_with_app` **之前**,所以
+        // 必须按「向后」截断,不能按 `open_dir_with_app` 的首次出现截断。
+        // 截到下一个**顶层**项的 `#[cfg` 之前(函数体内部的注释不影响)。
+        let body = body.split("\n#[cfg(").next().unwrap_or(body);
+        assert!(
+            body.contains("supports_scripted_command"),
+            "必须先判该应用是否支持脚本执行"
+        );
+        assert!(
+            body.contains("command.is_some()"),
+            "带命令时必须显式判断,不能无条件降级"
+        );
+        // 用**调用形态**而不是裸函数名:注释里也提到 `open_dir_with_app`,
+        // 裸名会命中注释、让次序断言失真(这是本文件第二次栽在同类问题上)。
+        let err_at = body.find("command.is_some()").expect("必须有该判断");
+        let open_at = body
+            .find("return open_dir_with_app(app, path);")
+            .expect("必须有「只开目录」的实际调用");
+        assert!(
+            err_at < open_at,
+            "带命令的报错分支必须在「只开目录」之前(否则又变成静默成功)"
+        );
+        assert!(
+            body.contains("TerminalNotSupported"),
+            "报错要走 TerminalNotSupported"
+        );
+    }
+
+    /// P3 回归:TCC 拒绝要翻译成用户能照做的一句话,不能只甩 stderr。
+    #[test]
+    fn tcc_denial_is_translated_into_actionable_message() {
+        for code in [-1743, -1744, -1712] {
+            let msg = describe_osascript_failure(code, "", MacTerminalApp::Terminal);
+            assert!(
+                msg.contains("隐私与安全性") && msg.contains("自动化"),
+                "错误码 {code} 应提示去系统设置的哪一页,而不是只给数字: {msg}"
+            );
+            assert!(
+                msg.contains("系统未授权"),
+                "错误码 {code} 应说明是授权问题: {msg}"
+            );
+        }
+        // 非授权类错误保留 stderr(便于排查),但要有可读前缀
+        let other = describe_osascript_failure(1, "boom", MacTerminalApp::Iterm);
+        assert!(
+            other.contains("boom") && other.contains("执行失败"),
+            "非授权类错误应保留 stderr 并带可读前缀: {other}"
         );
     }
 
