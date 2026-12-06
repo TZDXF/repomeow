@@ -12,11 +12,17 @@
 //! 纯逻辑放在 `classify_developer_dir_with` / `parse_xcodebuild_version` 里,只在
 //! `macos` 与 `test` 目标编译(与 `open/macos_apps.rs` 同一门控口径):Windows/Linux
 //! 的 CI 照样能跑单测,又不会在非 macOS 的 lib 目标上变成 dead_code。
+//!
+//! 导入也需要门控而不只是函数:`cargo clippy --all-targets` 按
+//! (平台 × lib / lib-test / bin) 多遍编译,`ToolchainHint` 在本文件的全部引用都落在
+//! `macos` 或 `test` 门控之下,所以非 macOS 的 lib 那遍会报 `unused import`。
 
 #[cfg(any(target_os = "macos", test))]
 use std::path::Path;
 
-use crate::models::{ToolchainCaps, ToolchainHint, ToolchainKind, ToolchainStatus};
+#[cfg(any(target_os = "macos", test))]
+use crate::models::ToolchainHint;
+use crate::models::{ToolchainCaps, ToolchainKind, ToolchainStatus};
 
 /// 平台参数与 `detect::current_platform()` 同一枚举,便于单测覆盖「非 macOS 剔除」
 use super::detect::Platform;
