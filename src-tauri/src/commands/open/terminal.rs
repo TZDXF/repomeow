@@ -222,7 +222,12 @@ pub(super) fn is_continuation(line: &str) -> bool {
 #[cfg(windows)]
 pub(super) fn sanitize_cmd_text(s: &str) -> String {
     s.chars()
-        .filter(|c| !matches!(c, '"' | '&' | '|' | '<' | '>' | '^' | '%' | '!' | '\r' | '\n'))
+        .filter(|c| {
+            !matches!(
+                c,
+                '"' | '&' | '|' | '<' | '>' | '^' | '%' | '!' | '\r' | '\n'
+            )
+        })
         .collect()
 }
 

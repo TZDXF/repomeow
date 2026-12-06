@@ -14,6 +14,9 @@
 //! 副作用是首次使用时系统会弹「RepoMeow 想控制 Terminal」的授权框,这是 macOS
 //! 的既定行为;UI 里有说明(见 `settings.terminal.macPermissionHint`)。
 
+/// 仅 `spawn_with_app` 用到;该函数只在 macOS 有调用方,故这里同步门控,
+/// 否则 Windows 目标裁掉函数后会报 unused import。
+#[cfg(any(target_os = "macos", test))]
 use crate::error::{AppError, AppResult, ErrorCode};
 
 /// 可选终端应用。`Terminal` 是 macOS 自带、恒可用;其余按 bundle 是否存在判断。
@@ -93,6 +96,7 @@ impl MacTerminalCapabilities {
 
 /// 从设置里读到的终端应用;不可用时回退 Terminal(保证「在终端打开」不会因为
 /// 用户卸载了 iTerm 而整体失效)。
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn resolve_app(value: Option<&str>) -> MacTerminalApp {
     let app = MacTerminalApp::from_setting(value);
     if app.is_available() {
@@ -109,7 +113,12 @@ pub(crate) fn resolve_app(value: Option<&str>) -> MacTerminalApp {
 ///   双引号 —— 否则路径里的 `"` 会提前结束字符串;
 /// - 命令还要再按 **shell 单引号**规则转义后交给 `do script`,因为终端里的
 ///   是 shell,不是 AppleScript。
-pub(crate) fn build_osascript_source(app: MacTerminalApp, path: &str, command: Option<&str>) -> String {
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn build_osascript_source(
+    app: MacTerminalApp,
+    path: &str,
+    command: Option<&str>,
+) -> String {
     let inner = match command {
         Some(c) => format!(
             "cd '{}' && {}",
@@ -123,7 +132,10 @@ pub(crate) fn build_osascript_source(app: MacTerminalApp, path: &str, command: O
     match app {
         // iTerm 与 Terminal 的 AppleScript 字典接近,都用 `do script`
         MacTerminalApp::Terminal | MacTerminalApp::Iterm | MacTerminalApp::Ghostty => {
-            format!("tell application \"{}\" to do script \"{escaped}\"", app.script_name())
+            format!(
+                "tell application \"{}\" to do script \"{escaped}\"",
+                app.script_name()
+            )
         }
         // Warp 没有 `do script`;它支持用 URL scheme 打开目录(不带命令)。
         // 带命令时仍走 `do script`(Warp 当前版本忽略该事件但不报错),
@@ -136,6 +148,7 @@ pub(crate) fn build_osascript_source(app: MacTerminalApp, path: &str, command: O
 }
 
 /// 统一入口:按设置项拉起终端;应用不可用时回退 Terminal。
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn spawn_with_app(
     app: MacTerminalApp,
     path: &str,
@@ -195,11 +208,7 @@ mod tests {
     /// 路径里的单引号要被 shell 单引号规则转义,否则 `cd` 会提前结束
     #[test]
     fn path_with_quote_is_shell_escaped() {
-        let src = build_osascript_source(
-            MacTerminalApp::Terminal,
-            "/tmp/it's a dir",
-            None,
-        );
+        let src = build_osascript_source(MacTerminalApp::Terminal, "/tmp/it's a dir", None);
         // AppleScript 字符串里 `\\` 表示一个字面反斜杠,所以 shell 想要的
         // `'\''` 在 AS 源里必须写成 `'\\''`(连写两个反斜杠)。断言 AS 源里的形态,
         // 并额外钉住「终端里最终收到的是 `'\''`」这一层的语义(见下一条用例)。
