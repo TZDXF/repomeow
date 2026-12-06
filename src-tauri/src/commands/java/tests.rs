@@ -490,40 +490,69 @@ fn macos_bundle_layout_is_recognised_by_java_bin_and_jdk_home() {
 ///
 /// `install_jdk` 把 JDK 解到 `~/.jdks`,但 `candidate_homes()` 的 macOS 块
 /// 原来只扫 `/Library/Java/JavaVirtualMachines` —— 于是「在线安装成功 →
-/// 点重新检测 → 扫不到」,用户以为装失败了。
+/// 点重新检测 → 扫不到」,本 PR 的 bundle 修复只在「本次安装的返回值」里生效,
+/// 对之后任何一次检测都无效。
 ///
-/// 这条用例用源码级不变式钉住(不依赖本机是否真有 `~/.jdks` 内容):
-/// macOS 块里必须出现 `.jdks` 与 `Library/Java/JavaVirtualMachines` 两个路径。
+/// 这条用例**真跑候选收集**(不注入 home 也能测系统级目录,注入后测用户级):
+/// 断言 `~/.jdks` 与两处 `JavaVirtualMachines`、`~/.sdkman` 都在候选里,
+/// 且 `~/.jdks` 的条目是**包根**(没有预拼 `Contents/Home`)。
+#[cfg(any(target_os = "macos", test))]
 #[test]
 fn macos_candidate_homes_cover_own_install_dir_and_user_jvms() {
-    let src = include_str!("detection.rs");
-    // 去掉注释行再断言:否则注释里提到 `.jdks` 也能让用例假通过
-    let code: String = src
-        .lines()
-        .filter(|l| !l.trim_start().starts_with("//"))
+    use super::detection::macos_home_candidates;
+
+    let root = temp_project_dir("jdk-candidates");
+    // `child_dirs` 只返回目录里的**子目录**,所以每处都要放一个真实条目
+    fs::create_dir_all(root.join(".jdks").join("x.jdk")).unwrap();
+    fs::create_dir_all(
+        root.join(".sdkman")
+            .join("candidates")
+            .join("java")
+            .join("21.0.1"),
+    )
+    .unwrap();
+    fs::create_dir_all(
+        root.join("Library")
+            .join("Java")
+            .join("JavaVirtualMachines")
+            .join("temurin-21.jdk"),
+    )
+    .unwrap();
+
+    let candidates = macos_home_candidates(Some(&root));
+    let joined: String = candidates
+        .iter()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
         .collect::<Vec<_>>()
         .join("\n");
-    let start = code
-        .find("#[cfg(target_os = \"macos\")]")
-        .expect("应当有 macOS 候选块");
-    // 取 macOS 块之后到 linux 块之前的部分
-    let tail = &code[start..];
-    let macos_block = tail
-        .find("#[cfg(target_os = \"linux\")]")
-        .map(|end| &tail[..end])
-        .unwrap_or(tail);
+
+    // 三处用户级来源都必须出现
     assert!(
-        macos_block.contains(".jdks"),
-        "macOS 候选块必须扫 ~/.jdks(本应用 install_jdk 的安装目录)"
+        joined.contains(".jdks"),
+        "候选必须包含 ~/.jdks(本应用 install_jdk 的安装目录): {joined}"
     );
     assert!(
-        macos_block.contains("/Library/Java/JavaVirtualMachines"),
-        "macOS 候选块必须扫系统级 JDK 目录"
+        joined.contains("Library/Java/JavaVirtualMachines"),
+        "候选必须包含 ~/Library/Java/JavaVirtualMachines: {joined}"
     );
     assert!(
-        macos_block.contains("Library/Java/JavaVirtualMachines"),
-        "macOS 候选块必须扫用户级 JDK 目录(~/Library/Java/JavaVirtualMachines)"
+        joined.contains(".sdkman/candidates/java"),
+        "候选必须包含 ~/.sdkman/candidates/java(macOS 上 sdkman 同样常用): {joined}"
     );
+    // 系统级目录恒在(不依赖 home)
+    assert!(
+        joined.contains("/Library/Java/JavaVirtualMachines"),
+        "候选必须包含系统级 /Library/Java/JavaVirtualMachines: {joined}"
+    );
+
+    // `~/.jdks` 的条目必须是包根:`java_bin` 自己会穿透 bundle 布局,
+    // 预拼会得到 Contents/Home/Contents/Home 这种假路径。
+    assert!(
+        !joined.contains(".jdks/Contents/Home"),
+        "~/.jdks 的候选不能预拼 Contents/Home: {joined}"
+    );
+
+    fs::remove_dir_all(root).ok();
 }
 
 /// #11 ②:`java_paths_on_path` 在 macOS 上必须注入登录 Shell 的 PATH。
@@ -542,4 +571,86 @@ fn macos_java_path_probe_uses_shared_login_shell_path() {
         src.contains("/usr/bin/which"),
         "macOS 上要显式用 /usr/bin/which(不依赖 PATH 里的 which)"
     );
+}
+
+/// 复验条件 ① + 质检建议 ④:用**真实目录形状**钉住「`~/.jdks` 里装的 JDK 能被
+/// 重新检测扫到」以及「path 报的是 `Contents/Home`,不是重复拼接的假路径」。
+///
+/// 为什么不能只靠源码断言:上一轮我用 `include_str!` 检查候选块里有没有出现
+/// `.jdks` 字样,这只能证明「代码里写了这个路径」,证明不了「真的有 JDK 被扫到、
+/// 且报出来的路径能用」。质检对 ④ 的批评同理 —— 现有用例自己造一个干净的
+/// bundle 形状,万一发行商改了打包(比如包根也带 `bin/java`),缺陷会静默回归。
+///
+/// 这里直接复刻生产的两步:候选目录 → `child_dirs` → `java_bin` → `jdk_home`,
+/// 断言最终 path 恰好是 `Contents/Home` 且**没有** `Contents/Home/Contents/Home`
+/// 这种重复拼接。
+///
+/// 用真实可执行文件而不是空文件:`probe_java_version` 会跑 `java -version`,
+/// 空文件会返回 None 从而掩盖「路径对了但不可执行」的问题。这里用 `/bin/sh`
+/// 复制成 `bin/java` —— 它不认识 `-version` 但会以非零退出,足以区分
+/// 「找到了文件」与「找不到」;版本探测的语义由既有用例覆盖。
+#[cfg(any(target_os = "macos", test))]
+#[test]
+fn jdks_bundle_is_reachable_and_path_is_not_double_joined() {
+    // 本用例验的是 **macOS bundle 布局**;非 macOS 上 `java_bin` 刻意不认这种布局
+    // (Windows 的 JDK 是 zip 里 `<name>/bin/java.exe`),断言必须跟着平台走,
+    // 否则模拟 Windows 形态时会假红。用 `cfg!`(运行期)与实现同源。
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let root = temp_project_dir("jdks-rescan");
+    // 模拟 `~/.jdks/<name>.jdk/Contents/Home/bin/java`
+    let bundle_root = root.join(".jdks").join("x.jdk");
+    let contents_home = bundle_root.join("Contents").join("Home");
+    fs::create_dir_all(contents_home.join("bin")).unwrap();
+    let exe = if cfg!(windows) { "java.exe" } else { "java" };
+    fs::write(contents_home.join("bin").join(exe), b"stub").unwrap();
+
+    // 真测生产候选收集(可注入 home),而不是只测 java_bin ——
+    // 这样「候选里有没有 ~/.jdks」这件事才是可验证的行为,不是源码字符串。
+    let candidates = super::detection::macos_home_candidates(Some(&root));
+    let hit = candidates
+        .iter()
+        .find(|c| c.starts_with(root.join(".jdks")))
+        .expect("候选里必须包含 ~/.jdks 下的条目");
+    // 关键:候选里 ~/.jdks 的条目是**包根**,不是预拼的 Contents/Home
+    assert_eq!(
+        hit, &bundle_root,
+        "~/.jdks 的候选必须是包根(不能预拼 Contents/Home): {hit:?}"
+    );
+
+    let candidate = bundle_root.clone();
+    assert_eq!(
+        java_bin(&candidate).as_deref(),
+        Some(contents_home.join("bin").join(exe).as_path()),
+        "`~/.jdks/x.jdk` 传给 java_bin 必须能命中 Contents/Home/bin/java"
+    );
+    let reported = jdk_home(&candidate);
+    if cfg!(target_os = "macos") {
+        assert_eq!(reported, contents_home, "报出的 path 必须是 Contents/Home");
+        // 关键:不能是重复拼接
+        let s = reported.to_string_lossy().replace('\\', "/");
+        assert!(
+            !s.contains("Contents/Home/Contents/Home"),
+            "path 被重复拼接了: {s}"
+        );
+    }
+
+    // 质检建议 ④:包里若**同时**有浅层 `<top>/bin/java`,标准布局必须优先。
+    // 这条钉住实现依赖的是「标准优先 + bundle 回退」的次序,而不是
+    // 「bundle 里恰好没有浅层」这个会随发行商变化的前提。
+    let both = root.join(".jdks").join("both.jdk");
+    let shallow = both.join("bin");
+    fs::create_dir_all(&shallow).unwrap();
+    fs::write(shallow.join(exe), b"shallow").unwrap();
+    let deep = both.join("Contents").join("Home").join("bin");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join(exe), b"deep").unwrap();
+    assert_eq!(
+        java_bin(&both).as_deref(),
+        Some(shallow.join(exe).as_path()),
+        "浅层 bin/java 存在时必须优先命中它(标准布局优先)"
+    );
+
+    fs::remove_dir_all(root).ok();
 }

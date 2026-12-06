@@ -69,29 +69,8 @@ fn candidate_homes() -> Vec<PathBuf> {
             homes.extend(child_dirs(&user.join(".jdks")));
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        // 系统级:Apple 与各厂商的 pkg 装到这里,均为 `.jdk` bundle → 取 Contents/Home
-        homes.extend(
-            child_dirs(&PathBuf::from("/Library/Java/JavaVirtualMachines"))
-                .into_iter()
-                .map(|d| d.join("Contents").join("Home")),
-        );
-        // 用户级:同一套 bundle 布局(Temurin pkg / IntelliJ 下载 / 用户手动放)
-        if let Some(user) = env_dir("HOME") {
-            homes.extend(
-                child_dirs(&user.join("Library/Java/JavaVirtualMachines"))
-                    .into_iter()
-                    .map(|d| d.join("Contents").join("Home")),
-            );
-            // **本应用自己的安装目录**:`install_jdk` 把 JDK 解到 `~/.jdks`,
-            // 不扫这里的话用户「在线安装成功 → 点重新检测 → 扫不到」。
-            // 历史数据也在该路径下,所以这条同时覆盖旧安装,不会静默丢。
-            // 这里不预先拼 Contents/Home:`java_bin` 已认 bundle 布局,
-            // 直接把 children 交给它(同时兼容 Linux 式扁平布局)。
-            homes.extend(child_dirs(&user.join(".jdks")));
-        }
-    }
+    #[cfg(any(target_os = "macos", test))]
+    homes.extend(macos_home_candidates(home_dir().as_deref()));
     #[cfg(target_os = "linux")]
     {
         homes.extend(child_dirs(&PathBuf::from("/usr/lib/jvm")));
@@ -100,6 +79,48 @@ fn candidate_homes() -> Vec<PathBuf> {
         }
     }
     homes
+}
+
+/// 用户主目录(`HOME`;Windows 上 `detect_jdks_blocking` 不经过这里,
+/// 但测试需要注入自定义 home,故保留这个读取点)。
+#[cfg(any(target_os = "macos", test))]
+fn home_dir() -> Option<PathBuf> {
+    env_dir("HOME").or_else(|| env_dir("USERPROFILE"))
+}
+
+/// macOS 的用户级 JDK 候选(**可注入 home**,便于用真实目录形状做行为测试)。
+///
+/// 四处来源:
+/// 1. `/Library/Java/JavaVirtualMachines`:Apple 与各厂商 pkg 装到这里,均
+///    `.jdk` bundle → 取 `Contents/Home`;
+/// 2. `~/Library/Java/JavaVirtualMachines`:用户级 pkg / IntelliJ 下载,同布局;
+/// 3. `~/.jdks`:**本应用 `install_jdk` 自己的安装目录**。不扫这里的话
+///    「在线安装成功 → 点重新检测 → 扫不到」,而历史安装也全在这个路径下,
+///    所以这条同时覆盖旧数据、不需要迁移;
+/// 4. `~/.sdkman/candidates/java`:`sdk install java` 的目录,原来只有 linux 块扫。
+///
+/// **对 `.jdks` / `.sdkman` 不要预拼 `Contents/Home`**:`java_bin` 已经认
+/// bundle 布局,直接传包根即可;预先拼接会得到
+/// `~/.jdks/x.jdk/Contents/Home/Contents/Home` 这种假路径。只有 1、2 两处
+/// 是「pkg 装出来的固定 bundle 布局」,才在候选里就地展开。
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn macos_home_candidates(home: Option<&Path>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let jvms = PathBuf::from("/Library/Java/JavaVirtualMachines");
+    out.extend(child_dirs(&jvms).into_iter().map(bundle_home));
+    if let Some(user) = home {
+        let user_jvms = user.join("Library/Java/JavaVirtualMachines");
+        out.extend(child_dirs(&user_jvms).into_iter().map(bundle_home));
+        out.extend(child_dirs(&user.join(".jdks")));
+        out.extend(child_dirs(&user.join(".sdkman/candidates/java")));
+    }
+    out
+}
+
+/// `.jdk` bundle 的 `Contents/Home`(pkg 装出来的固定布局)。
+#[cfg(any(target_os = "macos", test))]
+fn bundle_home(dir: PathBuf) -> PathBuf {
+    dir.join("Contents").join("Home")
 }
 
 /// where/which java 的全部命中路径(找不到或执行失败返回空)。
