@@ -485,3 +485,61 @@ fn macos_bundle_layout_is_recognised_by_java_bin_and_jdk_home() {
 
     fs::remove_dir_all(root).ok();
 }
+
+/// #11 ①:本应用自己的安装目录 `~/.jdks` 必须在 macOS 的候选里。
+///
+/// `install_jdk` 把 JDK 解到 `~/.jdks`,但 `candidate_homes()` 的 macOS 块
+/// 原来只扫 `/Library/Java/JavaVirtualMachines` —— 于是「在线安装成功 →
+/// 点重新检测 → 扫不到」,用户以为装失败了。
+///
+/// 这条用例用源码级不变式钉住(不依赖本机是否真有 `~/.jdks` 内容):
+/// macOS 块里必须出现 `.jdks` 与 `Library/Java/JavaVirtualMachines` 两个路径。
+#[test]
+fn macos_candidate_homes_cover_own_install_dir_and_user_jvms() {
+    let src = include_str!("detection.rs");
+    // 去掉注释行再断言:否则注释里提到 `.jdks` 也能让用例假通过
+    let code: String = src
+        .lines()
+        .filter(|l| !l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let start = code
+        .find("#[cfg(target_os = \"macos\")]")
+        .expect("应当有 macOS 候选块");
+    // 取 macOS 块之后到 linux 块之前的部分
+    let tail = &code[start..];
+    let macos_block = tail
+        .find("#[cfg(target_os = \"linux\")]")
+        .map(|end| &tail[..end])
+        .unwrap_or(tail);
+    assert!(
+        macos_block.contains(".jdks"),
+        "macOS 候选块必须扫 ~/.jdks(本应用 install_jdk 的安装目录)"
+    );
+    assert!(
+        macos_block.contains("/Library/Java/JavaVirtualMachines"),
+        "macOS 候选块必须扫系统级 JDK 目录"
+    );
+    assert!(
+        macos_block.contains("Library/Java/JavaVirtualMachines"),
+        "macOS 候选块必须扫用户级 JDK 目录(~/Library/Java/JavaVirtualMachines)"
+    );
+}
+
+/// #11 ②:`java_paths_on_path` 在 macOS 上必须注入登录 Shell 的 PATH。
+///
+/// 本应用由 Finder/Dock 启动时继承 GUI 最小 PATH,`which java` 在那里找不到
+/// brew 或用户自配的 JDK。此处复用 A 组已收敛的 `toolchain::macos_child_path()`,
+/// 不得复制第三份 PATH 拼装逻辑 —— 源码级不变式钉住这一点。
+#[test]
+fn macos_java_path_probe_uses_shared_login_shell_path() {
+    let src = include_str!("detection.rs");
+    assert!(
+        src.contains("macos_child_path"),
+        "必须复用 toolchain::macos_child_path(),不得自己再拼一份 PATH"
+    );
+    assert!(
+        src.contains("/usr/bin/which"),
+        "macOS 上要显式用 /usr/bin/which(不依赖 PATH 里的 which)"
+    );
+}

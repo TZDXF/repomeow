@@ -26,7 +26,8 @@ import {
 } from "@/components/ui/select";
 import { javaMajorVersion } from "@/lib/jdk";
 import { cmd } from "@/lib/tauri";
-import { JDK_VENDORS, useJdkInstallStore } from "@/stores/jdk-install";
+import { jdkVendorsFor, useJdkInstallStore } from "@/stores/jdk-install";
+import { isMacOS } from "@/lib/platform";
 import { useSettingsStore } from "@/stores/settings";
 import type { JdkCandidate, JdkConfig, JdkVendor, RemoteJdkRelease } from "@/types";
 
@@ -34,6 +35,11 @@ const { t } = useI18n(),
   store = useSettingsStore(),
   /** 行徽标与路径展示跟随默认 JDK(项目未单独选择时生效的那个) */
   defaultJdk = computed(() => store.jdkList.find((j) => j.id === store.defaultJdkId)),
+  /**
+   * 当前平台可用的安装源。macOS 上把 OpenJDK RI 标为不可用并禁用选中 ——
+   * 后端在那些平台直接 Err,列表里置灰比「选了才报错」诚实。
+   */
+  installVendors = computed(() => jdkVendorsFor(isMacOS())),
   detecting = ref(false),
   dialogOpen = ref(false),
   formPath = ref(""),
@@ -382,8 +388,16 @@ function startInstall() {
             </SelectTrigger>
             <SelectContent>
               <SelectGroup>
-                <SelectItem v-for="v in JDK_VENDORS" :key="v.value" :value="v.value">
+                <SelectItem
+                  v-for="v in installVendors"
+                  :key="v.value"
+                  :value="v.value"
+                  :disabled="!v.available"
+                >
                   {{ v.label }}
+                  <span v-if="!v.available" class="text-muted-foreground">
+                    {{ t("settings.devEnv.vendorUnavailable") }}
+                  </span>
                 </SelectItem>
               </SelectGroup>
             </SelectContent>

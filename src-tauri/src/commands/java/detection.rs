@@ -71,11 +71,26 @@ fn candidate_homes() -> Vec<PathBuf> {
     }
     #[cfg(target_os = "macos")]
     {
+        // 系统级:Apple 与各厂商的 pkg 装到这里,均为 `.jdk` bundle → 取 Contents/Home
         homes.extend(
             child_dirs(&PathBuf::from("/Library/Java/JavaVirtualMachines"))
                 .into_iter()
                 .map(|d| d.join("Contents").join("Home")),
         );
+        // 用户级:同一套 bundle 布局(Temurin pkg / IntelliJ 下载 / 用户手动放)
+        if let Some(user) = env_dir("HOME") {
+            homes.extend(
+                child_dirs(&user.join("Library/Java/JavaVirtualMachines"))
+                    .into_iter()
+                    .map(|d| d.join("Contents").join("Home")),
+            );
+            // **本应用自己的安装目录**:`install_jdk` 把 JDK 解到 `~/.jdks`,
+            // 不扫这里的话用户「在线安装成功 → 点重新检测 → 扫不到」。
+            // 历史数据也在该路径下,所以这条同时覆盖旧安装,不会静默丢。
+            // 这里不预先拼 Contents/Home:`java_bin` 已认 bundle 布局,
+            // 直接把 children 交给它(同时兼容 Linux 式扁平布局)。
+            homes.extend(child_dirs(&user.join(".jdks")));
+        }
     }
     #[cfg(target_os = "linux")]
     {
@@ -87,13 +102,27 @@ fn candidate_homes() -> Vec<PathBuf> {
     homes
 }
 
-/// where/which java 的全部命中路径(找不到或执行失败返回空)
+/// where/which java 的全部命中路径(找不到或执行失败返回空)。
+///
+/// macOS 上必须注入登录 Shell 的 PATH:本应用由 Finder/Dock 启动时继承的是
+/// GUI 的最小 PATH,`which` 自己都未必在里面,`java` 更不可能(brew 装到
+/// `/opt/homebrew/opt/openjdk/bin`、用户自己配的路径都只出现在 shell rc 里)。
+/// 这里**复用** `toolchain::macos_child_path()`(A 组已收敛的共用实现),
+/// 不再复制第三份 PATH 拼装逻辑 —— 否则以后 PATH 口径一变就要改多处。
 fn java_paths_on_path() -> Vec<PathBuf> {
     #[cfg(windows)]
     let probe = crate::commands::open::hidden(std::process::Command::new("where"))
         .arg("java")
         .output();
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    let probe = {
+        let mut cmd = crate::commands::open::hidden(std::process::Command::new("/usr/bin/which"));
+        if let Some(path) = crate::commands::toolchain::macos_child_path() {
+            cmd.env("PATH", path);
+        }
+        cmd.arg("java").output()
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
     let probe = std::process::Command::new("which").arg("java").output();
     let out = match probe {
         Ok(out) if out.status.success() => out,
