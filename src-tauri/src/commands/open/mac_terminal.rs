@@ -124,6 +124,10 @@ pub(crate) fn resolve_app(value: Option<&str>) -> MacTerminalApp {
 ///   `osacompile` 报 **-2740 `A "script" can't go after this identifier`**
 ///   —— 含义是「该应用字典里没有这条命令」,不是「应用未安装」
 ///   (对照:同一个 Finder 上 `get name` 能编译通过)。
+/// 门控带上 `test`:测试要直接调用它(`only_terminal_branch_uses_do_script`),
+/// 而它的生产调用方 `spawn_with_app` 只在 macOS —— 不带 `test` 会在 Windows
+/// 的 `--lib` 那一遍报 never used。
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn supports_scripted_command(app: MacTerminalApp) -> bool {
     matches!(app, MacTerminalApp::Terminal | MacTerminalApp::Iterm)
 }
