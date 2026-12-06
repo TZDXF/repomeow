@@ -335,7 +335,7 @@ fn build_command_pty_command(
         (c, Some(sentinel))
     };
     #[cfg(not(target_os = "macos"))]
-    let (mut cmd, sentinel) = {
+    let (cmd, sentinel) = {
         cmd.cwd(cwd);
         cmd.env("TERM", "xterm-256color");
         (cmd, None)
