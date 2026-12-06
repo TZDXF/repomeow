@@ -34,6 +34,8 @@ use crate::time_util::now_ts;
 const CMD_SENTINEL_PREFIX: &str = "REPOMEOW_CMD_OUT_";
 /// 命令串与哨兵经环境变量传给登录 Shell(不拼进 `-ilc` 的命令文本,
 /// 否则命令里的引号/`$`/反引号会被 shell 二次解析)。
+/// 仅 macOS 命令会话使用,故挂平台门控(否则非 macOS lib 目标报 dead_code)。
+#[cfg(target_os = "macos")]
 const CMD_ENV_NAME: &str = "REPOMEOW_CMD_BODY";
 #[cfg(target_os = "macos")]
 const CMD_SENTINEL_ENV: &str = "REPOMEOW_CMD_SENTINEL";
@@ -1518,15 +1520,21 @@ mod tests {
         )
         .unwrap();
 
-        let (cmd, sentinel) = build_command_pty_command(
-            ShellKind::Cmd,
+        // 与上一条同理:显式 zsh + 生产同款的「哨兵 + eval 环境变量」,
+        // 否则 CI runner 的 $SHELL 是 bash 时 .zprofile 根本不会被读到,
+        // 这条用例会「因为没有噪音可剥离」而假通过。
+        let sentinel = format!("{CMD_SENTINEL_PREFIX}{}", sentinel_token());
+        let mut cmd = CommandBuilder::new("/bin/zsh");
+        cmd.args(["-ilc", &macos_command_script()]);
+        cmd.env(
+            CMD_ENV_NAME,
             "printf 'REAL_OUTPUT:%s\\n' \"$((40+2))\"; exit 3",
-            ".",
         );
-        let mut cmd = cmd;
+        cmd.env(CMD_SENTINEL_ENV, &sentinel);
+        cmd.cwd(".");
         cmd.env("ZDOTDIR", &profile_dir);
         // 让哨兵剥离链路也在场(生产路径同款)
-        let (output, exit_code) = exercise_pty_command_with_sentinel(cmd, sentinel, None);
+        let (output, exit_code) = exercise_pty_command_with_sentinel(cmd, Some(sentinel), None);
 
         let _ = std::fs::remove_dir_all(&profile_dir);
 
@@ -1595,11 +1603,17 @@ mod tests {
         )
         .unwrap();
 
-        let (cmd, sentinel) =
-            build_command_pty_command(ShellKind::Cmd, "repomeow_rc_only_tool", ".");
-        let mut cmd = cmd;
+        // 不直接用 build_command_pty_command:它按**进程** $SHELL 选壳,而本测试
+        // 要注入自定义 ZDOTDIR;这里按生产同款的「哨兵 + eval 环境变量」约定
+        // 手工构造 zsh 命令,断言「rc 里定义的 shell 函数可用」这件事本身。
+        let sentinel = format!("{CMD_SENTINEL_PREFIX}{}", sentinel_token());
+        let mut cmd = CommandBuilder::new("/bin/zsh");
+        cmd.args(["-ilc", &macos_command_script()]);
+        cmd.env(CMD_ENV_NAME, "repomeow_rc_only_tool");
+        cmd.env(CMD_SENTINEL_ENV, &sentinel);
+        cmd.cwd(".");
         cmd.env("ZDOTDIR", &profile_dir);
-        let (output, exit_code) = exercise_pty_command_with_sentinel(cmd, sentinel, None);
+        let (output, exit_code) = exercise_pty_command_with_sentinel(cmd, Some(sentinel), None);
         let _ = std::fs::remove_dir_all(&profile_dir);
 
         assert_eq!(exit_code, 0, "登录 Shell 未执行到 rc 函数: {output:?}");
