@@ -554,6 +554,9 @@ pub enum ToolchainKind {
     Go,
     Git,
     Powershell,
+    /// Apple 工具链(Xcode / 命令行工具),仅 macOS 产出;
+    /// 与 `Git` 等其他分组并列,前端分组顺序见 `src/lib/toolchain.ts`
+    Apple,
 }
 
 /// 版本管理器登记的一个版本(rustup 工具链 / nvm·fnm·vp 的 Node 版本 / uv 的 Python 版本 / dotnet SDK)
@@ -592,7 +595,7 @@ pub struct ToolchainRemoteVersion {
 /// 单个工具链工具的检测结果(detect_toolchains)
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolchainStatus {
-    /// CLI 名(rustup / rustc / cargo / uv / node / nvm / fnm / vp / dotnet / go / git / gh)
+    /// CLI 名(rustup / rustc / cargo / uv / node / nvm / fnm / vp / dotnet / go / git / gh / xcode)
     pub id: String,
     pub kind: ToolchainKind,
     pub found: bool,
@@ -603,12 +606,31 @@ pub struct ToolchainStatus {
     /// 安装来源:"winget" / "rustup" / "brew" / "nvm" / "fnm" / "volta" / "standalone"
     /// (决定更新/卸载命令)
     pub source: Option<String>,
+    /// 一次性提示(xcode 的状态说明等):明确「要做/不要做什么」而不是只能说
+    /// 「已安装 / 未检测到」。前端直接展示;None 时无提示
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<ToolchainHint>,
     /// 版本管理器探测到的版本列表(无版本管理能力为空)
     pub versions: Vec<ToolchainVersion>,
     /// gh:当前登录用户名(`gh auth status` 解析;未登录/探测失败为 None)
     pub account: Option<String>,
     pub caps: ToolchainCaps,
 }
+/// 前端可直接展示的工具状态提示(目前只有 xcode 用:区分「仅 CLT / 完整 Xcode /
+/// 都没装」三种状态,避免用户只看到一句「未检测到」)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolchainHint {
+    /// 完整 Xcode:`xcode-select -p` 指向 /Applications/Xcode*.app/Contents/Developer
+    XcodeFull,
+    /// 仅命令行工具:指向 /Library/Developer/CommandLineTools
+    CommandLineToolsOnly,
+    /// 都没装:需要 `xcode-select --install`
+    XcodeMissing,
+    /// 路径已设置但目录不存在(用户手动删过 Xcode/CLT,典型的一地碎片)
+    XcodeDeveloperDirStale,
+}
+
 /// 「更新」按钮的自动检测结果(check_toolchain_update)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

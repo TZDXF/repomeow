@@ -52,16 +52,44 @@ fn probe_command(exe: &Path) -> Command {
     let mut command = hidden(Command::new(exe));
     #[cfg(windows)]
     super::windows_env::apply(&mut command);
+    // 版本探测与工具自身的子进程(node → npm 等)沿用同一套候选目录,
+    // 否则「找到了却拿不到版本」。
+    apply_child_path(&mut command);
+    command
+}
+
+/// 子进程应当看到的 PATH 值(macOS 登录 Shell 的真实 PATH;其他平台恒为 None)。
+///
+/// 这是全仓唯一的取值点:工具链检测、docker、git 都从这里拿,不再各自拼候选目录。
+/// macOS 从 Finder / Dock 启动的 GUI 进程只有最小 PATH(`/usr/bin:/bin:/usr/sbin:/sbin`),
+/// Homebrew / OrbStack / Docker Desktop / Colima 的 docker、brew 版 git 都不在内。
+///
+/// 副作用:首次调用会触发一次登录 Shell 探测(上限 5s),之后读进程内缓存;
+/// 工具链检测开头会主动 refresh 一次,因此常规路径上这里只是读缓存。
+pub(crate) fn child_path_env() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        // 版本探测与工具自身的子进程(node → npm 等)沿用同一套候选目录,
-        // 否则「找到了却拿不到版本」。候选目录只由继承 PATH 与登录 shell 结果组成;
-        // 登录 shell 探针自身不走 probe_command,所以这里不会递归触发新探测。
-        if let Some(path) = macos_child_path() {
-            command.env("PATH", path);
-        }
+        macos_child_path()
     }
-    command
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// 给同步子进程注入 PATH(仅 macOS 生效;Windows 的注册表刷新由各调用点自理,
+/// 保持 docker / git 在 Windows 上的既有行为不变,见 `probe_command`)。
+pub(crate) fn apply_child_path(command: &mut Command) {
+    if let Some(path) = child_path_env() {
+        command.env("PATH", path);
+    }
+}
+
+/// `apply_child_path` 的 tokio 版(docker compose ps / git fetch / clone 用)。
+pub(crate) fn apply_child_path_tokio(command: &mut tokio::process::Command) {
+    if let Some(path) = child_path_env() {
+        command.env("PATH", path);
+    }
 }
 
 /// PATH 上的可执行文件命中(找不到返回空)。

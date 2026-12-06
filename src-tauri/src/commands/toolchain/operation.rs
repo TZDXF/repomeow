@@ -27,6 +27,15 @@ pub(super) fn caps_for(
             can_switch: false,
             can_list_remote: false,
         },
+        // Xcode / 命令行工具:不由应用安装或卸载(那是 `xcode-select --install`
+        // 与 App Store 的事),只展示状态与指引
+        "xcode" => ToolchainCaps {
+            can_install: false,
+            can_update: false,
+            can_uninstall: false,
+            can_switch: false,
+            can_list_remote: false,
+        },
         "rustup" | "vp" => ToolchainCaps {
             can_install: !found,
             can_update: found,
@@ -126,6 +135,9 @@ pub(super) fn resolve_op(
         "dotnet" => dotnet::resolve(op, version, source),
         "go" => go::resolve(tool, op, source),
         "git" | "gh" => git::resolve(tool, op, source),
+        // xcode 的三种状态都在检测结果里:hint 指示是给指引还是不用管,
+        // 不由应用发起安装(那是 `xcode-select --install` / App Store 的事)
+        "xcode" => Err(unsupported(tool, op)),
         _ => Err(unsupported(tool, op)),
     }
 }

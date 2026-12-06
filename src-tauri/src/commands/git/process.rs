@@ -10,6 +10,24 @@ pub(super) fn git_command_raw() -> Command {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    // macOS: GUI 进程的最小 PATH 里没有 brew 版 git,命中的 /usr/bin/git 在未装
+    // Xcode 命令行工具时是个桩(执行即弹"安装命令行开发者工具"窗口,`GIT_TERMINAL_PROMPT=0`
+    // 拦不住)。注入登录 Shell 的真实 PATH,让用户实际用上自己的 git。
+    crate::commands::toolchain::apply_child_path(&mut cmd);
+    cmd
+}
+
+/// tokio 版 git 命令(后台 fetch / clone 用):除 cmd 句柄类型外与
+/// `git_command_raw` 完全等价,同样注入 macOS 登录 Shell 的 PATH。
+pub(super) fn git_tokio_command() -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    #[cfg(windows)]
+    {
+        // tokio::process::Command 在 Windows 上原生提供 creation_flags,无需 import
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    crate::commands::toolchain::apply_child_path_tokio(&mut cmd);
     cmd
 }
 

@@ -55,6 +55,16 @@ describe("groupToolchains", () => {
     expect(groupToolchains([unknown])).toEqual([]);
   });
 
+  it("apple 分组的工具能被分组并排在末尾", () => {
+    // TZD-186 A 组:xcode 检测项属新 kind「apple」,与既有 7 个 kind 同一套分组规则
+    const xcode = tool("xcode", "apple", false);
+    expect(groupToolchains([tool("node", "node"), xcode]).map((g) => g.kind)).toEqual([
+      "node",
+      "apple",
+    ]);
+    expect(TOOLCHAIN_KIND_ORDER.indexOf("apple")).toBe(TOOLCHAIN_KIND_ORDER.length - 1);
+  });
+
   it("分组顺序常量与后端 ToolchainKind 取值一一对应", () => {
     expect(new Set(TOOLCHAIN_KIND_ORDER).size).toBe(TOOLCHAIN_KIND_ORDER.length);
     const groups = groupToolchains(TOOLCHAIN_KIND_ORDER.map((kind) => tool(kind, kind)));

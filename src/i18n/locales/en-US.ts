@@ -1853,6 +1853,7 @@ export default {
           go: "Go",
           git: "Git",
           powershell: "PowerShell",
+          apple: "Apple (Xcode)",
         },
         notFound: "Not found",
         installedNoVersion: "Installed",
@@ -1873,6 +1874,13 @@ export default {
         nodeVersionsLabel: "Node versions:",
         pythonVersionsLabel: "Python versions:",
         sdksLabel: "SDKs:",
+        xcodeHints: {
+          xcode_full: "Full Xcode installed",
+          command_line_tools_only: "Command Line Tools only (no full Xcode)",
+          xcode_missing: "Not installed. Run xcode-select --install in a terminal",
+          xcode_developer_dir_stale:
+            "Developer dir points at a missing path; reinstall Command Line Tools",
+        },
         installVersionPlaceholder: "e.g. 22, 3.12 or lts",
         installVersionBtn: "Install version",
         addVersion: "Add version",

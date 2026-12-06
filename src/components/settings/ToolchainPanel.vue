@@ -15,6 +15,7 @@ import {
   RotateCw,
   Squirrel,
   Trash2,
+  Wrench,
 } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -61,6 +62,7 @@ const { t } = useI18n(),
     go: markRaw(Squirrel),
     git: markRaw(GitBranch),
     powershell: markRaw(FileTerminal),
+    apple: markRaw(Wrench),
   },
   groups = computed(() =>
     groupToolchains(items.value).map((group) => ({ ...group, icon: GROUP_ICONS[group.kind] })),
@@ -81,7 +83,20 @@ function displayName(tool: ToolchainStatus): string {
   if (tool.id === "pwsh") {
     return "PowerShell 7";
   }
+  if (tool.id === "xcode") {
+    return "Xcode / CLT";
+  }
   return tool.id === "vp" ? "vp (Vite+)" : tool.id;
+}
+
+/**
+ * xcode 行的状态提示文案(仅 hint 存在时有值)。
+ * 三种状态必须能区分开:只有 CLT / 完整 Xcode / 都没装(要给 `xcode-select --install`
+ * 指引),另外「路径写了但目录不在」单独一类。不做成「未检测到」一句话——
+ * 那正是用户看不出该做什么的地方。
+ */
+function hintText(tool: ToolchainStatus): string | null {
+  return tool.hint ? t(`settings.devEnv.tools.xcodeHints.${tool.hint}`) : null;
 }
 
 async function scan() {
@@ -362,6 +377,14 @@ onMounted(() => {
               class="hidden shrink-0 text-xs text-muted-foreground sm:inline"
             >
               {{ t("settings.devEnv.tools.managedByRustup") }}
+            </span>
+            <!-- xcode:三种状态要能区分,并给出该做什么(而不是一句「未检测到」) -->
+            <span
+              v-if="hintText(tool)"
+              class="shrink-0 text-xs"
+              :class="tool.found ? 'text-muted-foreground' : 'text-amber-600 dark:text-amber-400'"
+            >
+              {{ hintText(tool) }}
             </span>
             <span class="min-w-0 flex-1"></span>
             <div class="flex shrink-0 items-center gap-1.5">

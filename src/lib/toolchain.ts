@@ -17,6 +17,7 @@ export const TOOLCHAIN_KIND_ORDER: readonly ToolchainKind[] = [
   "go",
   "git",
   "powershell",
+  "apple",
 ];
 
 export interface ToolchainGroup {

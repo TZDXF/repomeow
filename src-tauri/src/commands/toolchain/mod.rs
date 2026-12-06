@@ -14,6 +14,8 @@ mod update_check;
 mod version;
 #[cfg(windows)]
 mod windows_env;
+/// Xcode / 命令行工具检测项(macOS 专属;纯逻辑部分在 Windows/Linux 也编译以便跑单测)
+pub(super) mod xcode;
 
 #[cfg(not(windows))]
 use crate::commands::open::spawn_terminal;
@@ -27,6 +29,8 @@ use detect::{detect_toolchains_blocking, TOOLS};
 use operation::{resolve_op, unsupported};
 #[cfg(target_os = "macos")]
 pub(crate) use process::macos_child_path;
+/// 子进程 PATH 注入的唯一入口(docker / git / 工具链三家共用,勿再各自拼候选目录)
+pub(crate) use process::{apply_child_path, apply_child_path_tokio};
 use process::{classify_source, cli_hits_on_path, display_path, user_home_path};
 use remote::list_toolchain_versions_blocking;
 
