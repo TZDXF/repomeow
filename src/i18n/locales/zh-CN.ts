@@ -1859,7 +1859,8 @@ export default {
       macAppHint: "在系统终端打开项目时使用的终端应用;未检测到的选项会自动回退 Terminal",
       macPermissionHint:
         "首次使用会弹出系统授权框(系统询问是否允许本应用控制终端),点允许即可。本应用使用 ad-hoc 签名,更新到新版本后系统会再次询问,这是预期行为。",
-      macWarpHint: "Warp 不支持脚本内直接执行命令,选它时只打开项目目录",
+      macWarpHint: "Warp 没有可用的脚本接口,选它时只打开项目目录、不执行命令",
+      macGhosttyHint: "Ghostty 没有可用的脚本接口,选它时只打开项目目录、不执行命令",
       macUnavailable: "未检测到,选择时回退 Terminal",
     },
     autostart: {

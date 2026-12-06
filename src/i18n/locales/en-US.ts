@@ -1943,7 +1943,9 @@ export default {
       macPermissionHint:
         "The first use shows a macOS prompt asking whether this app may control the terminal; allow it once. This build is ad-hoc signed, so macOS asks again after every update. That is expected behaviour.",
       macWarpHint:
-        "Warp cannot run a command from a script; selecting it only opens the project directory",
+        "Warp exposes no usable scripting interface; selecting it only opens the project directory without running a command",
+      macGhosttyHint:
+        "Ghostty exposes no usable scripting interface; selecting it only opens the project directory without running a command",
       macUnavailable: "Not detected; falls back to Terminal when selected",
     },
     autostart: {

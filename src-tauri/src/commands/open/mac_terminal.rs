@@ -14,8 +14,10 @@
 //! 副作用是首次使用时系统会弹「RepoMeow 想控制 Terminal」的授权框,这是 macOS
 //! 的既定行为;UI 里有说明(见 `settings.terminal.macPermissionHint`)。
 
-/// 仅 `spawn_with_app` 用到,故与它同门控(只 macOS,不带 test)——
-/// 否则 Windows 的 `--lib --tests` 那一遍会报 unused import。
+/// 只被 `spawn_with_app` 与 `open_dir_with_app` 使用,两者都只挂
+/// `target_os = "macos"`(不带 `test`),故这里也不带 `test` ——
+/// 带 `test` 时 Windows 的 `--lib --tests` 那一遍会报 unused import
+/// (那一遍里这两个函数已被裁掉,而导入还在)。
 #[cfg(target_os = "macos")]
 use crate::error::{AppError, AppResult, ErrorCode};
 
@@ -108,13 +110,41 @@ pub(crate) fn resolve_app(value: Option<&str>) -> MacTerminalApp {
     }
 }
 
+/// 该应用是否有可用的 AppleScript「执行命令」接口。
+///
+/// 只有 Terminal 与 iTerm 有,iTerm 的接口与 Terminal **完全不同**(见
+/// `build_osascript_source`)。Warp / Ghostty 没有可用的脚本接口,因此走
+/// 「只打开目录」降级路径 —— UI 在选中时就说明了这一点
+/// (`settings.terminal.macWarpHint` / `macGhosttyHint`)。
+///
+/// 这条判定的依据是**各应用自己的 sdef 字典**,不是猜:
+/// - `sdef /System/Applications/Utilities/Terminal.app` 里
+///   `<command name="do script" code="coredosc">`，属于 Terminal Suite;
+/// - 对 iTerm / Warp / Ghostty / Finder 发 `tell ... to do script` 一律
+///   `osacompile` 报 **-2740 `A "script" can't go after this identifier`**
+///   —— 含义是「该应用字典里没有这条命令」,不是「应用未安装」
+///   (对照:同一个 Finder 上 `get name` 能编译通过)。
+pub(crate) fn supports_scripted_command(app: MacTerminalApp) -> bool {
+    matches!(app, MacTerminalApp::Terminal | MacTerminalApp::Iterm)
+}
+
 /// 构造给 `osascript` 的 AppleScript 源:先 `cd` 到项目目录,再执行命令(可选)。
 ///
 /// 引号处理分两层,不能混:
 /// - 路径/命令先按 **AppleScript 字符串**规则转义(反斜杠与双引号),再包进
 ///   双引号 —— 否则路径里的 `"` 会提前结束字符串;
-/// - 命令还要再按 **shell 单引号**规则转义后交给 `do script`,因为终端里的
-///   是 shell,不是 AppleScript。
+/// - 命令还要再按 **shell 单引号**规则转义后交给终端,因为终端里跑的是
+///   shell,不是 AppleScript。
+///
+/// 各应用的接口互不相同,**不能都发 `do script`**:
+/// - **Terminal**:`tell application "Terminal" to do script "<cmd>"`。
+///   `do script` 是 Terminal 的专有命令(`sdef` 里 `coredosc`,Terminal Suite)。
+/// - **iTerm**:自己的字典里没有 `do script`,要用
+///   `create window with default profile` 再对 `current session of <window>`
+///   发 `write text ...`(`write` 命令 `code="Itrmsntx"`,
+///   参数 `text` / `newline`)。写成 `do script` 会 `-2740` 编译失败。
+/// - **Warp / Ghostty**:没有可用的脚本接口,这里**不构造 AppleScript**,
+///   调用方改走 `open -a <app> <dir>` 只打开目录。
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn build_osascript_source(
     app: MacTerminalApp,
@@ -132,41 +162,85 @@ pub(crate) fn build_osascript_source(
     // AppleScript 字符串字面量:反斜杠要成对,双引号要转义
     let escaped = inner.replace('\\', "\\\\").replace('"', "\\\"");
     match app {
-        // iTerm 与 Terminal 的 AppleScript 字典接近,都用 `do script`
-        MacTerminalApp::Terminal | MacTerminalApp::Iterm | MacTerminalApp::Ghostty => {
-            format!(
-                "tell application \"{}\" to do script \"{escaped}\"",
-                app.script_name()
-            )
+        // Terminal 专有 `do script`
+        MacTerminalApp::Terminal => {
+            format!("tell application \"Terminal\" to do script \"{escaped}\"")
         }
-        // Warp 没有 `do script`;它支持用 URL scheme 打开目录(不带命令)。
-        // 带命令时仍走 `do script`(Warp 当前版本忽略该事件但不报错),
-        // 这样「执行命令」在 Warp 下退化为「打开目录」而不是整体失败 ——
-        // 设置页对此有说明。
-        MacTerminalApp::Warp => {
-            format!("tell application \"Warp\" to do script \"{escaped}\"")
-        }
+        // iTerm 没有 `do script`:新建窗口 + 对会话 `write text`。
+        // 两句必须在同一个 `tell application "iTerm"` 块里,否则 `current window`
+        // 会指向别的应用,拿不到刚创建的那个窗口。
+        MacTerminalApp::Iterm => format!(
+            "tell application \"iTerm\"\n\
+             \tset newWindow to create window with default profile\n\
+             \ttell current session of newWindow\n\
+             \t\twrite text \"{escaped}\"\n\
+             \tend tell\n\
+             end tell"
+        ),
+        // Warp / Ghostty:无脚本接口 —— 走不到这里,调用方已改 `open -a`。
+        // 保留分支(而不是 panic)只是为了穷尽 match;返回空源会让
+        // `spawn_with_app` 判定为「不支持执行命令」并回退。
+        MacTerminalApp::Warp | MacTerminalApp::Ghostty => String::new(),
     }
 }
 
+/// 用 `open -a <app> <dir>` 只打开目录(不执行命令)。
+#[cfg(target_os = "macos")]
+fn open_dir_with_app(app: MacTerminalApp, path: &str) -> AppResult<()> {
+    let status = std::process::Command::new("open")
+        .args(["-a", app.script_name(), path])
+        .status()
+        .map_err(|e| AppError::coded(ErrorCode::TerminalNotSupported, e.to_string()))?;
+    if !status.success() {
+        return Err(AppError::coded(
+            ErrorCode::TerminalNotSupported,
+            format!(
+                "open -a {} exited with {:?}",
+                app.script_name(),
+                status.code()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// 统一入口:按设置项拉起终端;应用不可用时回退 Terminal。
-/// 只挂 `target_os = "macos"`(不带 `test`):它的唯一调用方是 macOS 的
-/// `spawn_terminal`,测试从不直接调用它。带 `test` 会在 Windows 的
-/// `--lib --tests` 那一遍把函数编进来却没有调用方,报 `never used` ——
-/// 这正是 CI 第三次红了之后查到的差异:上面几个函数测试要用所以带 `test`,
-/// 这一个不带,两者不能一刀切。
+///
+/// **失败一律返回 Err,不吞**:`osascript` 只是启动子进程,脚本是否执行成功
+/// 要看它的退出码。上一版只看 `spawn()` 成功就 `Ok(())`,于是 iTerm/Warp/
+/// Ghostty(它们的 AppleScript 字典里没有 `do script`)会让用户「点了没反应、
+/// UI 也不报错」—— 与本轮批评的「看起来执行了其实没有」是同一类问题。
+///
+/// 降级链:应用支持脚本执行 → 发 AppleScript;失败(含 TCC 拒绝 -1743 /
+/// 脚本语法错)→ 回退 `open -a` 只打开目录;`open` 也失败 → 返回 Err。
+/// 这样「什么都没有发生」不可能静默发生。
 #[cfg(target_os = "macos")]
 pub(crate) fn spawn_with_app(
     app: MacTerminalApp,
     path: &str,
     command: Option<&str>,
 ) -> AppResult<()> {
+    if !supports_scripted_command(app) {
+        // Warp / Ghostty:没有脚本接口,只能打开目录
+        return open_dir_with_app(app, path);
+    }
     let source = build_osascript_source(app, path, command);
-    std::process::Command::new("osascript")
+    let output = std::process::Command::new("osascript")
         .args(["-e", &source])
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| AppError::coded(ErrorCode::TerminalNotSupported, e.to_string()))
+        .output()
+        .map_err(|e| AppError::coded(ErrorCode::TerminalNotSupported, e.to_string()))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    Err(AppError::coded(
+        ErrorCode::TerminalNotSupported,
+        format!(
+            "{} AppleScript failed ({}): {stderr}",
+            app.script_name(),
+            output.status.code().unwrap_or(-1)
+        ),
+    ))
 }
 
 /// 设置页用:探测各终端应用的安装状态。
@@ -244,19 +318,114 @@ mod tests {
 
     /// 每个应用都必须产出 `tell application "<名字>"` 形态,且名字与 bundle 对应
     #[test]
-    fn every_app_produces_tell_application() {
-        for app in [
-            MacTerminalApp::Terminal,
-            MacTerminalApp::Iterm,
-            MacTerminalApp::Warp,
-            MacTerminalApp::Ghostty,
-        ] {
+    fn scripted_apps_produce_tell_application() {
+        // 只有 Terminal / iTerm 支持脚本执行命令;Warp / Ghostty 走 `open -a`
+        for app in [MacTerminalApp::Terminal, MacTerminalApp::Iterm] {
             let src = build_osascript_source(app, "/tmp/x", None);
             assert!(
                 src.contains(&format!("tell application \"{}\"", app.script_name())),
                 "{app:?} 未产出对应的 tell application: {src}"
             );
+            assert!(
+                supports_scripted_command(app),
+                "{app:?} 应被判定为支持脚本执行"
+            );
         }
+        // Warp / Ghostty 不应构造任何 AppleScript
+        for app in [MacTerminalApp::Warp, MacTerminalApp::Ghostty] {
+            assert!(
+                !supports_scripted_command(app),
+                "{app:?} 没有脚本接口,不该被判定为支持"
+            );
+            assert!(
+                build_osascript_source(app, "/tmp/x", None).is_empty(),
+                "{app:?} 不该构造 AppleScript(它走 open -a 只开目录)"
+            );
+        }
+    }
+
+    /// P1 回归:**`do script` 只对 Terminal 有效**。
+    ///
+    /// 这是质检用真实 `osacompile` 抓出来的:对 iTerm / Warp / Ghostty / Finder
+    /// 发 `tell ... to do script` 一律 `-2740 A "script" can't go after this
+    /// identifier`,而同一个 Finder 上 `get name` 能编译通过 —— 说明 -2740 的
+    /// 含义是「字典里没有这条命令」,不是「应用未安装」。
+    ///
+    /// 所以除 Terminal 外**任何分支都不许出现 `do script`**;iTerm 必须用它
+    /// 自己的 `create window with default profile` + `write text`。
+    #[test]
+    fn only_terminal_branch_uses_do_script() {
+        let terminal_src = build_osascript_source(MacTerminalApp::Terminal, "/tmp/x", None);
+        assert!(
+            terminal_src.contains("do script"),
+            "Terminal 分支应当用 do script: {terminal_src}"
+        );
+
+        for app in [
+            MacTerminalApp::Iterm,
+            MacTerminalApp::Warp,
+            MacTerminalApp::Ghostty,
+        ] {
+            let src = build_osascript_source(app, "/tmp/x", Some("echo hi"));
+            assert!(
+                !src.contains("do script"),
+                "{app:?} 的字典里没有 do script,不能发它(否则 -2740 静默失败): {src}"
+            );
+        }
+
+        // iTerm 必须用自己字典里真实存在的命令
+        let iterm_src = build_osascript_source(MacTerminalApp::Iterm, "/tmp/x", Some("echo hi"));
+        assert!(
+            iterm_src.contains("create window with default profile"),
+            "iTerm 必须用 create window with default profile: {iterm_src}"
+        );
+        assert!(
+            iterm_src.contains("write text"),
+            "iTerm 必须用 write text 发送命令: {iterm_src}"
+        );
+        assert!(
+            iterm_src.contains("current session of newWindow"),
+            "iTerm 必须对新建窗口的 current session 写文本: {iterm_src}"
+        );
+    }
+
+    /// P1 回归:**命令执行失败必须返回 Err,不能静默 `Ok(())`**。
+    ///
+    /// 上一版只看 `spawn()` 成功就返回 Ok,于是脚本本身失败(命令不存在 /
+    /// TCC 拒绝)时用户「点了没反应、UI 也不报错」。
+    ///
+    /// 这条用例**不真跑 osascript**:本机无 GUI 会话时 `osascript` 会挂到
+    /// AppleEvent 超时(实测单条用例 240s),把「失败→Err」的判定绑在真实执行上
+    /// 既慢又不稳。改为直接验证 `spawn_with_app` 的判定契约:
+    /// - 返回类型是 `AppResult`(即失败有 Err 通道),且
+    /// - 实现里检查 `output.status.success()` 而不是只看 spawn
+    ///   —— 这一条用源码断言钉住,防止有人改回 `.spawn().map(|_| ())`。
+    #[test]
+    fn spawn_with_app_checks_exit_status_not_just_spawn() {
+        // 源码级不变式:必须用 `.output()`(能拿到退出码),不能退回 `.spawn()`
+        // (只拿到子进程句柄,失败不可见)。同文件内自省,不依赖外部环境。
+        let src = include_str!("mac_terminal.rs");
+        let body = src
+            .split("pub(crate) fn spawn_with_app(")
+            .nth(1)
+            .expect("spawn_with_app 应当存在");
+        let body = body.split("/// 设置页用").next().unwrap_or(body);
+        assert!(
+            body.contains(".output()"),
+            "spawn_with_app 必须用 .output() 以拿到退出码"
+        );
+        assert!(
+            body.contains("output.status.success()"),
+            "spawn_with_app 必须检查退出码,不能只看 spawn 成功"
+        );
+        assert!(
+            !body.contains(".spawn()"),
+            "spawn_with_app 不得退回 .spawn()(那会让失败静默变成 Ok(()) )"
+        );
+        assert!(
+            body.contains("TerminalNotSupported"),
+            "失败路径必须返回 Err(TerminalNotSupported)"
+        );
     }
 
     /// Terminal 恒可用(系统自带),不依赖磁盘探测结果

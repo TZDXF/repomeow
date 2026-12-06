@@ -34,6 +34,26 @@ const { t } = useI18n(),
       descKey: "settings.terminal.gitbashHint",
     },
   ],
+  /**
+   * 「该应用没有脚本执行接口,只能打开目录」的说明 key。
+   *
+   * 与后端 `supports_scripted_command` 一一对应:Warp / Ghostty 没有可用的
+   * AppleScript 命令接口,点「在终端打开」只会打开项目目录、不会执行命令。
+   * 必须在**选中前**就显示(渲染条件含「已安装」),不能等用户点了才什么都没有
+   * —— 那正是「看起来执行了其实没有」的假象。
+   */
+  noScriptHint = (value: MacTerminalApp, caps: MacTerminalCapabilities | null): string | null => {
+    if (!caps) {
+      return null;
+    }
+    if (value === "warp" && caps.warp) {
+      return "settings.terminal.macWarpHint";
+    }
+    if (value === "ghostty" && caps.ghostty) {
+      return "settings.terminal.macGhosttyHint";
+    }
+    return null;
+  },
   MAC_OPTIONS: {
     value: MacTerminalApp;
     label: string;
@@ -114,10 +134,10 @@ const { t } = useI18n(),
             <span class="block text-sm font-medium">{{ opt.label }}</span>
             <!-- Warp 的说明单独一行(它不支持脚本内执行命令,这一点必须显式说清) -->
             <span
-              v-if="opt.value === 'warp' && macAvailability.warp"
+              v-if="noScriptHint(opt.value, macAvailability)"
               class="block text-xs text-muted-foreground"
             >
-              {{ t("settings.terminal.macWarpHint") }}
+              {{ t(noScriptHint(opt.value, macAvailability)!) }}
             </span>
             <span
               v-else-if="!macAvailability[opt.availableKey]"
