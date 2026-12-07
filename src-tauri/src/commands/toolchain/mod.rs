@@ -1,6 +1,7 @@
 //! 设置页「工具链」面板:常用开发 CLI 的检测与安装/更新/卸载/版本切换。
 
-mod detect;
+/// 平台枚举与 `cfg!` → 平台值的唯一转换点(`java::remote` 复用)
+pub(crate) mod detect;
 mod dotnet;
 mod git;
 mod go;

@@ -101,8 +101,25 @@ describe("Rosetta 警告判据", () => {
 });
 
 describe("archExplainKey", () => {
-  it("Rosetta 下 arch 报 i386 才给解释(后端算好的标记,前端不重算)", () => {
+  it("确证被 Rosetta 翻译时用 Rosetta 措辞", () => {
     expect(archExplainKey(translated, true)).toBe("settings.about.archRosettaNote");
+  });
+
+  it("不是 Rosetta 时(Intel 原生 / 未知)不能说「在 Rosetta 下」", () => {
+    // 真实 Intel Mac:`arch` 同样报 i386(任何 x86_64 进程都如此),但该机器
+    // 没有 sysctl.proc_translated 键 → procTranslated 为 null,不能用 Rosetta 措辞
+    const intel: SystemInfo = {
+      ...full,
+      machine: "x86_64",
+      procTranslated: null,
+      arch: "i386",
+      archDisagreesWithMachine: true,
+    };
+    expect(archExplainKey(intel, true)).toBe("settings.about.archLegacyNote");
+    // 原生 arm64 上若出现分叉(理论上不该有)同样走遗留措辞,而不是 Rosetta
+    expect(archExplainKey({ ...full, arch: "i386", archDisagreesWithMachine: true }, true)).toBe(
+      "settings.about.archLegacyNote",
+    );
   });
 
   it("两值一致、任一缺失、非 macOS 都不提示", () => {

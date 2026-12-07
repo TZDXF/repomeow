@@ -1991,6 +1991,9 @@ export default {
       /** Under Rosetta `arch` prints i386 (its own behaviour); say so, so it isn't read as a bug */
       archRosettaNote:
         "Under Rosetta `arch` prints i386 by its own behaviour; the process still runs x86_64. The kernel arch row is the reliable one.",
+      /** Non-Rosetta mismatch (Intel Macs also print i386): it is the command's legacy value */
+      archLegacyNote:
+        "`arch` printing i386 is its legacy BSD value — every x86_64 process does this, Rosetta or not. Trust the kernel arch row.",
       /**
        * Rosetta hint only shown when running translated: actionable (reinstall the
        * native package), not just "performance is slower".

@@ -416,7 +416,7 @@ fn lists_openjdk_releases_newest_first() {
 /// 不需要到 CI 的对应平台才暴露。两两交叉(反向防串台)+ 正向指纹齐全(防残缺)。
 ///
 /// 这条用例是这轮把 `cfg!(all(windows, target_arch = ...))` 换成
-/// `openjdk_platform_for(windows, linux, arch)` 的直接理由:原写法在 macOS 开发机上
+/// `openjdk_platform_for(platform, arch)` 的直接理由:原写法在 macOS 开发机上
 /// 只能跑 `None` 那一支,「Windows 分支错写 linux-x64」这种缺陷本地全绿。
 #[test]
 fn openjdk_platform_covers_every_platform_and_arch() {

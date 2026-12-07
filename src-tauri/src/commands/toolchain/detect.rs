@@ -16,15 +16,22 @@ use super::{process::user_home_path, version::natural_version_cmp};
 
 const AUTH_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// 检测结果按平台裁剪时需要区分的运行平台(便于跨平台单测)。
+/// 运行平台。**这是 `commands::toolchain` 子树里唯一的平台枚举**:
+/// 检测项按平台裁剪(`hidden_on_platform`)与 JDK 安装按平台选包
+/// (`java::remote::openjdk_platform`)共用同一个,避免同一判据两份实现。
+///
+/// 放在 `toolchain::detect` 是因为它最先在这里被定义;`pub(crate)` 是为了让
+/// `java::remote` 能复用(两个模块都在 `commands` 下)。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Platform {
+pub(crate) enum Platform {
     Windows,
     Macos,
     Linux,
 }
 
-pub(super) fn current_platform() -> Platform {
+/// 当前构建目标对应的平台。**全仓 `commands` 子树里唯一的 `cfg!` → 平台值
+/// 转换点**(`java::remote` 复用这里,不再各写一份 `if cfg!` 链)。
+pub(crate) fn current_platform() -> Platform {
     if cfg!(windows) {
         Platform::Windows
     } else if cfg!(target_os = "macos") {

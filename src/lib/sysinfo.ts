@@ -43,16 +43,28 @@ export function systemInfoRows(info: SystemInfo | null, macOS: boolean): SystemI
 }
 
 /**
- * `arch` 与内核架构不一致时的一句解释(Rosetta 下 `arch` 报 `i386`)。
+ * `arch` 与内核架构不一致时的一句解释。
  *
- * 后端已经把「两个值是否分叉」算好(`archDisagreesWithMachine`)——前端不重新比较
+ * **`arch` 报 `i386` 不是 Rosetta 独有**:实测任何 x86_64 进程(含真实 Intel
+ * Mac,`proc_translated` 为 null 甚至没有这个 sysctl 键)都会拿到 `i386`。所以
+ * 不能只看「两值分叉」就说是「你在 Rosetta 下」——那会在 Intel 机器上说出错误
+ * 的归因。
+ *
+ * 分两种措辞,由 `procTranslated` 联合门控:
+ * - 确证被翻译(`true`)→ `archRosettaNote`(说明 `i386` 是该命令自身行为);
+ * - 否则(Intel 原生 / 未知)→ `archLegacyNote`(说明 `arch` 是 BSD 遗留取值)。
+ *
+ * 后端已把「两个值是否分叉」算好(`archDisagreesWithMachine`)——前端不重新比较
  * 字符串,避免两处判据漂移。返回 null 表示不需要提示(一致、或任一侧缺失)。
  */
 export function archExplainKey(info: SystemInfo | null, macOS: boolean): string | null {
   if (!macOS || !info?.archDisagreesWithMachine) {
     return null;
   }
-  return "settings.about.archRosettaNote";
+  // 归因必须带 Rosetta 的确证,不能只靠「两值分叉」
+  return info.procTranslated === true
+    ? "settings.about.archRosettaNote"
+    : "settings.about.archLegacyNote";
 }
 
 /** Rosetta 运行状态的三种取值 + 「不适用」(非 macOS) */

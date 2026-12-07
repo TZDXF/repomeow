@@ -285,9 +285,9 @@ const OPENJDK_RI_BUILDS: [(u32, u32); 7] = [
 /// x86_64 无论原生还是 Rosetta 都仍然没有 RI 包(仍然 `None`)。
 /// RI 包名的平台段(生产入口)。
 ///
-/// **测试直接调这个函数**而不是重算一遍 `Platform::current()`:重算属于平行
-/// 计算,把 `Platform::Linux` 写死在这里时平行计算仍然是 `Platform::current()`,
-/// 用例看不见(实测 20 条全绿)。直接断言生产函数的返回值,任何写错的平台值都会
+/// **测试直接读这里的取值**而不是重算一遍 `current_platform()`:重算属于平行
+/// 计算,把 `Platform::Linux` 写死在这里时平行计算仍然是 `current_platform()`,
+/// 用例看不见(实测 20 条全绿)。直接断言生产自己的取值,任何写错的平台值都会
 /// 在除「恰好等于当前平台」以外的所有情况下当场红。
 pub(super) fn openjdk_platform() -> Option<(&'static str, &'static str)> {
     let (platform, arch) = openjdk_platform_wiring();
@@ -305,39 +305,22 @@ pub(super) fn openjdk_platform() -> Option<(&'static str, &'static str)> {
 /// 平台段选择的完整判据是**跨架构实跑**(`cargo test --target x86_64-apple-darwin`,
 /// 让运行期架构为 X64),不是本机单架构运行。
 fn openjdk_platform_wiring() -> (Platform, ProcessArch) {
-    (Platform::current(), process_arch())
+    (current_platform(), process_arch())
 }
 
-/// 判据用的运行平台(枚举,**单实参**)。
+/// 复用 `toolchain::detect` 的平台枚举,**不再自己定义一份**。
 ///
 /// 之前这里传给纯函数的是两个 bool(`windows` / `linux`),这是**结构性错误**:
 /// 在 macOS 上两者都是 false,把它们对调在语义上完全不可区分——QA 实测把两个
 /// bool 对调后 `java::` 25 条全绿,而且这个缺陷在 macOS 与 CI 的 Windows job
-/// 两侧都不可见(macOS 两边都 false;Windows 上没有任何平台段断言)。
-/// 换成单枚举后「对调」在类型层面就不可能写出来:只有一个实参。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Platform {
-    Windows,
-    Linux,
-    Macos,
-}
-
-impl Platform {
-    /// 当前构建目标对应的平台。这是全仓唯一把 `cfg!` 转成平台值的地方。
-    pub(super) fn current() -> Self {
-        if cfg!(windows) {
-            Platform::Windows
-        } else if cfg!(target_os = "linux") {
-            Platform::Linux
-        } else {
-            Platform::Macos
-        }
-    }
-}
-
-/// 平台 × 架构 → RI 包名段:判据全参数化,三平台 × 两架构的六个格子都能在本机
-/// 逐个断言(判据 4 的两两交叉)。RI 只发布 Windows/Linux x64 构建,
-/// macOS 与 aarch64 无包。
+/// 两侧都不可见。换成单枚举后「对调」在类型层面就不可能写出来(只有一个实参)。
+///
+/// 枚举与 `cfg!` → 平台值的转换点在 `toolchain::detect` 只有一份,这里直接复用:
+/// 同一判据两份实现正是这轮想消灭的那类问题。
+pub(super) use crate::commands::toolchain::detect::{current_platform, Platform};
+/// 平台 × 架构 → RI 包名段:判据全参数化(`openjdk_platform_for(platform, arch)`,
+/// 单个平台枚举 + 单个架构),三平台 × 两架构的六个格子都能在本机逐个断言
+/// (判据 4 的两两交叉)。RI 只发布 Windows/Linux x64 构建,macOS 与 aarch64 无包。
 pub(super) fn openjdk_platform_for(
     platform: Platform,
     arch: ProcessArch,

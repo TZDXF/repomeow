@@ -85,9 +85,18 @@ pub(super) fn resolve_arch(machine: Option<&str>, compiled_arm64: bool) -> Proce
 
 /// `arch` 与 `uname -m` 是否给出了**不同**的架构字符串。
 ///
-/// Rosetta 翻译进程下实测 `uname -m` = `x86_64` 而 `arch` = `i386`(该命令自身
-/// 行为,不是缺陷)。两个值并排展示时用户会以为其中一个错了,所以前端据这个标记
-/// 补一句解释。任一侧缺失时**不算分叉**(没有可对比的两个值,不该凭空提示)。
+/// 实测:`arch` 对**任何** x86_64 进程都报 `i386`(BSD 遗留取值),不只是 Rosetta
+/// ——所以 `arch != machine` 在 Intel 机器上同样成立,不能单独当成「被 Rosetta
+/// 翻译」的证据(判定 Rosetta 只看 `proc_translated`)。
+///
+/// 两个值并排展示时用户会以为其中一个错了,所以前端据这个标记补一句解释。任一侧
+/// 缺失时**不算分叉**(没有可对比的两个值,不该凭空提示)。
+///
+/// `#[cfg(any(target_os = "macos", test))]` 是必需的:唯一的非测试调用点在
+/// `collect()` 的 `#[cfg(target_os = "macos")]` 分支里,非 macOS 上该分支被裁掉后
+/// 这个函数就没有调用方,`-D warnings` 的 clippy 会直接判 `never used`(CI 的
+/// Windows job 实测过这条红灯)。门控按**裁剪后**的调用图判,不是按源码里的文字。
+#[cfg(any(target_os = "macos", test))]
 pub(super) fn arch_disagrees(machine: Option<&str>, arch: Option<&str>) -> bool {
     match (machine, arch) {
         (Some(machine), Some(arch)) => machine.trim() != arch.trim(),
@@ -307,6 +316,26 @@ mod tests {
         assert_eq!(
             process_arch(),
             resolve_arch(fresh.machine.as_deref(), fresh.compiled_arm64)
+        );
+    }
+
+    /// 接线层断言(二·补):`process_arch()` 必须顺着**原始探针**,而不是只看缓存。
+    ///
+    /// 上一版的比较两边都经由坏实现(把 `process_arch` 改成忽略缓存输入时,
+    /// `cached` 与 `fresh` 仍同参数、`process_arch()` 那条断言自己和自己一致 →
+    /// 本机与跨架构都 8/8 全绿)。这里把**期望侧**从原始探针直接算,不经过
+    /// `process_arch` / `process_arch_input`,于是「结论没顺着探针」当场红。
+    #[test]
+    fn process_arch_follows_the_raw_probe_not_just_the_cache() {
+        let expected = resolve_arch(
+            platform_machine_probe().as_deref(),
+            cfg!(target_arch = "aarch64"),
+        );
+        // 关掉缓存这一层:期望完全由原始探针 + 编译期兜底算得
+        assert_eq!(
+            process_arch(),
+            expected,
+            "process_arch 必须由原始探针判定;忽略探针结果时会红"
         );
     }
 
