@@ -336,6 +336,10 @@ pub struct PackageScriptsGroup {
     pub dir: String,
     /// package.json 的 name 字段(可能缺失)
     pub package_name: Option<String>,
+    /// 该包该用哪个包管理器跑脚本("pnpm" / "yarn" / "bun" / "npm"):
+    /// 按 packageManager 字段 → lockfile → 默认 npm 的顺序判定。
+    /// 前端据此拼 `pnpm run` 等命令(旧版写死 npm run,与本项目「禁用 npm」的约定冲突)
+    pub package_manager: String,
     pub scripts: Vec<PackageScript>,
 }
 

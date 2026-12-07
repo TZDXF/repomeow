@@ -6,9 +6,11 @@ use crate::db::Db;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{CustomCommand, PackageScript, PackageScriptsGroup};
 
-/// 解析 package.json 内容,返回 (包名, scripts)。
+/// 解析 package.json 内容,返回 (包名, 包管理器名, scripts)。
 /// 解析失败、无 scripts 字段或 scripts 为空时返回 None。
-fn parse_package_json(content: &str) -> Option<(Option<String>, Vec<PackageScript>)> {
+fn parse_package_json(
+    content: &str,
+) -> Option<(Option<String>, Option<String>, Vec<PackageScript>)> {
     let json = serde_json::from_str::<serde_json::Value>(content).ok()?;
     let scripts: Vec<PackageScript> = json
         .get("scripts")?
@@ -25,7 +27,44 @@ fn parse_package_json(content: &str) -> Option<(Option<String>, Vec<PackageScrip
         return None;
     }
     let package_name = json.get("name").and_then(|n| n.as_str()).map(String::from);
-    Some((package_name, scripts))
+    // `packageManager: "pnpm@11.10.0"`:取 `@` 前的名字(corepack 规范)
+    let declared = json
+        .get("packageManager")
+        .and_then(|n| n.as_str())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|value| value.split('@').next())
+        .map(str::to_string);
+    Some((package_name, declared, scripts))
+}
+
+/// 从 lockfile 判定包管理器:同一目录下存在哪个锁文件就用哪个。
+/// 顺序即优先级(pnpm 是仓库约定,故排第一;yarn/bun 次之;都没有则 npm)。
+fn manager_from_lockfiles(dir: &std::path::Path) -> Option<&'static str> {
+    for (file, manager) in [
+        ("pnpm-lock.yaml", "pnpm"),
+        ("pnpm-workspace.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("bun.lockb", "bun"),
+        ("bun.lock", "bun"),
+    ] {
+        if dir.join(file).is_file() {
+            return Some(manager);
+        }
+    }
+    None
+}
+
+/// 判定某个 package.json 的包管理器:声明优先,其次 lockfile,最后 npm。
+/// `declared` 只认已知名字(拼错或未来新管理器不会被当成可执行命令拼进终端)。
+fn resolve_package_manager(declared: Option<&str>, dir: &std::path::Path) -> String {
+    if let Some(name) = declared {
+        let lower = name.to_ascii_lowercase();
+        if matches!(lower.as_str(), "pnpm" | "yarn" | "bun" | "npm") {
+            return lower;
+        }
+    }
+    manager_from_lockfiles(dir).unwrap_or("npm").to_string()
 }
 
 /// 递归发现项目内所有 package.json(尊重 git 排除规则),按包分组返回 scripts。
@@ -47,11 +86,17 @@ pub(crate) fn package_scripts_from_files(
         .filter(|rel| rel.file_name().and_then(|n| n.to_str()) == Some("package.json"))
         .filter_map(|rel| {
             let content = std::fs::read_to_string(dir.join(rel)).ok()?;
-            let (package_name, scripts) = parse_package_json(&content)?;
+            let (package_name, declared, scripts) = parse_package_json(&content)?;
             let parent = rel.parent().filter(|p| !p.as_os_str().is_empty());
+            let package_dir = match parent {
+                Some(rel_parent) => dir.join(rel_parent),
+                None => dir.to_path_buf(),
+            };
+            let package_manager = resolve_package_manager(declared.as_deref(), &package_dir);
             Some(PackageScriptsGroup {
                 dir: parent.map(walk::to_slash).unwrap_or_else(|| ".".into()),
                 package_name,
+                package_manager,
                 scripts,
             })
         })
@@ -425,5 +470,61 @@ mod tests {
         conn.execute("DELETE FROM projects WHERE id = ?1", [pid])
             .unwrap();
         assert!(list_commands(&conn, pid).unwrap().is_empty());
+    }
+
+    /// TZD-186 B 组 #8:包管理器判定顺序 = packageManager 字段 → lockfile → npm。
+    #[test]
+    fn package_manager_prefers_declared_then_lockfile_then_npm() {
+        let dir = std::env::temp_dir().join(format!(
+            "repomeow-pm-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 1) 无声明、无锁文件 → npm(与旧行为一致,不破坏既有仓库)
+        assert_eq!(resolve_package_manager(None, &dir), "npm");
+        // 拼错/未知的声明不能被当成可执行命令
+        assert_eq!(resolve_package_manager(Some("npmmm"), &dir), "npm");
+
+        // 2) 有 lockfile → 按锁文件
+        std::fs::write(dir.join("pnpm-lock.yaml"), "lockfileVersion: 9").unwrap();
+        assert_eq!(resolve_package_manager(None, &dir), "pnpm");
+        // 3) 声明优先于 lockfile(两者都在时以声明为准)
+        assert_eq!(resolve_package_manager(Some("yarn"), &dir), "yarn");
+
+        // 4) bun 的两种锁文件名都认
+        let bun_dir = dir.join("bun");
+        std::fs::create_dir_all(&bun_dir).unwrap();
+        std::fs::write(bun_dir.join("bun.lock"), "").unwrap();
+        assert_eq!(resolve_package_manager(None, &bun_dir), "bun");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `packageManager: "pnpm@11.10.0"` 要取 `@` 前的名字(corepack 规范);
+    /// 且 package_scripts_from_files 真的把该名字带进分组结果。
+    #[test]
+    fn package_scripts_group_carries_package_manager() {
+        let dir = std::env::temp_dir().join(format!(
+            "repomeow-pm-group-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"demo","packageManager":"pnpm@11.10.0","scripts":{"dev":"vite"}}"#,
+        )
+        .unwrap();
+
+        let files = vec![std::path::PathBuf::from("package.json")];
+        let groups = package_scripts_from_files(&dir, &files);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].dir, ".");
+        assert_eq!(groups[0].package_manager, "pnpm");
+        assert_eq!(groups[0].scripts[0].name, "dev");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
