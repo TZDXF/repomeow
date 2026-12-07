@@ -1337,14 +1337,18 @@ fn brew_operation_is_update_only() {
 
 #[test]
 fn brew_static_candidates_cover_applesilicon_and_intel() {
-    // 静态 prefix 表是 brew 兜底的唯一来源,两支架构都要在
+    use std::path::{Path, PathBuf};
+
+    // 静态 prefix 表是 brew 兜底的唯一来源,两支架构都要在。
+    // 断言比 `Path` 而不是拼出的字符串:Windows 上 `Path::join` 用 `\`,
+    // 拿字符串对比会在那条 job 上假红(判据 2 的路径语义,含断言侧)。
     let candidates = super::detect::static_brew_candidates(super::detect::HOMEBREW_STATIC_PREFIXES);
     assert_eq!(
         candidates,
         vec![
-            std::path::PathBuf::from("/opt/homebrew/bin/brew"),
-            std::path::PathBuf::from("/usr/local/bin/brew"),
-        ]
+            Path::new("/opt/homebrew").join("bin").join("brew"),
+            Path::new("/usr/local").join("bin").join("brew"),
+        ] as Vec<PathBuf>
     );
 }
 
