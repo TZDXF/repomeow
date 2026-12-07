@@ -88,11 +88,17 @@ fn home_dir() -> Option<PathBuf> {
     env_dir("HOME").or_else(|| env_dir("USERPROFILE"))
 }
 
+/// macOS 系统级 JDK 目录(pkg 装出来的固定位置)。提成常量是为了让用例
+/// 能**双重断言**:既断言 `_with` 的接线,也断言本常量的字面值。
+/// 只断言前者时,把薄包装改成传 `/tmp/definitely-not-jvms` 仍会全绿。
+#[cfg(any(target_os = "macos", test))]
+pub(super) const SYSTEM_JVMS_DIR: &str = "/Library/Java/JavaVirtualMachines";
+
 /// macOS 的用户级 JDK 候选(**可注入 home**,便于用真实目录形状做行为测试)。
 ///
 /// 四处来源:
-/// 1. `/Library/Java/JavaVirtualMachines`:Apple 与各厂商 pkg 装到这里,均
-///    `.jdk` bundle → 取 `Contents/Home`;
+/// 1. `SYSTEM_JVMS_DIR`(`/Library/Java/JavaVirtualMachines`):Apple 与各厂商
+///    pkg 装到这里,均 `.jdk` bundle → 取 `Contents/Home`;
 /// 2. `~/Library/Java/JavaVirtualMachines`:用户级 pkg / IntelliJ 下载,同布局;
 /// 3. `~/.jdks`:**本应用 `install_jdk` 自己的安装目录**。不扫这里的话
 ///    「在线安装成功 → 点重新检测 → 扫不到」,而历史安装也全在这个路径下,
@@ -105,9 +111,18 @@ fn home_dir() -> Option<PathBuf> {
 /// 是「pkg 装出来的固定 bundle 布局」,才在候选里就地展开。
 #[cfg(any(target_os = "macos", test))]
 pub(super) fn macos_home_candidates(home: Option<&Path>) -> Vec<PathBuf> {
+    macos_home_candidates_with(Path::new(SYSTEM_JVMS_DIR), home)
+}
+
+/// `macos_home_candidates` 的可注入版:系统级目录也作为参数。
+///
+/// 拆出这一层是为了让**接线**本身可测:质检实测过把「扫系统级目录」那一行
+/// 整个删掉后,全量 java 测试仍 23 passed —— `bundle_home` 的单元用例只测纯函数,
+/// 不碰接线。带 `sys_jvms` 参数后,用例可以造一个临时目录当系统级根,不需 root。
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn macos_home_candidates_with(sys_jvms: &Path, home: Option<&Path>) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let jvms = PathBuf::from("/Library/Java/JavaVirtualMachines");
-    out.extend(child_dirs(&jvms).into_iter().map(bundle_home));
+    out.extend(child_dirs(sys_jvms).into_iter().map(bundle_home));
     if let Some(user) = home {
         let user_jvms = user.join("Library/Java/JavaVirtualMachines");
         out.extend(child_dirs(&user_jvms).into_iter().map(bundle_home));

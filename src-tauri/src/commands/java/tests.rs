@@ -717,3 +717,79 @@ fn bundle_home_expands_jdk_bundle_to_contents_home() {
         "bundle_home 是单层展开;重复调用会再拼一层 —— 所以调用方不得对已展开的值再包一次"
     );
 }
+
+/// 系统级 JDK 的**接线**必须被钉住 —— 否则「整个系统级支持被删掉」时全量 java
+/// 测试仍会全绿(质检实测:删掉扫 `/Library/Java/JavaVirtualMachines` 那一行后
+/// 23 passed / 0 failed)。`bundle_home_expands_...` 只测纯函数,不碰接线。
+///
+/// **三件事必须同时断言,缺一不可**(少任何一条,都有一类反证仍然全绿):
+/// 1. 常量 `SYSTEM_JVMS_DIR` 的字面值 —— 防「常量改错路径」;
+/// 2. 薄包装 `macos_home_candidates` 真的把常量传进 `_with` —— 防「薄包装传错路径」
+///    (只断言 1 + 3 时,把薄包装改成传 `/tmp/definitely-not-jvms` 仍全绿,我实测过);
+/// 3. `_with` 的接线:临时目录当系统级根,造一个 `<sys>/temurin-21.jdk`,
+///    断言它被展开成 `<sys>/temurin-21.jdk/Contents/Home` 并出现在候选里(不需 root)
+///    —— 防「接线整行被删」。
+///
+/// 三种反证(删接线 / 改常量 / 薄包装传错路径)分别红在第 3、1、2 条断言上。
+#[cfg(any(target_os = "macos", test))]
+#[test]
+fn macos_system_jvms_wiring_and_constant_are_both_pinned() {
+    use super::detection::{macos_home_candidates_with, SYSTEM_JVMS_DIR};
+
+    // ① 常量字面值:薄包装实际传的就是它
+    assert_eq!(
+        SYSTEM_JVMS_DIR, "/Library/Java/JavaVirtualMachines",
+        "系统级 JDK 目录的常量值被改了 —— 生产环境会扫错目录"
+    );
+
+    // ② 薄包装必须真的把常量传下去。只断言常量值**和** `_with` 时,把薄包装改成
+    // 传 `/tmp/definitely-not-jvms` 仍会全绿(我实测过)—— 因为生产实际走的是
+    // 薄包装,而 `_with` 的用例注入的是临时目录,两者根本不接头。
+    // 读不了真实 `/Library`(那要 root,且本机未必有 JDK),所以这里用源码级不变式:
+    // 薄包装的函数体里必须出现 `SYSTEM_JVMS_DIR`,且不得自带别的路径字面量。
+    {
+        let src = include_str!("detection.rs");
+        // 滤掉注释行:doc 注释里就写着「`SYSTEM_JVMS_DIR`(`/Library/...`)」,
+        // 全文 `contains` 会在真实的接线被删后仍然通过(同一个文件里已有先例)。
+        let code: String = src
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let wrapper = code
+            .split("pub(super) fn macos_home_candidates(home: Option<&Path>) -> Vec<PathBuf> {")
+            .nth(1)
+            .expect("薄包装 macos_home_candidates 应当存在");
+        // 函数体到第一个空行后的收尾 `}` 为止(足够定位这一行的调用)
+        let body = wrapper.split("\n}").next().unwrap_or(wrapper);
+        assert!(
+            body.contains("SYSTEM_JVMS_DIR"),
+            "薄包装必须把常量 SYSTEM_JVMS_DIR 传进 `_with`,不得自己写死路径: {body}"
+        );
+        assert!(
+            !body.contains("\"/tmp") && !body.contains("\"/Library"),
+            "薄包装不得自带路径字面量(那样常量断言就失效了): {body}"
+        );
+    }
+
+    // ③ 接线:系统级子目录必须被展开进候选(用临时目录当系统级根,不需 root)
+    let root = temp_project_dir("jdk-sys-jvms");
+    let sys = root.join("sys-jvms");
+    let bundle = sys.join("temurin-21.jdk");
+    fs::create_dir_all(&bundle).unwrap();
+    // home 传一个**空**目录,确保断言命中的只能是系统级那一支
+    let empty_home = root.join("empty-home");
+    fs::create_dir_all(&empty_home).unwrap();
+
+    let candidates = macos_home_candidates_with(&sys, Some(&empty_home));
+    let expected = bundle.join("Contents").join("Home");
+    assert!(
+        candidates.iter().any(|c| c == &expected),
+        "系统级目录里的 .jdk 必须被就地展开成 Contents/Home 并进候选: \
+         期望 {:?} / 实际 {:?}",
+        expected,
+        candidates
+    );
+
+    fs::remove_dir_all(root).ok();
+}

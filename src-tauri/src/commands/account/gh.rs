@@ -199,9 +199,22 @@ pub(super) fn merge_gh_search_path(inherited: &str, shell_path: Option<&str>) ->
     if !inherited.is_empty() {
         push_value(inherited);
     }
-    std::env::join_paths(&dirs)
+    join_search_dirs(&dirs, inherited)
+}
+
+/// 把去重后的目录集合拼回一份 PATH 值;拼失败时退回**原样继承的 PATH**。
+///
+/// 单独成函数是为了让兜底方向可被用例钉住(否则它在 `merge_gh_search_path`
+/// 里是一条不可达分支:输入全部来自 `split_paths`,而它按分隔符切分,不可能
+/// 产出含分隔符的 path 段)。用一条含分隔符的 `PathBuf` 就能直接走到 `Err`。
+pub(super) fn join_search_dirs(joined: &[PathBuf], inherited: &str) -> String {
+    std::env::join_paths(joined)
         .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        // **兜底方向是渐退,不是清空**:`unwrap_or_default()` 会返回 `""`,
+        // 即「PATH 被判成空」→ 搜索面归零、完全找不到 gh;而正确的保守降级是
+        // 返回 `inherited`(「不叠加登录 shell PATH」)= 与改动前行为一致,
+        // 工具仍可用。失败方向从「工具彻底不可用」变成「退回旧行为」。
+        .unwrap_or_else(|_| inherited.to_string())
 }
 
 /// 在一份 PATH 值里找 gh(纯函数,便于用临时目录测出「真的会按名字逐个目录查」)。
