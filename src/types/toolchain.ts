@@ -86,3 +86,19 @@ export type ToolchainOp =
   | "install_version"
   | "uninstall_version"
   | "login";
+
+/** 「关于」页的只读系统信息(get_system_info);非 macOS 各字段全为 null */
+export interface SystemInfo {
+  /** `sw_vers -productVersion`(如 "27.3") */
+  productVersion: string | null;
+  /** `sw_vers -buildVersion`(如 "26C5056a") */
+  buildVersion: string | null;
+  /** `uname -m`:内核给本进程报告的架构(原生 arm64,Rosetta 下 x86_64) */
+  machine: string | null;
+  /** `sysctl -n sysctl.proc_translated`:true = 正被 Rosetta 翻译;null = 未知 */
+  procTranslated: boolean | null;
+  /** `arch`:BSD 系 `arch` 命令的原始输出;Rosetta 下会报 `i386`,与 `machine` 不同 */
+  arch: string | null;
+  /** `arch` 与 `machine` 是否给出了不同的字符串(Rosetta 下为 true) */
+  archDisagreesWithMachine: boolean;
+}

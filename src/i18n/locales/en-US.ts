@@ -1831,6 +1831,8 @@ export default {
       versionLoading: "Loading versions...",
       versionEmpty: "No versions available",
       installTargetHint: "Downloads the archive and extracts it into ~/.jdks",
+      rosettaJdkHint:
+        "Running under Rosetta, so the x86_64 JDK is downloaded (the architecture must match the runtime). Performance is reduced; installing the native arm64 app is recommended.",
       installBtn: "Install",
       installing: "Installing...",
       downloading: "Downloading",
@@ -1982,6 +1984,22 @@ export default {
     about: {
       title: "About",
       description: "A local dev project manager",
+      productVersion: "OS version",
+      buildVersion: "Build",
+      machine: "Kernel arch",
+      arch: "arch reports",
+      /** Under Rosetta `arch` prints i386 (its own behaviour); say so, so it isn't read as a bug */
+      archRosettaNote:
+        "Under Rosetta `arch` prints i386 by its own behaviour; the process still runs x86_64. The kernel arch row is the reliable one.",
+      /** Non-Rosetta mismatch (Intel Macs also print i386): it is the command's legacy value */
+      archLegacyNote:
+        "`arch` printing i386 is its legacy BSD value — every x86_64 process does this, Rosetta or not. Trust the kernel arch row.",
+      /**
+       * Rosetta hint only shown when running translated: actionable (reinstall the
+       * native package), not just "performance is slower".
+       */
+      rosettaWarning:
+        "This process is running under Rosetta (kernel reports {machine}, not native arm64). Everything, including JDK installs, uses the x86_64 build and runs noticeably slower. Install an Apple Silicon (arm64) build of RepoMeow to get native performance.",
     },
     ai: {
       title: "AI integration",

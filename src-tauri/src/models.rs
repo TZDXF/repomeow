@@ -596,6 +596,31 @@ pub struct ToolchainRemoteVersion {
     pub tag: Option<String>,
 }
 
+/// 「关于」页的系统信息(get_system_info)。
+///
+/// 字段全为 `Option`:取不到就整行不渲染,不用空串去冒充一个值。非 macOS 上
+/// 全部为 `None`(整块由前端按 `isMacOS()` 隐藏),所以命令在三个平台上都能
+/// 用同一个签名注册。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemInfo {
+    /// `sw_vers -productVersion`(如 `27.3`)
+    pub product_version: Option<String>,
+    /// `sw_vers -buildVersion`(如 `26C5056a`)
+    pub build_version: Option<String>,
+    /// `uname -m`:内核给本进程报告的架构(Apple Silicon 原生 `arm64`,Rosetta 下 `x86_64`)
+    pub machine: Option<String>,
+    /// `sysctl -n sysctl.proc_translated`:`true` = 正被 Rosetta 翻译执行;
+    /// `None` = 未知(Intel 机器没这个键、命令失败或输出非 0/1)
+    pub proc_translated: Option<bool>,
+    /// `arch`:BSD 系 `arch` 命令的原始输出。**在 Rosetta 翻译进程下会报 `i386`**,
+    /// 与 `machine` 的 `x86_64` 不同(该命令自身行为,不是缺陷)
+    pub arch: Option<String>,
+    /// `arch` 与 `machine` 是否给出了不同的字符串(Rosetta 下为 true);
+    /// 任一侧缺失时为 false(没有可对比的两个值,前端不该凭空提示)
+    pub arch_disagrees_with_machine: bool,
+}
+
 /// 单个工具链工具的检测结果(detect_toolchains)
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolchainStatus {
