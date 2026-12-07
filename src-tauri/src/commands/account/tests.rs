@@ -305,17 +305,23 @@ fn gh_search_path_puts_shell_before_inherited() {
 /// 完全找不到 gh;而 `unwrap_or_else(|_| inherited)` 只是「不叠加登录 shell PATH」,
 /// 与改动前行为一致,工具仍可用。
 ///
-/// 这里用一个**含平台分隔符**的 `PathBuf` 直接构造 `Err`(`split_paths` 走不到这种值,
+/// 这里用一个**平台各自会拒的** `PathBuf` 直接构造 `Err`(`split_paths` 走不到这种值,
 /// 所以此用例反过来也钉住了「正常路径上 `join_paths` 不会因输入而 `Err`」)。
+///
+/// 两平台拒的东西**不同**,这也是 CI 的 Windows job 抓出来的一处:
+/// - Unix:`join_paths` 拒含 `:` 的段;
+/// - Windows:`join_paths` 拒含 `"`(双引号)的段,**不拒** `;`(那只是分隔符)。
+/// 我第一版按 Unix 语义写死 `;`,`Lint (clippy)` 绿但 Windows 上这条用例的前置断言
+/// 直接红(run `47770199499`)。
 #[test]
 fn gh_search_path_join_failure_falls_back_to_inherited_path() {
-    let sep = if cfg!(windows) { ';' } else { ':' };
-    // 一个 path 段自身含分隔符 → `join_paths` 必 `Err`
-    let poisoned: Vec<std::path::PathBuf> =
-        vec![std::path::PathBuf::from(format!("/opt/brew{sep}bin"))];
+    #[cfg(windows)]
+    let poisoned = vec![std::path::PathBuf::from("/opt/brew\"bin")];
+    #[cfg(not(windows))]
+    let poisoned = vec![std::path::PathBuf::from("/opt/brew:bin")];
     assert!(
         std::env::join_paths(&poisoned).is_err(),
-        "前置不成立:`join_paths` 本应对含分隔符的 path 段返回 Err"
+        "前置不成立:`join_paths` 本应对该平台会拒的 path 段返回 Err"
     );
 
     let inherited = {
