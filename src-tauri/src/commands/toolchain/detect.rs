@@ -171,12 +171,18 @@ pub(super) fn detect_toolchains_on(platform: Platform) -> Vec<ToolchainStatus> {
 /// `/opt/homebrew/bin`,纯 PATH 查找会整条漏掉(见 `brew_hit`)。
 ///
 /// 分派放在这里而不是 `detect_one` 里:`detect_toolchains_with` 的 `hits` 是唯一的
-/// 命中来源入口,放在这里才能被单测注入 —— 钉住「brew 真的走 brew_hit」这件事
-/// 需要一个「删除本分派就红」的用例,而 `detect_one` 内部的分派无法被注入替代。
+/// 命中来源入口,放在这里才能被**生产入口**接上(`detect_toolchains_on` 传的就是本函数)。
 ///
-/// 不加 `#[cfg]`:`TOOLS` 在每个平台都是全量遍历,门控会让 `brew_hit` 在另一平台
-/// 没有调用方而报 `dead_code`;Windows 上多一次 `where.exe brew` 是这种门控口径的
-/// 已知代价,而且 brew 本来就会被 `hidden_on_platform` 从结果里剔除。
+/// **不要**用「注入 `hits`」去钉「brew 真的走 `brew_hit`」—— 注入会替换掉命中来源、
+/// 绕过本函数,删掉这段分派照样绿(同一条 e2e 在两种变异下的实测结果)。
+/// 钉它的是 `production_entry_routes_brew_through_homebrew_prefix`(子进程 e2e,
+/// 靠「静态表之外的 `HOMEBREW_PREFIX`」让 `brew_hit` 与 `cli_hits_on_path` 必然不同)。
+/// `detect_one` 内部的分派才是真的无法被单独钉住的,所以不要在 `detect_one` 里分派。
+///
+/// 不加 `#[cfg]`:`detect_toolchains_with` 在**每个平台**都遍历 `TOOLS` 并调用本函数,
+/// 门控会让 `brew_hit` 在另一平台没有调用方而报 `dead_code`;Windows 上多一次
+/// `where.exe brew` 是这种门控口径的已知代价,而且 brew 本来就会被
+/// `hidden_on_platform` 从结果里剔除。
 pub(super) fn tool_hits_on_path(id: &str) -> Vec<PathBuf> {
     if id == "brew" {
         brew_hit().into_iter().collect()
