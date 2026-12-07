@@ -494,46 +494,47 @@ mod tests {
     /// P1 回归:**Warp/Ghostty 带命令时必须报错,不能静默「只开目录 + Ok(())」**。
     ///
     /// 上一版 `spawn_with_app` 对不支持脚本执行的应用无条件
-    /// `return open_dir_with_app(app, path)`,于是工具链操作
+    /// `return open_dir_with_app(app, path)` 并 `Ok(())`,于是工具链操作
     /// (`toolchain_op` 传 `Some(&command)`)在 Warp 下「命令一条没跑、UI 显示成功」。
-    /// 工具链操作不能降级成「打开终端看看」,所以带命令时明确 Err。
     ///
-    /// 这条用源码不变式钉住(不依赖装了 Warp):分支里必须先判 `command.is_some()`
-    /// 再返回 Err,且「只开目录」只能在无命令时发生。
+    /// **这条是真跑,不是源码字符串断言**(质检纠正了我上一版的做法):
+    /// Warp/Ghostty 分支在到达 `osascript` 之前就 `return Err`,
+    /// 所以「真跑会挂 240s」那个经验不适用于这条路径 ——
+    /// 240s 只出现在「Terminal/iTerm + 命令」那条真的会发 AppleEvent 的分支。
+    ///
+    /// 它同时钉住**次序**:若 Warp 带命令时走了「只开目录」,返回值就是
+    /// `Ok(())`,断言直接红。
+    #[cfg(target_os = "macos")]
     #[test]
     fn unsupported_app_with_command_errors_instead_of_opening_dir() {
-        let src = include_str!("mac_terminal.rs");
-        let body = src
-            .split("pub(crate) fn spawn_with_app(")
-            .nth(1)
-            .expect("spawn_with_app 应当存在");
-        // 收窄到函数体:到下一个顶层项(doc 注释开头的项)为止。
-        // 注意 `open_dir_with_app` 定义在 `spawn_with_app` **之前**,所以
-        // 必须按「向后」截断,不能按 `open_dir_with_app` 的首次出现截断。
-        // 截到下一个**顶层**项的 `#[cfg` 之前(函数体内部的注释不影响)。
-        let body = body.split("\n#[cfg(").next().unwrap_or(body);
-        assert!(
-            body.contains("supports_scripted_command"),
-            "必须先判该应用是否支持脚本执行"
-        );
-        assert!(
-            body.contains("command.is_some()"),
-            "带命令时必须显式判断,不能无条件降级"
-        );
-        // 用**调用形态**而不是裸函数名:注释里也提到 `open_dir_with_app`,
-        // 裸名会命中注释、让次序断言失真(这是本文件第二次栽在同类问题上)。
-        let err_at = body.find("command.is_some()").expect("必须有该判断");
-        let open_at = body
-            .find("return open_dir_with_app(app, path);")
-            .expect("必须有「只开目录」的实际调用");
-        assert!(
-            err_at < open_at,
-            "带命令的报错分支必须在「只开目录」之前(否则又变成静默成功)"
-        );
-        assert!(
-            body.contains("TerminalNotSupported"),
-            "报错要走 TerminalNotSupported"
-        );
+        // 前提:这两个应用没有脚本接口(与是否安装无关)
+        for app in [MacTerminalApp::Warp, MacTerminalApp::Ghostty] {
+            assert!(!supports_scripted_command(app));
+        }
+        let started = std::time::Instant::now();
+        for app in [MacTerminalApp::Warp, MacTerminalApp::Ghostty] {
+            let result = spawn_with_app(app, "/tmp", Some("echo hi"));
+            let elapsed = started.elapsed();
+            assert!(
+                result.is_err(),
+                "{app:?} 带命令时必须返回 Err(不能静默 Ok): {result:?}"
+            );
+            // 证明它没有去发 AppleEvent(那条会挂到 TCC 超时)
+            assert!(
+                elapsed < std::time::Duration::from_secs(3),
+                "{app:?} 应在到达 osascript 之前返回,实际耗时 {elapsed:?}"
+            );
+            let msg = format!("{:?}", result.unwrap_err());
+            // 必须是**「不支持在脚本里执行命令」**那条错误,而不是 `open -a`
+            // 失败之类别的 Err —— 后者说明它走了降级路径。
+            // 注意:未安装 Warp 时 `open -a Warp <dir>` 在 macOS 上**返回 exit 0**
+            // (只在 stderr 打 "Unable to find application"),所以若实现退化成
+            // 「只开目录」,这里拿到的是 `Ok(())` 而不是 Err,上面的 is_err 断言会红。
+            assert!(
+                msg.contains("不支持在脚本里执行命令"),
+                "{app:?} 的错误必须是「不支持执行命令」(而不是走了降级路径): {msg}"
+            );
+        }
     }
 
     /// P3 回归:TCC 拒绝要翻译成用户能照做的一句话,不能只甩 stderr。
