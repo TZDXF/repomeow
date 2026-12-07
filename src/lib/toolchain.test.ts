@@ -107,3 +107,26 @@ describe("toolchainBadge", () => {
     expect(toolchainBadge(tool("rustup", "rust", true, null))).toBe("installed");
   });
 });
+
+// TZD-195:#7 brew 复用 apple kind(不新增 kind),因此必须确认它与 xcode 同组共存,
+// 而不是被当作未知 kind 丢弃 —— 这正是「复用 Apple 省掉四处同步」的前提假设。
+describe("groupToolchains: brew 复用 apple kind", () => {
+  it("brew 与 xcode 落在同一个 apple 分组,按后端顺序排列", () => {
+    // 后端 TOOLS 注册表的顺序是 ... xcode, brew(brew 排在 xcode 之后)
+    const groups = groupToolchains([
+      tool("node", "node"),
+      tool("xcode", "apple", false),
+      tool("brew", "apple"),
+    ]);
+    expect(groups.map((group) => group.kind)).toEqual(["node", "apple"]);
+    expect(groups[1].tools.map((item) => item.id)).toEqual(["xcode", "brew"]);
+  });
+
+  it("brew 未检出时仍保留在 apple 分组里(展示「未检测到」)", () => {
+    // 与 macOS 上 dotnet/pwsh 的裁剪规则不同:brew 未安装也要显示一行,
+    // 否则用户看不出「这台机器到底装没装 brew」
+    const groups = groupToolchains([tool("brew", "apple", false)]);
+    expect(groups.map((group) => group.kind)).toEqual(["apple"]);
+    expect(groups[0].tools[0].found).toBe(false);
+  });
+});

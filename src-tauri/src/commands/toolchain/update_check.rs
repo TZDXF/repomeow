@@ -38,6 +38,12 @@ fn detect_update_state(tool: &str) -> (ToolchainUpdateState, Option<String>) {
         "uv" => uv_self_check(&exe),
         // vp 暂无只读查询通道(vp upgrade 即升级),无法预判
         "vp" => UNKNOWN,
+        // brew 自身恒为 unknown,刻意不给通道:现有的 `brew_check` 判的是
+        // 「已装的 formulae 有没有新版本」(`brew outdated --quiet`,不带参数),
+        // 而 brew 本体是否落后要走 `brew update` 自己输出。两者语义不同,
+        // 混用会让「已是最新」指向错的对象 —— 所以前端保留手动「更新」按钮,
+        // 点击即执行 `brew update`,不伪造「已最新」的结论。
+        "brew" => UNKNOWN,
         _ => {
             if cfg!(windows) {
                 winget_id(tool).map_or(UNKNOWN, |id| winget_check(&id))

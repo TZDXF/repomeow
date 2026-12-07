@@ -1856,7 +1856,7 @@ export default {
           go: "Go",
           git: "Git",
           powershell: "PowerShell",
-          apple: "Apple (Xcode)",
+          apple: "Apple (Xcode / Homebrew)",
         },
         notFound: "Not found",
         installedNoVersion: "Installed",
