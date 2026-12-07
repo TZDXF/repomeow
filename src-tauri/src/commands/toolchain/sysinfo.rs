@@ -352,7 +352,13 @@ mod tests {
     /// 只用 `std::process::Command` + 自己的解析。这样「被测探针的返回值」与
     /// 「期望值」来自**两条互不重叠的代码路径**:把探针改成恒返回常量时,期望值
     /// 仍然是真实的内核架构,两者必然分叉。
-    #[cfg(target_os = "macos")]
+    ///
+    /// 门控是 `#[cfg(test)]` 而**不是** `#[cfg(target_os = "macos")]`:它的两个
+    /// 调用点分别在 `#[cfg(target_os = "macos")]` 的 `let` 与 `if cfg!(...)` 分支里,
+    /// 后者是**运行期常量**、非 macOS 上照样编译 —— 挂 macOS 门控会在 Windows 的
+    /// lib-test 目标上报 `cannot find function`(CI run 47819827989 实测)。
+    /// 它是纯测试辅助,不参与任何生产路径,`#[cfg(test)]` 是最小且正确的门控。
+    #[cfg(test)]
     fn independent_uname_machine() -> String {
         let output = std::process::Command::new("uname")
             .arg("-m")
