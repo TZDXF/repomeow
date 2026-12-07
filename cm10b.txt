@@ -1,3 +1,0 @@
-🐛 fix(macos): 把 `shell_path_for_gh` 的门控收回到纯 `macos`——门控必须等于真实调用方集合:它唯一的调用方是 `gh_on_path`(纯 macos)与 `gh_search_path_is_wired_to_login_shell_probe`(用例本身也挂 `#[cfg(target_os = "macos")]`),所以 Windows 上没有任何调用方,挂 `(macos, test)` 会让 clippy 报 `function shell_path_for_gh is never used`(CI run 47733281887 的 Windows job 实证);同时删掉函数体内已不可达的 `#[cfg(not(target_os = "macos"))]` 分支,避免留下永不编译的死代码;这是本轮第 6 次同类门控红,规则再确认一遍:函数的门控 = 它在每个平台上真实调用方的集合(含测试),用例门控则看它会不会在别的平台真跑——只验 macOS 行为的用例挂纯 `#[cfg(target_os = "macos")]`,两者必须同时判;
-
-验证:`cargo test account` 15 passed、`clippy --all-targets` 13 行(= 基线 11 + 2 汇总,`env.rs:1196` 与其他 10 条均为 origin/dev 基线)

@@ -181,11 +181,27 @@ pub(super) fn shell_path_for_gh() -> Option<String> {
 /// 后者是 GUI 进程碰巧拿到的(可能更小)。两者不一定互相包含,所以都要保留。
 /// 任一侧为空时只返回另一侧(空串表示「这一侧没有」,不是「PATH 为空」)。
 pub(super) fn merge_gh_search_path(inherited: &str, shell_path: Option<&str>) -> String {
-    match shell_path.filter(|value| !value.is_empty()) {
-        Some(shell) if inherited.is_empty() => shell.to_string(),
-        Some(shell) => format!("{shell}:{inherited}"),
-        None => inherited.to_string(),
+    // 分隔符必须交给 `join_paths`:Windows 的 PATH 用 `;` 而不是 `:`,
+    // 手写 `format!("{a}:{b}")` 在 Windows 上会把整串当成一个目录。
+    // 两侧都是「已分隔的 PATH 值」,所以先 split 成目录再按顺序合并。
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut push_value = |value: &str| {
+        for dir in std::env::split_paths(value) {
+            if dir.as_os_str().is_empty() || dirs.contains(&dir) {
+                continue;
+            }
+            dirs.push(dir);
+        }
+    };
+    if let Some(shell) = shell_path.filter(|value| !value.is_empty()) {
+        push_value(shell);
     }
+    if !inherited.is_empty() {
+        push_value(inherited);
+    }
+    std::env::join_paths(&dirs)
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_default()
 }
 
 /// 在一份 PATH 值里找 gh(纯函数,便于用临时目录测出「真的会按名字逐个目录查」)。

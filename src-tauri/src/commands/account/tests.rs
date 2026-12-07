@@ -257,19 +257,31 @@ fn gh_not_found_detail_is_platform_specific() {
 /// 合并顺序:登录 shell PATH 在前、继承 PATH 在后,两侧目录都保留。
 #[test]
 fn gh_search_path_puts_shell_before_inherited() {
-    let merged = gh::merge_gh_search_path("/usr/bin:/bin", Some("/opt/homebrew/bin"));
-    assert_eq!(merged, "/opt/homebrew/bin:/usr/bin:/bin");
-    // 登录 shell 探测失败(None)时只留继承 PATH,不能变成空串把搜索面清空
+    // 用 join_paths 构造期望值,避免把 `:` 写死(Windows 的分隔符是 `;`)
+    let expect = |parts: &[&str]| {
+        std::env::join_paths(parts.iter().map(std::path::Path::new))
+            .expect("join_paths")
+            .to_string_lossy()
+            .into_owned()
+    };
+    let inherited = expect(&["/usr/bin", "/bin"]);
     assert_eq!(
-        gh::merge_gh_search_path("/usr/bin:/bin", None),
-        "/usr/bin:/bin"
+        gh::merge_gh_search_path(&inherited, Some("/opt/homebrew/bin")),
+        expect(&["/opt/homebrew/bin", "/usr/bin", "/bin"])
     );
+    // 登录 shell 探测失败(None)时只留继承 PATH,不能变成空串把搜索面清空
+    assert_eq!(gh::merge_gh_search_path(&inherited, None), inherited);
     // 登录 shell 返回空串视同没拿到
     assert_eq!(gh::merge_gh_search_path("/usr/bin", Some("")), "/usr/bin");
     // 继承 PATH 为空时用登录 shell 的
     assert_eq!(
         gh::merge_gh_search_path("", Some("/opt/local/bin")),
         "/opt/local/bin"
+    );
+    // 重复目录只留首次出现(登录 shell 与继承 PATH 常有交集)
+    assert_eq!(
+        gh::merge_gh_search_path(&inherited, Some("/usr/bin")),
+        expect(&["/usr/bin", "/bin"])
     );
 }
 
@@ -288,7 +300,11 @@ fn gh_on_path_with_finds_binary_in_any_directory() {
         perms.set_mode(0o755);
         std::fs::set_permissions(&bin, perms).expect("chmod");
     }
-    let value = format!("/definitely/not/here:{}", dir.display());
+    // 分隔符必须走 join_paths(Windows 是 `;`),手写 `:` 在 Windows 上会整串当成一个目录
+    let value = std::env::join_paths([std::path::Path::new("/definitely/not/here"), &dir])
+        .expect("join_paths")
+        .to_string_lossy()
+        .into_owned();
     assert_eq!(gh::gh_on_path_with(&value), Some(bin.clone()));
     // 不在这份 PATH 里时必须返回 None(否则「找到」是假的)
     assert_eq!(gh::gh_on_path_with("/definitely/not/here"), None);
