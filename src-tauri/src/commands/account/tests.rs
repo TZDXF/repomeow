@@ -232,6 +232,11 @@ fn gh_not_found_detail_is_platform_specific() {
         macos.contains("brew install gh"),
         "macOS 文案要给出 brew 安装命令: {macos}"
     );
+    // 反向也要assert:macOS 分支不能念 Windows 的安装方式
+    assert!(
+        !macos.contains("winget") && !macos.contains("%ProgramFiles%"),
+        "macOS 文案不该出现 Windows 专属方式: {macos}"
+    );
 
     // Linux:不该出现 Homebrew 的 Apple Silicon 前缀
     assert!(
