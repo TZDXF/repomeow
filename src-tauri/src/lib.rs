@@ -454,10 +454,11 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
         // 整条路径没有任何响应(只有标题栏双击经 drag.js 缩放才看起来「能打开」)。
         // 走与托盘双击 / 菜单「显示主窗口」同一个 show_main_window,三个入口语义一致。
         //
-        // `has_visible_windows` 原样传给 tray::handle_macos_reopen:那里把它**有意忽略**
-        // (它是「全应用是否有任何可见窗口」,托盘弹窗开着时为 true 而主窗口仍可能隐藏)。
-        // 刻意**不**在这里写 `if has_visible_windows { 不恢复 }`:那正是本次缺陷的坑,
+        // `has_visible_windows` 原样交给 tray::reopen_branch：那里**有意忽略**该值
+        // （它是「全应用是否有任何可见窗口」，托盘弹窗开着时为 true 而主窗口仍可能隐藏）。
+        // 刻意**不**在这里写 `if has_visible_windows { 不恢复 }`：那正是本次缺陷的坑，
         // 且会让「弹窗开着 + 主窗口隐藏 + 点 Dock」依旧无反应。
+        // 这条不变式由 `tray::tests` 的行为断言守护（计数桩 + 传值穿透，不是源码文本）。
         #[cfg(target_os = "macos")]
         tauri::RunEvent::Reopen {
             has_visible_windows,
