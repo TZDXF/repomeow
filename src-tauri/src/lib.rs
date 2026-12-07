@@ -259,6 +259,7 @@ pub fn run() {
             commands::open::open_path,
             commands::open::detect_editors,
             commands::open::detect_terminal_capabilities,
+            commands::open::detect_mac_terminal_capabilities,
             commands::editor_icon::get_editor_icons,
             commands::window::show_main_window,
             commands::window::hide_tray_popup,

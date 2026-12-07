@@ -24,6 +24,9 @@ export type ProjectsSortKey = "name" | "updated" | "created";
 export type CloseAction = "tray" | "exit";
 /** 执行命令的终端(仅 Windows 生效;该键同时被 Rust 侧 spawn_terminal 经 read_setting_string 读取) */
 export type TerminalKind = "cmd" | "powershell" | "gitbash";
+/** macOS 终端应用(与 Windows 的 shell 选择是两个维度,不共用 TerminalKind) */
+export type MacTerminalApp = "terminal" | "iterm" | "warp" | "ghostty";
+const MAC_TERMINAL_APPS: readonly MacTerminalApp[] = ["terminal", "iterm", "warp", "ghostty"];
 // Resolve through Rust so REPOMEOW_DATA_DIR also isolates plugin-store.
 const STORE_FILE = "settings.json",
   /** 打开方式列表顺序的 localStorage 键(纯 UI 偏好,不进 settings.json) */
@@ -87,6 +90,8 @@ export const useSettingsStore = defineStore("settings", () => {
     closeAction = ref<CloseAction>("tray"),
     /** 执行命令的终端(默认 cmd,仅 Windows 生效;内嵌终端共用同一 shell 选择) */
     terminal = ref<TerminalKind>("cmd"),
+    /** macOS 在系统终端打开项目时用的终端应用(仅 macOS 生效;该键被 Rust 读取) */
+    macTerminal = ref<MacTerminalApp>("terminal"),
     /** 启用 GitHub CLI(gh)作为「账号仓库」的虚拟账号来源(默认关闭,opt-in) */
     enableGhCli = ref(false),
     /** 新建 worktree 的默认目录模板:支持 {branch} 占位符与相对路径(相对主工作区根解析) */
@@ -472,6 +477,10 @@ export const useSettingsStore = defineStore("settings", () => {
       closeAction.value = savedCloseAction;
     }
     // 执行命令的终端:白名单校验,非法值回退 cmd(该键同时被 Rust 侧 spawn_terminal 读取)
+    const savedMacTerminal = await fileStore.get<MacTerminalApp>("macTerminal");
+    if (savedMacTerminal && MAC_TERMINAL_APPS.includes(savedMacTerminal)) {
+      macTerminal.value = savedMacTerminal;
+    }
     const savedTerminal = await fileStore.get<TerminalKind>("terminal");
     if (savedTerminal === "cmd" || savedTerminal === "powershell" || savedTerminal === "gitbash") {
       terminal.value = savedTerminal;
@@ -676,6 +685,14 @@ export const useSettingsStore = defineStore("settings", () => {
     await persist("closeAction", value);
   }
 
+  async function setMacTerminal(value: MacTerminalApp) {
+    if (!MAC_TERMINAL_APPS.includes(value)) {
+      return;
+    }
+    macTerminal.value = value;
+    await persist("macTerminal", value);
+  }
+
   async function setTerminal(value: TerminalKind) {
     if (value !== "cmd" && value !== "powershell" && value !== "gitbash") {
       return;
@@ -815,6 +832,7 @@ export const useSettingsStore = defineStore("settings", () => {
     setHiddenResourceAgents,
     closeAction,
     terminal,
+    macTerminal,
     enableGhCli,
     worktreeDirTemplate,
     jdkList,
@@ -844,6 +862,7 @@ export const useSettingsStore = defineStore("settings", () => {
     setWikiAutoUpdate,
     setCloseAction,
     setTerminal,
+    setMacTerminal,
     setEnableGhCli,
     setWorktreeDirTemplate,
     saveJdk,

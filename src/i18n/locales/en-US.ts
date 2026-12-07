@@ -1942,6 +1942,19 @@ export default {
       gitbash: "Git Bash",
       gitbashHint:
         "Bash shipped with Git for Windows, for bash-style commands; falls back to cmd when Git is not found",
+      // macOS terminal app selection (group C, item #5). A separate section rather
+      // than part of the shell options above: shell = which shell, this = which
+      // terminal app; two different dimensions.
+      macApp: "System terminal app",
+      macAppHint:
+        "Terminal app used when opening a project in a system terminal; undetected options fall back to Terminal",
+      macPermissionHint:
+        "The first use shows a macOS prompt asking whether this app may control the terminal; allow it once. This build is ad-hoc signed, so macOS asks again after every update. That is expected behaviour.",
+      macWarpHint:
+        "Warp exposes no usable scripting interface; selecting it only opens the project directory without running a command",
+      macGhosttyHint:
+        "Ghostty exposes no usable scripting interface; selecting it only opens the project directory without running a command",
+      macUnavailable: "Not detected; falls back to Terminal when selected",
     },
     autostart: {
       launchAtLogin: "Launch at login",

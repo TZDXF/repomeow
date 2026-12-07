@@ -62,7 +62,14 @@ pub async fn check_toolchain_update(tool: String) -> AppResult<ToolchainUpdateIn
         .map_err(|error| AppError::coded(ErrorCode::IoError, error.to_string()))
 }
 #[tauri::command]
-pub fn toolchain_op(tool: String, op: String, version: Option<String>) -> AppResult<()> {
+pub fn toolchain_op(
+    // 非 Windows 上要交给 `spawn_terminal`(它按 macOS 设置项选终端应用);
+    // Windows 分支固定走 cmd 不需要它,故按平台禁用以免 unused variable。
+    #[cfg_attr(windows, allow(unused_variables))] app: tauri::AppHandle,
+    tool: String,
+    op: String,
+    version: Option<String>,
+) -> AppResult<()> {
     let tool = tool.trim();
     let op = op.trim();
     if TOOLS.iter().any(|spec| spec.id == tool) {
@@ -87,6 +94,7 @@ pub fn toolchain_op(tool: String, op: String, version: Option<String>) -> AppRes
         );
         #[cfg(not(windows))]
         return spawn_terminal(
+            &app,
             &home,
             &format!("Toolchain: {tool}"),
             Some(&command),

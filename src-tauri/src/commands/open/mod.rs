@@ -6,6 +6,14 @@ use std::os::windows::process::CommandExt;
 use crate::models::EditorKind;
 
 mod editor;
+/// macOS 终端应用选择:Terminal / iTerm / Warp / Ghostty。
+/// 与 `macos_apps` 同样按 `(macos, test)` 门控 —— 非 macOS 目标上这套逻辑
+/// 完全没有调用方,不门控会在 `--all-targets` 的各遍编译里报 dead_code。
+pub mod mac_terminal;
+/// 把 `mac_terminal` 的命令与类型提到 `open` 层级 —— `generate_handler!` 在
+/// lib 根展开,要求命令符号能从 `commands::open` 直接看到。
+/// 与其他子模块统一用 glob 再导出,避免逐个列举。
+pub use mac_terminal::*;
 /// macOS 应用目录枚举:优先从 .app bundle 识别已安装的打开方式
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod macos_apps;
