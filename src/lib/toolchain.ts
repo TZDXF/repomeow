@@ -25,6 +25,32 @@ export interface ToolchainGroup {
   tools: ToolchainStatus[];
 }
 
+/** 工具行 badge 的三种态(第四种「有版本号」直接展示 version,不在此枚举) */
+export type ToolchainBadge = "version" | "installed" | "unusable" | "notFound";
+
+/**
+ * 工具行的 badge 判定(TZD-188)。
+ *
+ * 「不可用」是独立第三态:文件在、也可执行,但一跑就失败。目前只有 macOS 上的 git
+ * 会落到这里 —— Apple 自带的 `/usr/bin/git` 在 CLT / Xcode 都没装时是个桩(执行
+ * 才弹「安装命令行开发者工具」),后端 `git_stub_hint` 因此把 `found` 置 false 并
+ * 挂上 xcode 的 hint。它既不能说「已安装」(git 写操作全失败),也不能只说
+ * 「未检测到」(会把「文件就在 /usr/bin」这个事实藏掉,用户反而更迷惑)。
+ *
+ * 判定不靠 `id === "git"` 硬编码,而靠「未找到 + 带 hint」这一组合:后端只有
+ * 「不可用」这一种情形会给未找到的工具挂 hint(xcode 行自身 found=false 时也带
+ * hint,但那是「该做什么」的指引而非「文件在却不能跑」,故仍用「未检测到」)。
+ */
+export function toolchainBadge(tool: ToolchainStatus): ToolchainBadge {
+  if (tool.found) {
+    return tool.version ? "version" : "installed";
+  }
+  if (tool.hint != null && tool.id !== "xcode") {
+    return "unusable";
+  }
+  return "notFound";
+}
+
 /** 按 kind 归组并过滤空组;工具行顺序保持后端 TOOLS 注册表的返回顺序 */
 export function groupToolchains(
   items: readonly ToolchainStatus[],

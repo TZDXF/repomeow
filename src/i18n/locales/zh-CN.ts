@@ -1783,6 +1783,8 @@ export default {
         },
         notFound: "未检测到",
         installedNoVersion: "已安装",
+        unusable: "不可用",
+        gitUnavailable: "命令行工具不可用,git 无法执行 —— {hint}",
         jdkNone: "未配置",
         jdkNoDefault: "未设置默认 JDK,Spring Boot 运行走系统 PATH",
         jdkLabel: "JDK:",

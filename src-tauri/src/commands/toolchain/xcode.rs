@@ -9,6 +9,10 @@
 //! - `/Library/Developer/CommandLineTools` → 仅命令行工具
 //! - 命令失败 / 无输出 → 都没装,给 `xcode-select --install` 指引
 //!
+//! 这条结论同时决定「git 能不能用」:CLT 都没装时 `/usr/bin/git` 就是上面那个桩,
+//! 所以 git 检测项的降级判定(`git_stub_hint`)也放在本模块,与 xcode 共用同一份
+//! hint 文案(`models::ToolchainHint` + 前端 `xcodeHints` 词条),不新造第二份。
+//!
 //! 纯逻辑放在 `classify_developer_dir_with` / `parse_xcodebuild_version` 里,只在
 //! `macos` 与 `test` 目标编译(与 `open/macos_apps.rs` 同一门控口径):Windows/Linux
 //! 的 CI 照样能跑单测,又不会在非 macOS 的 lib 目标上变成 dead_code。
@@ -59,6 +63,48 @@ pub(super) fn classify_developer_dir_with(
     // 路径在但既不是 CLT 也不是 .app 内:Xcode 的活跃开发者目录被手动改过,
     // 视作完整工具链(能解析 xcrun 即可),不误报为「都没装」
     Some(ToolchainHint::XcodeFull)
+}
+
+/// Apple 自带的 git:CLT / 完整 Xcode 不可用时它只是个「执行才弹安装对话框」的桩
+/// (见模块文档)。按 PATH 上命中的**字面路径**判定 —— brew 版 git
+/// (`/usr/local/bin/git`、`/opt/homebrew/bin/git`)是真二进制,不能一起降级。
+#[cfg(any(target_os = "macos", test))]
+const APPLE_SYSTEM_GIT: &str = "/usr/bin/git";
+
+/// git 是否该被标成「不可用」,以及要复用的哪份 xcode hint。
+///
+/// 判定只依赖两件事实:xcode 检测项的结论,与 PATH 上命中的是不是 Apple 自带的
+/// `/usr/bin/git`。文案**直接复用**该 hint(前端就取 `xcodeHints` 同一组词条),
+/// 不新造第二份 —— 否则同一屏上会出现「Xcode / CLT 未安装」与「git 已安装」
+/// 自相矛盾的两行,还想让用户去点那条 `xcode-select --install` 指引。
+///
+/// - 都没装 → `XcodeMissing`:用户要做的正是 `xcode-select --install`;
+/// - 开发者目录已失效 → `XcodeDeveloperDirStale`:同一份路径事实下 git 同样跑不起来
+///   (`DEVELOPER_DIR` 指向不存在路径时 `xcode-select -p` 仍打印该路径,而
+///   `/usr/bin/git --version` 以非 0 退出 —— 本 issue 的等价驱动证据);
+/// - 完整 Xcode / 仅 CLT → `None`:`/usr/bin/git` 是真 git,**不得误伤**。
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn git_stub_hint(hit: &str, xcode: Option<ToolchainHint>) -> Option<ToolchainHint> {
+    git_stub_hint_from(Some(hit), xcode)
+}
+
+/// 同 `git_stub_hint`,但把「没有命中」也作为一种输入:`None` 表示 PATH 上没有 git。
+///
+/// 单独给出这个形态是为了让调用方能在**探测之前**就判定「命中的是不是桩」——
+/// 桩绝不能被执行(见 `detect::detect_toolchains_with` 的说明)。
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn git_stub_hint_from(
+    hit: Option<&str>,
+    xcode: Option<ToolchainHint>,
+) -> Option<ToolchainHint> {
+    if hit != Some(APPLE_SYSTEM_GIT) {
+        return None;
+    }
+    match xcode? {
+        ToolchainHint::XcodeMissing => Some(ToolchainHint::XcodeMissing),
+        ToolchainHint::XcodeDeveloperDirStale => Some(ToolchainHint::XcodeDeveloperDirStale),
+        ToolchainHint::XcodeFull | ToolchainHint::CommandLineToolsOnly => None,
+    }
 }
 
 /// 是否是「命令行工具」的开发者目录。
@@ -306,6 +352,53 @@ mod tests {
             classify_developer_dir_with("/Applications/Xcode.app/Contents/Developer", all),
             Some(ToolchainHint::XcodeFull)
         );
+    }
+
+    /// git 检测项的降级判定(xcode 结论 × 命中路径),这是「同一屏两行不自相矛盾」的
+    /// 唯一判据:完整 Xcode / 仅 CLT 下 `/usr/bin/git` 是真 git,必须保持「已安装」。
+    #[test]
+    fn git_is_unavailable_only_for_the_apple_stub_when_toolchain_is_unusable() {
+        use super::git_stub_hint;
+        // Apple 自带的桩 + 两种「不可用」结论 → 降级,并复用同一份 hint
+        assert_eq!(
+            git_stub_hint(APPLE_SYSTEM_GIT, Some(ToolchainHint::XcodeMissing)),
+            Some(ToolchainHint::XcodeMissing),
+        );
+        assert_eq!(
+            git_stub_hint(
+                APPLE_SYSTEM_GIT,
+                Some(ToolchainHint::XcodeDeveloperDirStale)
+            ),
+            Some(ToolchainHint::XcodeDeveloperDirStale),
+        );
+        // 完整 Xcode / 仅 CLT:/usr/bin/git 是真 git,不得误伤(返修约束)
+        assert_eq!(
+            git_stub_hint(APPLE_SYSTEM_GIT, Some(ToolchainHint::XcodeFull)),
+            None
+        );
+        assert_eq!(
+            git_stub_hint(APPLE_SYSTEM_GIT, Some(ToolchainHint::CommandLineToolsOnly)),
+            None
+        );
+        // 没有 xcode 结论(非 macOS 的调用方 / 探测缺项)时不降级
+        assert_eq!(git_stub_hint(APPLE_SYSTEM_GIT, None), None);
+        // PATH 上没有 git:同样不该降级(那是「未检测到」,不是「不可用」)
+        assert_eq!(
+            git_stub_hint_from(None, Some(ToolchainHint::XcodeMissing)),
+            None
+        );
+        assert_eq!(
+            git_stub_hint_from(Some(APPLE_SYSTEM_GIT), Some(ToolchainHint::XcodeMissing)),
+            Some(ToolchainHint::XcodeMissing),
+        );
+        // brew / 用户自装的 git 是真二进制:即使 CLT 都没装也照常可用
+        for hit in [
+            "/opt/homebrew/bin/git",
+            "/usr/local/bin/git",
+            "/usr/bin/git-real",
+        ] {
+            assert_eq!(git_stub_hint(hit, Some(ToolchainHint::XcodeMissing)), None);
+        }
     }
 
     /// `run_with_timeout` 把 stdout 与 stderr 拼接回来:命令成功但 stderr 有噪音时,

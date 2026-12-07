@@ -742,6 +742,262 @@ fn node_is_a_detection_item_without_operations() {
     }
 }
 
+/// TZD-188:Apple 自带的 `/usr/bin/git` 在「CLT / Xcode 都没装」时是个桩(执行才弹
+/// 安装对话框),`found` 必须被接线改成 false 并挂上与 xcode 同一份 hint。
+///
+/// 反证口径:这里走的是真实接线函数 `downgrade_git_stub`(而不是只测
+/// `xcode::git_stub_hint` 纯函数),所以删掉 `detect_toolchains_on` 里那一行调用、
+/// 或者让 `detect_one` 之后又把 found 改回 true,本用例都会红。
+///
+/// 「完整 Xcode / 仅 CLT」两种状态在同一条用例里反向钉住:那台机器上 `/usr/bin/git`
+/// 是真 git,`found` 必须保持 true(返修约束「不得误伤」)。
+#[test]
+fn git_stub_is_downgraded_only_when_command_line_tools_are_unusable() {
+    use super::detect::downgrade_git_stub;
+    use crate::models::ToolchainHint;
+
+    let statuses_with =
+        |git_path: &str, xcode_path: Option<&str>, xcode_hint: Option<ToolchainHint>| {
+            let mut statuses = vec![
+                ToolchainStatus {
+                    id: "git".to_string(),
+                    kind: ToolchainKind::Git,
+                    found: true,
+                    version: Some("2.54.0".to_string()),
+                    path: Some(git_path.to_string()),
+                    source: Some("standalone".to_string()),
+                    versions: Vec::new(),
+                    account: None,
+                    hint: None,
+                    caps: ToolchainCaps {
+                        can_install: false,
+                        can_update: true,
+                        can_uninstall: true,
+                        can_switch: false,
+                        can_list_remote: false,
+                    },
+                },
+                ToolchainStatus {
+                    id: "xcode".to_string(),
+                    kind: ToolchainKind::Apple,
+                    // 与 `describe_hint` 同一口径:hint 有值时才可能 found
+                    found: xcode_hint.is_some_and(|hint| {
+                        matches!(
+                            hint,
+                            ToolchainHint::XcodeFull | ToolchainHint::CommandLineToolsOnly
+                        )
+                    }),
+                    version: None,
+                    path: xcode_path.map(str::to_string),
+                    source: None,
+                    versions: Vec::new(),
+                    account: None,
+                    hint: xcode_hint,
+                    caps: ToolchainCaps {
+                        can_install: false,
+                        can_update: false,
+                        can_uninstall: false,
+                        can_switch: false,
+                        can_list_remote: false,
+                    },
+                },
+            ];
+            downgrade_git_stub(&mut statuses);
+            statuses
+        };
+
+    // ① 都没装:降级为不可用,并复用 XcodeMissing(前端就是同一组 xcodeHints 词条)
+    let statuses = statuses_with("/usr/bin/git", None, Some(ToolchainHint::XcodeMissing));
+    let git = statuses.iter().find(|s| s.id == "git").unwrap();
+    assert!(!git.found, "CLT 都没装时 git 不该再报「已安装」");
+    assert!(git.version.is_none(), "不可用时不该留着探出来的版本号");
+    assert_eq!(git.hint, Some(ToolchainHint::XcodeMissing));
+    // 路径仍保留:用户要看见「命中是 /usr/bin/git」才知道为什么不能用
+    assert_eq!(git.path.as_deref(), Some("/usr/bin/git"));
+
+    // ② 开发者目录陈旧(`DEVELOPER_DIR` 指向不存在路径的等价形态):同样不可用
+    let statuses = statuses_with(
+        "/usr/bin/git",
+        Some("/nonexistent/xcode"),
+        Some(ToolchainHint::XcodeDeveloperDirStale),
+    );
+    let git = statuses.iter().find(|s| s.id == "git").unwrap();
+    assert!(!git.found);
+    assert_eq!(git.hint, Some(ToolchainHint::XcodeDeveloperDirStale));
+
+    // ③ 完整 Xcode / 仅 CLT:「不得误伤」,found / 版本 / 无 hint 全部保持
+    for hint in [
+        ToolchainHint::XcodeFull,
+        ToolchainHint::CommandLineToolsOnly,
+    ] {
+        let statuses = statuses_with(
+            "/usr/bin/git",
+            Some("/Applications/Xcode.app/Contents/Developer"),
+            Some(hint),
+        );
+        let git = statuses.iter().find(|s| s.id == "git").unwrap();
+        assert!(git.found, "{hint:?} 下 /usr/bin/git 是真 git,不该被降级");
+        assert_eq!(git.version.as_deref(), Some("2.54.0"));
+        assert!(git.hint.is_none(), "{hint:?} 下不该给 git 挂降级说明");
+        assert!(git.caps.can_update && git.caps.can_uninstall);
+    }
+
+    // ④ brew / 用户自装的 git 是真二进制:即使 CLT 都没装也照常可用
+    for path in ["/opt/homebrew/bin/git", "/usr/local/bin/git"] {
+        let statuses = statuses_with(path, None, Some(ToolchainHint::XcodeMissing));
+        let git = statuses.iter().find(|s| s.id == "git").unwrap();
+        assert!(git.found, "{path} 不是 Apple 自带的桩,不该降级");
+        assert!(git.hint.is_none(), "{path} 不该带降级说明");
+    }
+}
+
+/// 整条检测流水线的接线(不只是纯函数):注入 PATH 命中与 xcode 结论,
+/// 验证 `git` 这一行最终落到的 **found / hint / caps 三处状态**。
+///
+/// 这是本 issue 的核心回退点。三个反证各自能红:
+/// 1. 删掉 `detect_toolchains_with` 里 `downgrade_git_stub` 那行 → `found` 仍 true,红;
+/// 2. 把降级挪到探版本之后 → 仍是 false,看不出区别;但把 caps 清零那段去掉 → caps 红;
+/// 3. 把 `APPLE_SYSTEM_GIT` 改成 brew 路径 → ③ 的反向断言红。
+///
+/// 关键:真实 PATH 上的 git 位置逐机不同(macOS CI runner 是 `/usr/local/bin/git`),
+/// 所以这里必须注入 —— 否则「命中是 Apple 自带的桩」这一支在 CI 上永远跑不到。
+#[test]
+fn detect_pipeline_downgrades_apple_stub_git_and_respects_tools_availability() {
+    use crate::models::ToolchainHint;
+
+    let xcode_status = |hint: Option<ToolchainHint>| ToolchainStatus {
+        id: "xcode".to_string(),
+        kind: ToolchainKind::Apple,
+        found: hint.is_some_and(|hint| {
+            matches!(
+                hint,
+                ToolchainHint::XcodeFull | ToolchainHint::CommandLineToolsOnly
+            )
+        }),
+        version: None,
+        path: None,
+        source: None,
+        versions: Vec::new(),
+        account: None,
+        hint,
+        caps: ToolchainCaps {
+            can_install: false,
+            can_update: false,
+            can_uninstall: false,
+            can_switch: false,
+            can_list_remote: false,
+        },
+    };
+    // 只让 git 有命中,其余工具一律「没装」:不执行任何真机的版本探测
+    let only_git = |path: &str| {
+        let path = path.to_string();
+        move |id: &str| {
+            if id == "git" {
+                vec![std::path::PathBuf::from(path.clone())]
+            } else {
+                Vec::new()
+            }
+        }
+    };
+    // 版本探测也注入:既避免真跑 `/usr/bin/git`(那会弹系统对话框),又能断言
+    // 「桩一次都没被执行」。probed 记录被探测过的 (id, 路径)。
+    let probed = std::cell::RefCell::new(Vec::new());
+    let probe = |spec: &super::detect::ToolSpec, exe: &std::path::Path| {
+        probed
+            .borrow_mut()
+            .push((spec.id.to_string(), exe.to_string_lossy().into_owned()));
+        Some("2.54.0".to_string())
+    };
+
+    // ① CLT 都没装 + Apple 自带的桩:行落到「不可用」,并复用同一份 hint
+    let statuses = super::detect::detect_toolchains_with(
+        Platform::Macos,
+        only_git("/usr/bin/git"),
+        probe,
+        xcode_status(Some(ToolchainHint::XcodeMissing)),
+    );
+    let git = statuses.iter().find(|s| s.id == "git").unwrap();
+    assert!(!git.found, "CLT 都没装时 git 不该报「已安装」");
+    assert_eq!(git.hint, Some(ToolchainHint::XcodeMissing));
+    assert!(git.version.is_none(), "不可用时不该留版本号");
+    // **桩绝不能被执行**:扫描设置页时 `/usr/bin/git --version` 会弹「安装命令行
+    // 开发者工具」的系统对话框,用户什么都没点却被弹窗打断
+    assert!(
+        probed.borrow().is_empty(),
+        "桩 git 不该被探测,实际探测了 {:?}",
+        probed.borrow()
+    );
+    // 「安装」**保留**(用户明确要求):降级后 found=false,`caps_for` 本身就给
+    // can_install=true。更新/卸载/版本切换仍为 false —— standalone 来源不可管理,
+    // 且卸载 app 自带的 git 本身无意义。
+    assert!(
+        git.caps.can_install,
+        "不可用的 git 仍应保留「安装」入口(装完 CLT 后可再装 brew 版 git)"
+    );
+    assert!(
+        !git.caps.can_update
+            && !git.caps.can_uninstall
+            && !git.caps.can_switch
+            && !git.caps.can_list_remote,
+        "不可用的 git 不该给更新/卸载/版本切换(caps={:?})",
+        (
+            git.caps.can_install,
+            git.caps.can_update,
+            git.caps.can_uninstall
+        )
+    );
+
+    // ② 完整 Xcode / 仅 CLT:「不得误伤」——found=true、无 hint、版本被正常探测
+    for hint in [
+        ToolchainHint::XcodeFull,
+        ToolchainHint::CommandLineToolsOnly,
+    ] {
+        let probed = std::cell::RefCell::new(Vec::new());
+        let probe = |spec: &super::detect::ToolSpec, exe: &std::path::Path| {
+            probed
+                .borrow_mut()
+                .push((spec.id.to_string(), exe.to_string_lossy().into_owned()));
+            Some("2.54.0".to_string())
+        };
+        let statuses = super::detect::detect_toolchains_with(
+            Platform::Macos,
+            only_git("/usr/bin/git"),
+            probe,
+            xcode_status(Some(hint)),
+        );
+        let git = statuses.iter().find(|s| s.id == "git").unwrap();
+        assert!(git.found, "{hint:?} 下 /usr/bin/git 是真 git,不该被降级");
+        assert!(git.hint.is_none(), "{hint:?} 下不该给 git 挂降级说明");
+        // 这时的 /usr/bin/git 是真 git:版本必须被探测到(与 ① 的「一次都没探」对照)
+        assert_eq!(git.version.as_deref(), Some("2.54.0"));
+        assert_eq!(
+            probed.borrow().as_slice(),
+            [("git".to_string(), "/usr/bin/git".to_string())],
+            "{hint:?} 下 git 应被正常探测一次"
+        );
+        // macOS 上 standalone 来源不可管理(brew 才能更新/卸载),回到既有判定
+        assert!(!git.caps.can_install, "{hint:?} 下 git 已装,不该有「安装」");
+    }
+
+    // ③ 命中不是 Apple 自带的桩(brew 版 git):即使 CLT 都没装也照常可用
+    for path in ["/opt/homebrew/bin/git", "/usr/local/bin/git"] {
+        let statuses = super::detect::detect_toolchains_with(
+            Platform::Macos,
+            only_git(path),
+            |spec: &super::detect::ToolSpec, _exe: &std::path::Path| {
+                (spec.id == "git").then(|| "2.54.0".to_string())
+            },
+            xcode_status(Some(ToolchainHint::XcodeMissing)),
+        );
+        let git = statuses.iter().find(|s| s.id == "git").unwrap();
+        assert!(git.found, "{path} 是真二进制,CLT 都没装也不该被判为不可用");
+        assert!(git.hint.is_none(), "{path} 不该带 xcode 的降级说明");
+        // 已装就不该再给「安装」:这把「保留安装」限定在**不可用**那一支,
+        // 防止改坏成「任何 git 都给安装」
+        assert!(!git.caps.can_install, "{path} 已装,不该有「安装」");
+    }
+}
+
 #[test]
 fn macos_hides_uninstalled_dotnet_and_powershell() {
     // 未安装:macOS 整条不展示,macOS 已安装/其他平台保留

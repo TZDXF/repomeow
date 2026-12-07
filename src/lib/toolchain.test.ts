@@ -1,13 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { groupToolchains, TOOLCHAIN_KIND_ORDER } from "./toolchain";
-import type { ToolchainKind, ToolchainStatus } from "@/types";
+import { groupToolchains, toolchainBadge, TOOLCHAIN_KIND_ORDER } from "./toolchain";
+import type { ToolchainHint, ToolchainKind, ToolchainStatus } from "@/types";
 
-function tool(id: string, kind: ToolchainKind, found = true): ToolchainStatus {
+function tool(
+  id: string,
+  kind: ToolchainKind,
+  found = true,
+  version: string | null = found ? "1.0.0" : null,
+  hint: ToolchainHint | null = null,
+): ToolchainStatus {
   return {
     id,
     kind,
     found,
-    version: found ? "1.0.0" : null,
+    version,
+    hint,
     path: null,
     source: null,
     versions: [],
@@ -69,5 +76,34 @@ describe("groupToolchains", () => {
     expect(new Set(TOOLCHAIN_KIND_ORDER).size).toBe(TOOLCHAIN_KIND_ORDER.length);
     const groups = groupToolchains(TOOLCHAIN_KIND_ORDER.map((kind) => tool(kind, kind)));
     expect(groups.map((group) => group.kind)).toEqual([...TOOLCHAIN_KIND_ORDER]);
+  });
+});
+
+// TZD-188:macOS 未装命令行工具时,Apple 自带的 /usr/bin/git 是个桩(执行才弹安装
+// 对话框)。它既不能说「已安装」(git 写操作全失败),也不能只说「未检测到」
+// (文件确实在 /usr/bin)。badge 因此有独立的「不可用」第三态。
+describe("toolchainBadge", () => {
+  it("已找到时按版本号区分「已安装」", () => {
+    expect(toolchainBadge(tool("git", "git", true))).toBe("version");
+    expect(toolchainBadge(tool("git", "git", true, null))).toBe("installed");
+  });
+
+  it("未找到且带 hint 的非 xcode 工具标为「不可用」", () => {
+    // 后端 git_stub_hint 把 found 置 false 后挂上的就是这份 hint
+    expect(toolchainBadge(tool("git", "git", false, null, "xcode_missing"))).toBe("unusable");
+    expect(toolchainBadge(tool("git", "git", false, null, "xcode_developer_dir_stale"))).toBe(
+      "unusable",
+    );
+  });
+
+  it("xcode 行自身的「都没装」仍是「未检测到」而非「不可用」", () => {
+    // 那行没有「文件在」这层含义,hint 只是动作指引;改名会动到已验收的排版
+    expect(toolchainBadge(tool("xcode", "apple", false, null, "xcode_missing"))).toBe("notFound");
+  });
+
+  it("未找到且无 hint 时是「未检测到」", () => {
+    expect(toolchainBadge(tool("go", "go", false))).toBe("notFound");
+    // 已安装但版本解析不出来的工具不该被误判成不可用
+    expect(toolchainBadge(tool("rustup", "rust", true, null))).toBe("installed");
   });
 });

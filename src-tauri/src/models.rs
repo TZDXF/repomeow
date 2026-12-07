@@ -611,7 +611,9 @@ pub struct ToolchainStatus {
     /// (决定更新/卸载命令)
     pub source: Option<String>,
     /// 一次性提示(xcode 的状态说明等):明确「要做/不要做什么」而不是只能说
-    /// 「已安装 / 未检测到」。前端直接展示;None 时无提示
+    /// 「已安装 / 未检测到」。前端直接展示;None 时无提示。
+    /// git 也用它:Apple 自带的 `/usr/bin/git` 在 CLT / Xcode 不可用时只是个桩,
+    /// 与 xcode 共用同一组词条(文案只有一份)。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint: Option<ToolchainHint>,
     /// 版本管理器探测到的版本列表(无版本管理能力为空)
@@ -620,7 +622,7 @@ pub struct ToolchainStatus {
     pub account: Option<String>,
     pub caps: ToolchainCaps,
 }
-/// 前端可直接展示的工具状态提示(目前只有 xcode 用:区分「仅 CLT / 完整 Xcode /
+/// 前端可直接展示的工具状态提示(xcode 与 git 共用:区分「仅 CLT / 完整 Xcode /
 /// 都没装」三种状态,避免用户只看到一句「未检测到」)
 ///
 /// `allow(dead_code)` 的理由:这个枚举被 `ToolchainStatus.hint` 在所有平台引用,
@@ -636,9 +638,10 @@ pub enum ToolchainHint {
     XcodeFull,
     /// 仅命令行工具:指向 /Library/Developer/CommandLineTools
     CommandLineToolsOnly,
-    /// 都没装:需要 `xcode-select --install`
+    /// 都没装:需要 `xcode-select --install`(git 检测项也复用它作为降级原因)
     XcodeMissing,
-    /// 路径已设置但目录不存在(用户手动删过 Xcode/CLT,典型的一地碎片)
+    /// 路径已设置但目录不存在(用户手动删过 Xcode/CLT,典型的一地碎片);
+    /// `/usr/bin/git` 同样跑不起来(`DEVELOPER_DIR` 陈旧时的等价形态)
     XcodeDeveloperDirStale,
 }
 

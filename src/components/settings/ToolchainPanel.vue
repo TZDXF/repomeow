@@ -38,7 +38,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cmd } from "@/lib/tauri";
-import { groupToolchains } from "@/lib/toolchain";
+import { groupToolchains, toolchainBadge } from "@/lib/toolchain";
 import type {
   ToolchainKind,
   ToolchainOp,
@@ -90,13 +90,22 @@ function displayName(tool: ToolchainStatus): string {
 }
 
 /**
- * xcode 行的状态提示文案(仅 hint 存在时有值)。
- * 三种状态必须能区分开:只有 CLT / 完整 Xcode / 都没装(要给 `xcode-select --install`
- * 指引),另外「路径写了但目录不在」单独一类。不做成「未检测到」一句话——
- * 那正是用户看不出该做什么的地方。
+ * 工具行的状态提示文案(仅 hint 存在时有值)。
+ *
+ * xcode 的四种状态必须能区分开:只有 CLT / 完整 Xcode / 都没装(要给
+ * `xcode-select --install` 指引),另外「路径写了但目录不在」单独一类。不做成
+ * 「未检测到」一句话——那正是用户看不出该做什么的地方。
+ *
+ * git 复用同一组 hint(后端 `git_stub_hint` 判定:Apple 自带的 `/usr/bin/git` 在
+ * CLT / Xcode 不可用时只是个桩),所以在这里补一层主语「git 为什么不可用」。
+ * 词条仍是同一份 `xcodeHints`,不新造第二份文案。
  */
 function hintText(tool: ToolchainStatus): string | null {
-  return tool.hint ? t(`settings.devEnv.tools.xcodeHints.${tool.hint}`) : null;
+  if (!tool.hint) {
+    return null;
+  }
+  const text = t(`settings.devEnv.tools.xcodeHints.${tool.hint}`);
+  return tool.id === "git" ? t("settings.devEnv.tools.gitUnavailable", { hint: text }) : text;
 }
 
 async function scan() {
@@ -339,11 +348,23 @@ onMounted(() => {
             >
               {{ displayName(tool) }}
             </span>
-            <Badge v-if="tool.version" variant="secondary" class="font-mono">
+            <!--
+              badge 四态由 `lib/toolchain.ts` 的 toolchainBadge 判定(有单测):
+              「不可用」与「未检测到」必须分开 —— 前者是「文件在但跑不了」
+              (macOS 未装 CLT 时的 /usr/bin/git),后者是「真的不在 PATH 上」。
+            -->
+            <Badge v-if="toolchainBadge(tool) === 'version'" variant="secondary" class="font-mono">
               {{ tool.version }}
             </Badge>
-            <Badge v-else-if="tool.found" variant="outline">
+            <Badge v-else-if="toolchainBadge(tool) === 'installed'" variant="outline">
               {{ t("settings.devEnv.tools.installedNoVersion") }}
+            </Badge>
+            <Badge
+              v-else-if="toolchainBadge(tool) === 'unusable'"
+              variant="outline"
+              class="text-amber-600 dark:text-amber-400"
+            >
+              {{ t("settings.devEnv.tools.unusable") }}
             </Badge>
             <Badge v-else variant="outline" class="text-muted-foreground">
               {{ t("settings.devEnv.tools.notFound") }}
