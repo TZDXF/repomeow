@@ -327,25 +327,61 @@ mod tests {
     /// `process_arch` / `process_arch_input`,于是「结论没顺着探针」当场红。
     #[test]
     fn process_arch_follows_the_raw_probe_not_just_the_cache() {
-        let expected = resolve_arch(
-            platform_machine_probe().as_deref(),
-            cfg!(target_arch = "aarch64"),
-        );
-        // 关掉缓存这一层:期望完全由原始探针 + 编译期兜底算得
+        // 期望侧用**独立**实测的 uname -m(macOS)或不存在的探针值(其他平台),
+        // 不经 `platform_machine_probe` / `process_arch_input` / `process_arch`。
+        //
+        // 上一版这里复用了被测探针,于是「探针恒返回常量」的退化会同时改两边、
+        // 两边仍一致(QA 注入 F 实测全绿)。改成独立真值后,探针被写死的退化
+        // 与 `process_arch` 忽略输入的退化都会分叉。
+        #[cfg(target_os = "macos")]
+        let machine = Some(independent_uname_machine());
+        #[cfg(not(target_os = "macos"))]
+        let machine: Option<String> = None;
+        let expected = resolve_arch(machine.as_deref(), cfg!(target_arch = "aarch64"));
         assert_eq!(
             process_arch(),
             expected,
-            "process_arch 必须由原始探针判定;忽略探针结果时会红"
+            "process_arch 必须由真实的 uname -m 判定;探针写死或忽略输入时都会红"
         );
     }
 
-    /// 接线层断言(三):本平台探针的**形态**要符合平台语义,不能恒为常量。
+    /// 测试侧的独立真值:**直接**跑 `uname -m`,不经过被测代码的任何函数
+    /// (`run_with_timeout` / `field_value` / `first_line` / `platform_machine_probe`
+    /// 一个都不用)。
     ///
-    /// - macOS:`uname -m` 一定给出非空值(本机实测 arm64 / Rosetta 下 x86_64),
-    ///   所以探针必须是 `Some` 且不含空白;`None` 只允许出现在「命令真的不可用」时,
-    ///   而那种退化会让上一条的 `assert_eq!(cached, &fresh)` 仍然成立——所以这里
-    ///   再补一条平台指纹:macOS 上探针的取值必须与 `uname -m` 的真实输出一致。
-    /// - 非 macOS:没有这一步,恒 `None`(Rosetta 机制不存在)。
+    /// 只用 `std::process::Command` + 自己的解析。这样「被测探针的返回值」与
+    /// 「期望值」来自**两条互不重叠的代码路径**:把探针改成恒返回常量时,期望值
+    /// 仍然是真实的内核架构,两者必然分叉。
+    #[cfg(target_os = "macos")]
+    fn independent_uname_machine() -> String {
+        let output = std::process::Command::new("uname")
+            .arg("-m")
+            .output()
+            .expect("测试自身必须能执行 uname -m");
+        assert!(
+            output.status.success(),
+            "测试自身的 uname -m 必须成功,否则这条判据没有真值可比"
+        );
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .expect("uname -m 必须给出非空输出")
+            .to_string()
+    }
+
+    /// 接线层断言(三):本平台探针必须返回 **`uname -m` 的真实输出**,不能是任何
+    /// 硬编码常量。
+    ///
+    /// 上一版这条只断言「形态」(非空单 token 且属于 `{arm64, x86_64}`)——
+    /// 恒返回 `"arm64"` 的退化解两条都满足,于是漏掉了。QA 的注入 F 正是这一格:
+    /// 探针恒 `Some("arm64")` 时,Rosetta(x86_64 进程)下会判成 `Arm64`,
+    /// **去下 arm64 的 JDK 装进 x86_64 环境**——恰好是本轮要防的那个 bug 的镜像。
+    ///
+    /// 期望值改由 `independent_uname_machine()` 提供(不经被测代码),于是:
+    /// - 无注入 → 两侧都是真实值,相等;
+    /// - 注入 F → 本机 arm64 上恰好相等(单架构不可见,与 C 同类),
+    ///   `--target x86_64-apple-darwin` 下 `left="arm64"` vs `right="x86_64"` → 红。
     #[test]
     fn platform_machine_probe_matches_platform_semantics() {
         if cfg!(target_os = "macos") {
@@ -355,9 +391,10 @@ mod tests {
                 !machine.chars().any(char::is_whitespace),
                 "uname -m 的输出必须是单个 token,实测 {machine:?}"
             );
-            assert!(
-                matches!(machine.as_str(), "arm64" | "x86_64"),
-                "本仓库只发布 arm64 / x86_64 两种 macOS 构建,实测 {machine:?}"
+            let actual = independent_uname_machine();
+            assert_eq!(
+                machine, actual,
+                "探针必须返回 uname -m 的真实输出,不能是硬编码常量(注入 F 的判据)"
             );
         } else {
             assert_eq!(
