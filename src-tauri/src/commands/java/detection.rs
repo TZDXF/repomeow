@@ -119,7 +119,7 @@ pub(super) fn macos_home_candidates(home: Option<&Path>) -> Vec<PathBuf> {
 
 /// `.jdk` bundle 的 `Contents/Home`(pkg 装出来的固定布局)。
 #[cfg(any(target_os = "macos", test))]
-fn bundle_home(dir: PathBuf) -> PathBuf {
+pub(super) fn bundle_home(dir: PathBuf) -> PathBuf {
     dir.join("Contents").join("Home")
 }
 

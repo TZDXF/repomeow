@@ -549,12 +549,13 @@ fn macos_candidate_homes_cover_own_install_dir_and_user_jvms() {
         joined.contains(".sdkman/candidates/java"),
         "候选必须包含 ~/.sdkman/candidates/java(macOS 上 sdkman 同样常用): {joined}"
     );
-    // 系统级 `/Library/Java/JavaVirtualMachines` **不在这里断言**:
-    // - 「包含该子串」是恒真的(`macos_home_candidates` 无条件先加它),证明不了事;
-    // - 「形态断言」在本机也不执行(需要系统级真有 JDK,而写 `/Library` 要 root),
-    //   那是一种看不出痕迹的空断言,比恒真的更差。
-    // 系统级来源的正确性由 `bundle_home` 的单元语义 + 代码审阅覆盖;
-    // 这一条用例只负责**用户级**那三处(能用临时 home 真实构造的部分)。
+    // 系统级 `/Library/Java/JavaVirtualMachines` **不在这里断言**:队长实证过
+    // 「把 `macos_home_candidates` 里加系统级目录的那一行整个删掉,这条断言照样
+    // 通过」—— 它被本用例自己建的 `<root>/Library/Java/...` 条目子串满足了。
+    // 形态断言在本机也不执行(需要系统级真有 JDK,而写 `/Library` 要 root),
+    // 那是看不出痕迹的空断言,比恒真的更差。
+    // 系统级那一步的**语义**改由 `bundle_home` 的单元用例钉住(纯函数、可确定性
+    // 构造),本用例只负责用户级那三处。
     // `~/.jdks` 的条目必须是包根:`java_bin` 自己会穿透 bundle 布局,
     // 预拼会得到 Contents/Home/Contents/Home 这种假路径。
     assert!(
@@ -686,4 +687,33 @@ fn jdks_bundle_is_reachable_and_path_is_not_double_joined() {
     );
 
     fs::remove_dir_all(root).ok();
+}
+
+/// 系统级候选的**展开语义**:`/Library/Java/JavaVirtualMachines/<name>.jdk`
+/// 必须被就地展开成 `<...>/Contents/Home`,否则系统级 JDK 会被当成无效候选
+/// (`java_bin` 虽然也能穿透,但对外报的 path 会缺 `Contents/Home`)。
+///
+/// 为什么单独测这个纯函数而不是在候选用例里断言:本机通常没有系统级 JDK,
+/// 而写 `/Library` 要 root —— 在候选里断言会变成「不执行的空断言」。
+/// `bundle_home` 是纯函数,能确定性构造,所以钉在这里才有效。
+#[cfg(any(target_os = "macos", test))]
+#[test]
+fn bundle_home_expands_jdk_bundle_to_contents_home() {
+    use super::detection::bundle_home;
+    use std::path::PathBuf;
+
+    let bundle = PathBuf::from("/Library/Java/JavaVirtualMachines/temurin-21.jdk");
+    let home = bundle_home(bundle.clone());
+    assert_eq!(
+        home,
+        PathBuf::from("/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home"),
+        "系统级候选必须展开成 <name>.jdk/Contents/Home"
+    );
+    // 幂等性反例:`bundle_home` 只加一层,不会重复拼
+    let once = home.clone();
+    let twice = bundle_home(once.clone());
+    assert_ne!(
+        twice, once,
+        "bundle_home 是单层展开;重复调用会再拼一层 —— 所以调用方不得对已展开的值再包一次"
+    );
 }
