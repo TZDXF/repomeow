@@ -14,12 +14,19 @@
 //! 副作用是首次使用时系统会弹「RepoMeow 想控制 Terminal」的授权框,这是 macOS
 //! 的既定行为;UI 里有说明(见 `settings.terminal.macPermissionHint`)。
 
-/// 被 `spawn_with_app` 与 `open_dir_with_app` 使用,两者都是
-/// `#[cfg(any(target_os = "macos", test))]`,所以这份导入必须**同门控** ——
-/// 只挂 `target_os = "macos"` 会在 Windows 的 `--lib --tests` 那一遍
-/// (test 恒真、macos 为假)让函数被编进来却找不到类型,报
-/// `cannot find type AppResult/AppError/ErrorCode in this scope`。
-#[cfg(any(target_os = "macos", test))]
+/// 这份导入的门控必须与**使用它的函数**一致,两类都出现过反例:
+/// - 若它只挂 `target_os = "macos"`,而 `describe_osascript_failure`
+///   (`(macos, test)`)被测试调用 → Windows `--lib --tests` 报
+///   `cannot find type ... in this scope`;
+/// - 若它挂 `(macos, test)`,而这些函数在 Windows 上只剩 `spawn_with_app`
+///   被裁、`open_dir_with_app` 也是纯 macos → 导入无人使用,报
+///   `unused imports: AppError, AppResult, and ErrorCode`。
+///
+/// 当前实际使用者是 `open_dir_with_app` 与 `spawn_with_app`,**两者都只挂
+/// `target_os = "macos"`**(测试只调用 `describe_osascript_failure`,而那个
+/// 函数自身不需要这里的类型别名 —— 它返回 `String`),所以这份导入按
+/// `target_os = "macos"` 门控。
+#[cfg(target_os = "macos")]
 use crate::error::{AppError, AppResult, ErrorCode};
 
 /// 可选终端应用。`Terminal` 是 macOS 自带、恒可用;其余按 bundle 是否存在判断。
