@@ -107,16 +107,13 @@ impl MacTerminalApp {
         self,
         home: Option<&std::path::Path>,
     ) -> Vec<std::path::PathBuf> {
-        let mut out = vec![std::path::PathBuf::from(self.bundle_path())];
-        #[cfg(target_os = "macos")]
-        if let (Some(name), Some(user)) = (self.bundle_name(), home) {
-            out.push(user.join("Applications").join(name));
-        }
-        // 非 macOS 上没有「每用户 Applications」这个概念,候选只有系统级那一份
-        // (`open -a` 也不存在);参数保留是为了让判定逻辑与平台无关。
-        #[cfg(not(target_os = "macos"))]
-        let _ = home;
-        out
+        // 每用户候选走一个按平台分叉的小函数,不用 `let mut out` + `#[cfg] push`:
+        // 非 macOS 上永远不 push,`clippy -D warnings` 会判「从没被赋值的 mut」
+        // (`variable does not need to be mutable`)而让 Windows 的
+        // `Lint (clippy)` 步骤失败 —— 本 PR 第一轮 CI 就是红在这里(SHA `55cac6a`)。
+        std::iter::once(std::path::PathBuf::from(self.bundle_path()))
+            .chain(user_bundle(self, home))
+            .collect()
     }
 
     /// 该应用是否已安装。Terminal 是系统自带,不依赖磁盘探测 ——
@@ -132,6 +129,27 @@ impl MacTerminalApp {
             other => other.bundle_candidates(home).iter().any(|p| p.exists()),
         }
     }
+}
+
+/// 每用户 `~/Applications/<App>.app` 候选(只在 macOS 上存在,`open -a` 也只在那里)。
+///
+/// 拆成按平台分叉的函数而不是在 `bundle_candidates` 里写 `#[cfg]` 分支:
+/// 非 macOS 那一支不 push 任何东西,若写成 `let mut out` + `#[cfg] push`,
+/// clippy 会判 `mut` 多余并让 Windows 的 `Lint (clippy)`(`-D warnings`)失败。
+#[cfg(target_os = "macos")]
+fn user_bundle(app: MacTerminalApp, home: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
+    let name = app.bundle_name()?;
+    let user = home?;
+    Some(user.join("Applications").join(name))
+}
+
+/// 非 macOS:没有「每用户 Applications」这个概念,候选只有系统级那一份。
+#[cfg(not(target_os = "macos"))]
+fn user_bundle(
+    _app: MacTerminalApp,
+    _home: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    None
 }
 
 /// 用户主目录(取 `~/Applications` 用)。拿不到时 `bundle_candidates` 只剩系统级候选,
