@@ -8,12 +8,46 @@ import { javaMajorVersion } from "@/lib/jdk";
 import { useSettingsStore } from "@/stores/settings";
 import type { JdkCandidate, JdkVendor } from "@/types";
 
-/** 安装源选项(厂商名为专有名词,不走 i18n) */
-export const JDK_VENDORS: { value: JdkVendor; label: string }[] = [
+/**
+ * 安装源选项(厂商名为专有名词,不走 i18n)。
+ *
+ * `unavailableOn` 列出**不可用**的平台:后端 `openjdk_platform()` 只为
+ * Windows / Linux x64 返回包名(`remote.rs` 里 `list_openjdk_releases` 在
+ * 其他平台直接 `Err`)。macOS 上若仍把 OpenJDK RI 列进可选列表,用户要等
+ * 选到它、点了「拉取版本」才收到一句英文报错 —— 应该在**展示时就标注不可用**,
+ * 而不是让人白点一次。
+ */
+export const JDK_VENDORS: {
+  value: JdkVendor;
+  label: string;
+  /** 该安装源只在下列「非 macOS」平台可用时为 true;见 `jdkVendorsFor` */
+  unavailableOnMac?: boolean;
+}[] = [
   { value: "adoptium", label: "Adoptium (Temurin)" },
   { value: "zulu", label: "Azul Zulu" },
-  { value: "openjdk", label: "OpenJDK (java.net)" },
+  {
+    value: "openjdk",
+    label: "OpenJDK (java.net)",
+    // RI 只有 Windows/Linux x64 构建;macOS 与 aarch64 无包
+    unavailableOnMac: true,
+  },
 ];
+
+/**
+ * 按平台过滤安装源的可选状态。`isMac` 由调用方传入(前端只有 `isMacOS()`
+ * 一个平台判定,不在这里再造一份 `isWindows`/`isLinux`)。
+ */
+export function jdkVendorsFor(isMac: boolean): {
+  value: JdkVendor;
+  label: string;
+  available: boolean;
+}[] {
+  return JDK_VENDORS.map((v) => ({
+    value: v.value,
+    label: v.label,
+    available: !(isMac && v.unavailableOnMac),
+  }));
+}
 
 export function jdkVendorLabel(vendor: JdkVendor): string {
   return JDK_VENDORS.find((v) => v.value === vendor)?.label ?? vendor;

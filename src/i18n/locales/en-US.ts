@@ -1826,6 +1826,7 @@ export default {
       installOnline: "Install online",
       installTitle: "Install JDK online",
       vendorLabel: "Distribution",
+      vendorUnavailable: "(unavailable on this platform)",
       versionLabel: "Version",
       versionLoading: "Loading versions...",
       versionEmpty: "No versions available",

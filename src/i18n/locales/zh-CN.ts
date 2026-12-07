@@ -1752,6 +1752,7 @@ export default {
       installOnline: "在线安装",
       installTitle: "在线安装 JDK",
       vendorLabel: "安装源",
+      vendorUnavailable: "（当前平台不可用）",
       versionLabel: "版本",
       versionLoading: "加载版本中...",
       versionEmpty: "未获取到可用版本",
