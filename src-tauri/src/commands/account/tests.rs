@@ -309,10 +309,9 @@ fn gh_search_path_puts_shell_before_inherited() {
 /// 所以此用例反过来也钉住了「正常路径上 `join_paths` 不会因输入而 `Err`」)。
 ///
 /// 两平台拒的东西**不同**,这也是 CI 的 Windows job 抓出来的一处:
-/// - Unix:`join_paths` 拒含 `:` 的段;
-/// - Windows:`join_paths` 拒含 `"`(双引号)的段,**不拒** `;`(那只是分隔符)。
-/// 我第一版按 Unix 语义写死 `;`,`Lint (clippy)` 绿但 Windows 上这条用例的前置断言
-/// 直接红(run `47770199499`)。
+/// Unix 上 `join_paths` 拒含 `:` 的段;Windows 上拒含 `"`(双引号)的段,
+/// 而 `;` 只是分隔符、不拒。我第一版按 Unix 语义写死 `;`,clippy 绿但在
+/// Windows 上这条用例的前置断言直接红(run `47770199499`)。
 #[test]
 fn gh_search_path_join_failure_falls_back_to_inherited_path() {
     #[cfg(windows)]
