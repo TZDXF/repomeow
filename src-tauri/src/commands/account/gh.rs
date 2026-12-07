@@ -78,15 +78,35 @@ impl GhCliStatus {
     }
 }
 
+/// macOS 上 gh 的候选绝对路径(不含 `~/.local/bin`,那需要 HOME 展开)
+#[cfg(target_os = "macos")]
+const MAC_GH_CANDIDATE_DIRS: [&str; 5] = [
+    // Homebrew:Apple Silicon / Intel 两种前缀
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    "/usr/bin",
+    // Nix:单用户安装与 multiuser 默认 profile
+    "/nix/var/nix/profiles/default/bin",
+    // MacPorts(Intel 机器的另一套包管理器)
+    "/opt/local/bin",
+];
+
 /// gh 的候选绝对路径(统一入口:新增安装位置只改这里)
 #[cfg(target_os = "macos")]
 pub(super) fn gh_candidate_paths() -> Vec<PathBuf> {
-    let mut paths: Vec<PathBuf> = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
-        .into_iter()
-        .map(PathBuf::from)
+    let mut paths: Vec<PathBuf> = MAC_GH_CANDIDATE_DIRS
+        .iter()
+        .map(|dir| PathBuf::from(dir).join("gh"))
         .collect();
     if let Some(home) = std::env::var_os("HOME") {
-        paths.push(PathBuf::from(home).join(".local").join("bin").join("gh"));
+        paths.push(PathBuf::from(&home).join(".local").join("bin").join("gh"));
+        // Nix 单用户安装落在 ~/.nix-profile,与 HOME 相关所以不能进上面的常量
+        paths.push(
+            PathBuf::from(&home)
+                .join(".nix-profile")
+                .join("bin")
+                .join("gh"),
+        );
     }
     paths
 }
@@ -133,14 +153,65 @@ fn is_executable_file(path: &Path) -> bool {
 
 /// PATH 上的 gh(按平台可执行名逐个目录查)。仅在候选绝对路径都没命中时使用,
 /// 让从终端启动(或已被工具链注入登录 shell PATH)的场景仍能找到 gh。
+///
+/// macOS 上先叠加登录 shell 的真实 PATH(`macos_child_path`,与工具链检测同一套候选
+/// 目录):GUI 冷启动继承的 PATH 只有 `/usr/bin:/bin:/usr/sbin:/sbin`,不叠加的话
+/// nix / MacPorts / nvm 等写进 `.zshrc` 的目录全看不到。非 macOS 保持只看继承 PATH。
 fn gh_on_path() -> Option<PathBuf> {
     let inherited = std::env::var_os("PATH")?;
+    let inherited = inherited.to_string_lossy().into_owned();
+    // GUI 冷启动继承的 PATH 可能没有用户 shell 里配的目录,叠加登录 shell 的结果。
+    #[cfg(target_os = "macos")]
+    let shell_path = shell_path_for_gh();
+    #[cfg(not(target_os = "macos"))]
+    let shell_path: Option<String> = None;
+    gh_on_path_with(&merge_gh_search_path(&inherited, shell_path.as_deref()))
+}
+
+/// 取登录 shell 的 PATH(单独成一个函数,让「接线有没有被删」这件事能被用例钉住:
+/// 直接把 `None` 写在 `gh_on_path` 里时,删掉这行只是让搜索面变小,测试不会红)。
+#[cfg(target_os = "macos")]
+pub(super) fn shell_path_for_gh() -> Option<String> {
+    crate::commands::toolchain::macos_child_path()
+}
+
+/// 把「登录 shell PATH」与「进程继承 PATH」合成一次查找用的 PATH 值。
+///
+/// 顺序是**登录 shell 在前**、继承 PATH 在后:前者是用户在终端里能用的真实集合,
+/// 后者是 GUI 进程碰巧拿到的(可能更小)。两者不一定互相包含,所以都要保留。
+/// 任一侧为空时只返回另一侧(空串表示「这一侧没有」,不是「PATH 为空」)。
+pub(super) fn merge_gh_search_path(inherited: &str, shell_path: Option<&str>) -> String {
+    // 分隔符必须交给 `join_paths`:Windows 的 PATH 用 `;` 而不是 `:`,
+    // 手写 `format!("{a}:{b}")` 在 Windows 上会把整串当成一个目录。
+    // 两侧都是「已分隔的 PATH 值」,所以先 split 成目录再按顺序合并。
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let mut push_value = |value: &str| {
+        for dir in std::env::split_paths(value) {
+            if dir.as_os_str().is_empty() || dirs.contains(&dir) {
+                continue;
+            }
+            dirs.push(dir);
+        }
+    };
+    if let Some(shell) = shell_path.filter(|value| !value.is_empty()) {
+        push_value(shell);
+    }
+    if !inherited.is_empty() {
+        push_value(inherited);
+    }
+    std::env::join_paths(&dirs)
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// 在一份 PATH 值里找 gh(纯函数,便于用临时目录测出「真的会按名字逐个目录查」)。
+pub(super) fn gh_on_path_with(path_value: &str) -> Option<PathBuf> {
     let names: &[&str] = if cfg!(windows) {
         &["gh.exe", "gh.cmd", "gh.bat"]
     } else {
         &["gh"]
     };
-    std::env::split_paths(&inherited)
+    std::env::split_paths(path_value)
         .filter(|dir| !dir.as_os_str().is_empty())
         .find_map(|dir| {
             names
@@ -405,13 +476,61 @@ fn resolve_identity(bin: &Path) -> Result<(String, String, String, Vec<String>, 
     Ok((login, name, token, organizations, organizations_error))
 }
 
+/// 「找不到 gh」时给用户看的候选位置说明。
+///
+/// 必须按平台分支——原先把 macOS 路径写死在所有平台上,Windows 用户会看到
+/// `/opt/homebrew/bin` 这种根本不存在的目录,失去排障价值。
+/// 文案生成抽成按 `GhPlatform` 参数分支的纯函数,让三种平台的措辞都能在本机
+/// (macOS)被测到——用 `cfg!` 实现时本机只能跑自己那一支,另外两支要到 CI
+/// 对应平台才暴露,曾让「Windows 也念 macOS 路径」这个缺陷一路绿灯。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GhPlatform {
+    Windows,
+    Macos,
+    Linux,
+}
+
+/// 当前构建目标对应的平台(仅用于本函数;测试直接传枚举)
+fn current_gh_platform() -> GhPlatform {
+    if cfg!(windows) {
+        GhPlatform::Windows
+    } else if cfg!(target_os = "macos") {
+        GhPlatform::Macos
+    } else {
+        GhPlatform::Linux
+    }
+}
+
+pub(super) fn gh_not_found_detail_for(platform: GhPlatform) -> String {
+    match platform {
+        GhPlatform::Windows => {
+            "未在 %ProgramFiles%\\GitHub CLI、%LOCALAPPDATA%\\Programs\\GitHub CLI 及 PATH \
+             中找到 gh(安装方式:winget install GitHub.cli)"
+                .to_string()
+        }
+        GhPlatform::Macos => {
+            "未在 /opt/homebrew/bin、/usr/local/bin、/usr/bin、/nix/var/nix/profiles/default/bin、\
+             /opt/local/bin、~/.nix-profile/bin、~/.local/bin 及 PATH 中找到 gh \
+             (安装方式:brew install gh)"
+                .to_string()
+        }
+        GhPlatform::Linux => "未在 /usr/bin、/usr/local/bin、/snap/bin 及 PATH 中找到 gh \
+             (安装方式:参考发行版包管理器或 https://cli.github.com)"
+            .to_string(),
+    }
+}
+
+pub(super) fn gh_not_found_detail() -> String {
+    gh_not_found_detail_for(current_gh_platform())
+}
+
 /// 探测 gh CLI 完整状态(阻塞实现,进程调用放 blocking 线程)
 pub(super) fn probe_gh_status() -> GhCliStatus {
     let Some(bin) = resolve_gh_binary() else {
         return GhCliStatus::failure(
             GH_STATE_NOT_FOUND,
             ErrorCode::GhCliNotFound,
-            "未在 /opt/homebrew/bin、/usr/local/bin、/usr/bin 及 PATH 中找到 gh",
+            gh_not_found_detail(),
         );
     };
     let gh_path = bin.display().to_string();
@@ -474,11 +593,7 @@ pub async fn get_gh_cli_account() -> AppResult<Option<GitAccount>> {
 
 /// 已登录 gh 的 (login, token);供虚拟账号行与 git_clone 凭据复用
 fn gh_cli_credentials_impl() -> Result<(String, String), GhError> {
-    let bin = resolve_gh_binary().ok_or_else(|| {
-        GhError::Spawn(
-            "未在 /opt/homebrew/bin、/usr/local/bin、/usr/bin 及 PATH 中找到 gh".to_string(),
-        )
-    })?;
+    let bin = resolve_gh_binary().ok_or_else(|| GhError::Spawn(gh_not_found_detail()))?;
     // 先确认已登录,再取 token:未登录时 gh 的 stderr 带有可识别的提示
     run_gh_stdout(&bin, &["auth", "status"], LOCAL_TIMEOUT)?;
     let login = run_gh_stdout(&bin, &["api", "user"], NETWORK_TIMEOUT).and_then(|json| {

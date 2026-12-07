@@ -155,3 +155,185 @@ fn gh_user_and_org_json_parsing_is_strict() {
     // 不是数组(如 GitHub 返回错误对象)必须报解析错误
     assert!(gh::parse_org_logins(r#"{"message":"Bad credentials"}"#).is_err());
 }
+
+/// 候选路径必须覆盖 nix(系统级 + 单用户)与 MacPorts ——
+/// 这三种安装方式在 macOS 上都很常见,GUI 冷启动继承的 PATH 里没有它们。
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_gh_candidates_cover_nix_and_macports() {
+    let paths = gh::gh_candidate_paths();
+    let joined: Vec<String> = paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    // 系统级 nix profile:多用户安装
+    assert!(
+        joined
+            .iter()
+            .any(|value| value == "/nix/var/nix/profiles/default/bin/gh"),
+        "缺系统级 nix: {joined:?}"
+    );
+    // MacPorts
+    assert!(
+        joined.iter().any(|value| value == "/opt/local/bin/gh"),
+        "缺 MacPorts: {joined:?}"
+    );
+    // 单用户 nix:在 HOME 下,所以必须随 HOME 展开
+    if let Some(home) = std::env::var_os("HOME") {
+        let expected = std::path::PathBuf::from(home)
+            .join(".nix-profile")
+            .join("bin")
+            .join("gh");
+        assert!(
+            paths.iter().any(|path| path == &expected),
+            "缺 ~/.nix-profile/bin/gh: {joined:?}"
+        );
+    }
+    // 既有位置不能被这次改动挤掉
+    for kept in ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"] {
+        assert!(
+            joined.iter().any(|value| value == kept),
+            "丢了原有的 {kept}: {joined:?}"
+        );
+    }
+}
+
+/// 「找不到 gh」的说明必须按平台给,不能把 macOS 路径念给 Windows 用户听。
+///
+/// 三条平台文案在本机全部可断言(参数化而非 `cfg!`):
+/// 用 `cfg!` 时本机只跑自己那一支,「Windows 分支写成 macOS 路径」这种缺陷
+/// 在 macOS runner 上是绿的,要等 CI 的 Windows job 才红。
+///
+/// **串台用「平台两两交叉矩阵」判,不靠逐个方向想到哪补到哪**:
+/// 每个平台分支都被断言不含另外两个平台的特征指纹。写成矩阵是因为
+/// 逐个补时「Linux 里冒出 winget」「Windows 里冒出 snap」这类方向
+/// 要别人提醒才想得到——我补 macOS 那条反方向就是被提醒后才补的。
+#[test]
+fn gh_not_found_detail_is_platform_specific() {
+    let windows = gh::gh_not_found_detail_for(gh::GhPlatform::Windows);
+    let macos = gh::gh_not_found_detail_for(gh::GhPlatform::Macos);
+    let linux = gh::gh_not_found_detail_for(gh::GhPlatform::Linux);
+
+    // 各平台「该有」的指纹:路径样式与安装方式
+    let win_fp = ["%ProgramFiles%", "%LOCALAPPDATA%", "winget"];
+    let mac_fp = ["/opt/homebrew", "/opt/local/bin", "brew install"];
+    let lin_fp = ["/snap/bin", "https://cli.github.com"];
+
+    // 交叉矩阵:任一份文案里出现别的平台指纹 = 串台,必须为空
+    let matrix: [(&str, &str, &[&str]); 6] = [
+        ("Windows", &windows, &mac_fp),
+        ("Windows", &windows, &lin_fp),
+        ("macOS", &macos, &win_fp),
+        ("macOS", &macos, &lin_fp),
+        ("Linux", &linux, &win_fp),
+        ("Linux", &linux, &mac_fp),
+    ];
+    for (platform, text, foreign) in matrix {
+        for fp in foreign {
+            assert!(
+                !text.contains(fp),
+                "{platform} 文案出现外部平台特征 {fp:?}(串台): {text}"
+            );
+        }
+    }
+
+    // 正向:每个平台自己该有的指纹必须都在(否则「按平台分支」就是假的)
+    for fp in win_fp {
+        assert!(
+            windows.contains(fp),
+            "Windows 文案缺自己的特征 {fp:?}: {windows}"
+        );
+    }
+    for fp in mac_fp {
+        assert!(macos.contains(fp), "macOS 文案缺自己的特征 {fp:?}: {macos}");
+    }
+    for fp in lin_fp {
+        assert!(linux.contains(fp), "Linux 文案缺自己的特征 {fp:?}: {linux}");
+    }
+
+    // 三份文案必须互不相同
+    assert_ne!(windows, macos);
+    assert_ne!(macos, linux);
+    assert_ne!(windows, linux);
+    // 当前构建拿到的就是本平台那份
+    assert_eq!(
+        gh::gh_not_found_detail(),
+        gh::gh_not_found_detail_for(match () {
+            _ if cfg!(windows) => gh::GhPlatform::Windows,
+            _ if cfg!(target_os = "macos") => gh::GhPlatform::Macos,
+            _ => gh::GhPlatform::Linux,
+        })
+    );
+}
+
+/// 合并顺序:登录 shell PATH 在前、继承 PATH 在后,两侧目录都保留。
+#[test]
+fn gh_search_path_puts_shell_before_inherited() {
+    // 用 join_paths 构造期望值,避免把 `:` 写死(Windows 的分隔符是 `;`)
+    let expect = |parts: &[&str]| {
+        std::env::join_paths(parts.iter().map(std::path::Path::new))
+            .expect("join_paths")
+            .to_string_lossy()
+            .into_owned()
+    };
+    let inherited = expect(&["/usr/bin", "/bin"]);
+    assert_eq!(
+        gh::merge_gh_search_path(&inherited, Some("/opt/homebrew/bin")),
+        expect(&["/opt/homebrew/bin", "/usr/bin", "/bin"])
+    );
+    // 登录 shell 探测失败(None)时只留继承 PATH,不能变成空串把搜索面清空
+    assert_eq!(gh::merge_gh_search_path(&inherited, None), inherited);
+    // 登录 shell 返回空串视同没拿到
+    assert_eq!(gh::merge_gh_search_path("/usr/bin", Some("")), "/usr/bin");
+    // 继承 PATH 为空时用登录 shell 的
+    assert_eq!(
+        gh::merge_gh_search_path("", Some("/opt/local/bin")),
+        "/opt/local/bin"
+    );
+    // 重复目录只留首次出现(登录 shell 与继承 PATH 常有交集)
+    assert_eq!(
+        gh::merge_gh_search_path(&inherited, Some("/usr/bin")),
+        expect(&["/usr/bin", "/bin"])
+    );
+}
+
+/// 真的会按可执行名逐个目录查(而不是只看第一个目录 / 只看 PATH 整串)。
+#[test]
+fn gh_on_path_with_finds_binary_in_any_directory() {
+    let dir = std::env::temp_dir().join(format!("repomeow-gh-path-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("建立临时目录");
+    let bin = dir.join(if cfg!(windows) { "gh.exe" } else { "gh" });
+    std::fs::write(&bin, b"stub").expect("写 stub");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&bin).expect("metadata").permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&bin, perms).expect("chmod");
+    }
+    // 分隔符必须走 join_paths(Windows 是 `;`),手写 `:` 在 Windows 上会整串当成一个目录
+    let value = std::env::join_paths([std::path::Path::new("/definitely/not/here"), &dir])
+        .expect("join_paths")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(gh::gh_on_path_with(&value), Some(bin.clone()));
+    // 不在这份 PATH 里时必须返回 None(否则「找到」是假的)
+    assert_eq!(gh::gh_on_path_with("/definitely/not/here"), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 钉住**接线**本身:gh 的 PATH 查找必须真的走登录 shell 那份 PATH。
+///
+/// 反证过:`gh_on_path` 里把 `shell_path_for_gh()` 换成 `None` 时,上面三条纯函数用例
+/// 全绿——因为「合成规则对」「按目录查对」都不代表「有人把登录 shell 传进来」。
+/// 这正是 #68 系统级接线那类缺口,所以这条断言直接比对两侧的取值。
+#[cfg(target_os = "macos")]
+#[test]
+fn gh_search_path_is_wired_to_login_shell_probe() {
+    assert_eq!(
+        gh::shell_path_for_gh(),
+        crate::commands::toolchain::macos_child_path(),
+        "gh 的 PATH 查找必须用登录 shell 探测结果,不能写死 None"
+    );
+}

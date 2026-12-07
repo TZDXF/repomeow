@@ -144,7 +144,7 @@ export default {
     account_token_required: "Token 不能为空",
     account_token_invalid: "Token 无效或已过期，请到「设置 → 账号绑定」更新该账号的 Token",
     gh_cli_not_found:
-      "未找到可执行的 GitHub CLI（gh），请先安装 gh，或确认其位于 /opt/homebrew/bin、/usr/local/bin",
+      "未找到可执行的 GitHub CLI（gh），请先安装 gh，或确认其位于系统包管理器的安装目录并通过 PATH 可见",
     gh_cli_spawn_failed: "启动 gh 失败",
     gh_cli_not_logged_in: "已找到 gh，但当前未登录（或凭据已失效），请在终端执行 gh auth login",
     gh_cli_command_failed: "gh 调用失败",
@@ -2060,7 +2060,7 @@ export default {
       ghOrganizationsEmpty: "（无组织）",
       ghNotInstalled: "未安装 gh",
       ghNotInstalledHint:
-        "未在 /opt/homebrew/bin、/usr/local/bin、/usr/bin 及 PATH 中找到 gh。安装方式:brew install gh",
+        "未在常见安装位置及 PATH 中找到 gh。请按下方提示的路径确认安装位置，或直接执行 gh --version 自检",
       ghLoggedOutHint: "gh 已安装但未登录，请在终端执行 gh auth login，然后点「重新探测」",
       ghFailedHint: "gh 调用失败，请检查终端里 `gh api user` 的输出",
       ghOrganizationError: "组织列表拉取失败:{error}",
