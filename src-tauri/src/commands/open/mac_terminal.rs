@@ -511,8 +511,10 @@ mod tests {
         for app in [MacTerminalApp::Warp, MacTerminalApp::Ghostty] {
             assert!(!supports_scripted_command(app));
         }
-        let started = std::time::Instant::now();
         for app in [MacTerminalApp::Warp, MacTerminalApp::Ghostty] {
+            // `started` 必须每个应用各起一次:放在循环外的话,Ghostty 那次量到的
+            // 是「Warp + Ghostty 累计」,虽然目前都 <3s 不影响结论,但语义不准。
+            let started = std::time::Instant::now();
             let result = spawn_with_app(app, "/tmp", Some("echo hi"));
             let elapsed = started.elapsed();
             assert!(
@@ -527,9 +529,18 @@ mod tests {
             let msg = format!("{:?}", result.unwrap_err());
             // 必须是**「不支持在脚本里执行命令」**那条错误,而不是 `open -a`
             // 失败之类别的 Err —— 后者说明它走了降级路径。
-            // 注意:未安装 Warp 时 `open -a Warp <dir>` 在 macOS 上**返回 exit 0**
-            // (只在 stderr 打 "Unable to find application"),所以若实现退化成
-            // 「只开目录」,这里拿到的是 `Ok(())` 而不是 Err,上面的 is_err 断言会红。
+            //
+            // **这条消息断言才是真正的爪子,`is_err` 不是。** 实测(macOS,Warp 未安装):
+            //   $ open -a Warp /tmp ; echo exit=$?   →   exit=1
+            //   stderr: Unable to find application named 'Warp'
+            // 也就是说,若实现退化成「无条件 return open_dir_with_app(...)」,
+            // `open_dir_with_app` 会拿到 exit 1 并返回
+            // `Err("open -a Warp exited with Some(1)")` —— **`is_err` 单凭它就能满足**。
+            // 所以只有断言错误内容才能区分「正确报错」与「退化后 open 失败」。
+            //
+            // 别把这条消息断言换成宽松匹配或删掉:那样爪子就没了,退化实现照样绿。
+            // (我最初把这里写成「exit 0、退化会返回 Ok」,方向是反的 —— 量
+            // `open -a ... | head` 的 `$?` 拿到的是 head 的退出码,才得出 0。)
             assert!(
                 msg.contains("不支持在脚本里执行命令"),
                 "{app:?} 的错误必须是「不支持执行命令」(而不是走了降级路径): {msg}"
