@@ -4,6 +4,7 @@ use std::io::Read;
 
 use serde::Deserialize;
 
+use crate::commands::toolchain::{process_arch, ProcessArch};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{JdkVendor, RemoteJdkRelease};
 
@@ -111,11 +112,24 @@ fn adoptium_os() -> &'static str {
     }
 }
 
+/// Adoptium 的架构段:**运行期**进程架构,不是编译期 `target_arch`。
+///
+/// Apple Silicon 上跑 x64 安装包(Rosetta 翻译)时编译期 `target_arch` 也是
+/// `x86_64`,两者一致但不是「运行期判定」——用户换了原生包、或机器被迁移到
+/// 不同架构时,编译期常量会一直是构建时的值。走向量化的 `_for` + 一个取值点,
+/// 所以两种架构都能在本机被测到(判据 3)。
+///
+/// **下载目标不变**:架构必须匹配运行环境,Rosetta 下就该拿 x64 包;
+/// 「用户在 Rosetta 下」这件事只影响 UI 提示,不参与选包。
 fn adoptium_arch() -> &'static str {
-    if cfg!(target_arch = "aarch64") {
-        "aarch64"
-    } else {
-        "x64"
+    adoptium_arch_for(process_arch())
+}
+
+/// `ProcessArch` → Adoptium API 的 architecture 取值(纯函数,便于交叉断言)
+pub(super) fn adoptium_arch_for(arch: ProcessArch) -> &'static str {
+    match arch {
+        ProcessArch::Arm64 => "aarch64",
+        ProcessArch::X64 => "x64",
     }
 }
 
@@ -130,10 +144,14 @@ fn zulu_os() -> &'static str {
 }
 
 fn zulu_arch() -> &'static str {
-    if cfg!(target_arch = "aarch64") {
-        "aarch64"
-    } else {
-        "x64"
+    zulu_arch_for(process_arch())
+}
+
+/// `ProcessArch` → Zulu API 的 arch 取值(纯函数,便于交叉断言)
+pub(super) fn zulu_arch_for(arch: ProcessArch) -> &'static str {
+    match arch {
+        ProcessArch::Arm64 => "aarch64",
+        ProcessArch::X64 => "x64",
     }
 }
 
@@ -240,11 +258,33 @@ const OPENJDK_RI_BUILDS: [(u32, u32); 7] = [
 ];
 
 /// RI 包名的平台段:(os-arch, 扩展名)。RI 只发布 Windows/Linux x64 构建,
-/// macOS 与 aarch64 无包
+/// macOS 与 aarch64 无包。
+///
+/// 架构同样按运行期判定:Windows/Linux 上 `uname -m` 不存在(`machine` 为 None),
+/// 于是退回编译期,行为与改动前一致;只有 macOS 会真的拿到运行期值,而 macOS 的
+/// x86_64 无论原生还是 Rosetta 都仍然没有 RI 包(仍然 `None`)。
 fn openjdk_platform() -> Option<(&'static str, &'static str)> {
-    if cfg!(all(windows, target_arch = "x86_64")) {
+    openjdk_platform_for(
+        cfg!(windows),
+        cfg!(target_os = "linux"),
+        process_arch(),
+    )
+}
+
+/// 平台 × 架构 → RI 包名段:判据全参数化,三平台 × 两架构的六个格子都能在本机
+/// 逐个断言(判据 4 的两两交叉)。RI 只发布 Windows/Linux x64 构建,
+/// macOS 与 aarch64 无包。
+pub(super) fn openjdk_platform_for(
+    windows: bool,
+    linux: bool,
+    arch: ProcessArch,
+) -> Option<(&'static str, &'static str)> {
+    if arch != ProcessArch::X64 {
+        return None;
+    }
+    if windows {
         Some(("windows-x64", "zip"))
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    } else if linux {
         Some(("linux-x64", "tar.gz"))
     } else {
         None

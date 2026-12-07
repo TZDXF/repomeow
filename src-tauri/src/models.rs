@@ -596,6 +596,27 @@ pub struct ToolchainRemoteVersion {
     pub tag: Option<String>,
 }
 
+/// 「关于」页的系统信息(get_system_info)。
+///
+/// 字段全为 `Option`:取不到就整行不渲染,不用空串去冒充一个值。非 macOS 上
+/// 全部为 `None`(整块由前端按 `isMacOS()` 隐藏),所以命令在三个平台上都能
+/// 用同一个签名注册。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemInfo {
+    /// `sw_vers -productVersion`(如 `27.3`)
+    pub product_version: Option<String>,
+    /// `sw_vers -buildVersion`(如 `26C5056a`)
+    pub build_version: Option<String>,
+    /// `uname -m`:内核给本进程报告的架构(Apple Silicon 原生 `arm64`,Rosetta 下 `x86_64`)
+    pub machine: Option<String>,
+    /// `sysctl -n sysctl.proc_translated`:`true` = 正被 Rosetta 翻译执行;
+    /// `None` = 未知(Intel 机器没这个键、命令失败或输出非 0/1)
+    pub proc_translated: Option<bool>,
+    /// `arch`:与 `uname -m` 同一件事的另一种来源,并列展示便于对照排障
+    pub arch: Option<String>,
+}
+
 /// 单个工具链工具的检测结果(detect_toolchains)
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolchainStatus {

@@ -6,9 +6,11 @@ use super::builds::java_builds_from_files;
 use super::detection::{check_jdk, detect_jdks_blocking, java_bin, jdk_home, parse_java_version};
 use super::install::{extract_zip, move_dir};
 use super::remote::{
-    is_zulu_jdk_zip, list_adoptium_releases, list_openjdk_releases, list_zulu_releases,
-    openjdk_file_name, zulu_version_label,
+    adoptium_arch_for, is_zulu_jdk_zip, list_adoptium_releases, list_openjdk_releases,
+    list_zulu_releases, openjdk_file_name, openjdk_platform_for, zulu_arch_for,
+    zulu_version_label,
 };
+use crate::commands::toolchain::ProcessArch;
 use crate::error::ErrorCode;
 use crate::models::{JavaBuildTool, JdkVendor};
 
@@ -407,6 +409,57 @@ fn lists_openjdk_releases_newest_first() {
             .iter()
             .all(|r| r.version.starts_with(&format!("{}+", r.major))));
     }
+}
+
+/// 判据 3 / 4:平台与架构**参数化**后,六个「平台 × 架构」格子都能在本机断言,
+/// 不需要到 CI 的对应平台才暴露。两两交叉(反向防串台)+ 正向指纹齐全(防残缺)。
+///
+/// 这条用例是这轮把 `cfg!(all(windows, target_arch = ...))` 换成
+/// `openjdk_platform_for(windows, linux, arch)` 的直接理由:原写法在 macOS 开发机上
+/// 只能跑 `None` 那一支,「Windows 分支错写 linux-x64」这种缺陷本地全绿。
+#[test]
+fn openjdk_platform_covers_every_platform_and_arch() {
+    // 正向指纹:每种支持组合的包名段 + 扩展名
+    assert_eq!(
+        openjdk_platform_for(true, false, ProcessArch::X64),
+        Some(("windows-x64", "zip"))
+    );
+    assert_eq!(
+        openjdk_platform_for(false, true, ProcessArch::X64),
+        Some(("linux-x64", "tar.gz"))
+    );
+    // 两两交叉:Windows 不得拿到 linux 段,Linux 不得拿到 windows 段
+    assert_ne!(
+        openjdk_platform_for(true, false, ProcessArch::X64),
+        openjdk_platform_for(false, true, ProcessArch::X64)
+    );
+    // aarch64 在**任何**平台都没有 RI 包(macOS 的 arm64 与 Linux 的 arm64 同结论)
+    for (windows, linux) in [(true, false), (false, true), (false, false)] {
+        assert_eq!(openjdk_platform_for(windows, linux, ProcessArch::Arm64), None);
+        // macOS(两个 bool 都为 false)在 x64 下也没有 RI 包
+        if !windows && !linux {
+            assert_eq!(openjdk_platform_for(windows, linux, ProcessArch::X64), None);
+        }
+    }
+}
+
+/// Adoptium / Zulu 的架构段:两种 `ProcessArch` 各自的取值都是**自己那一个**,
+/// 且两者的映射不能颠倒(Rosetta 下拿错架构的包 = 装完跑不起来)。
+#[test]
+fn adoptium_and_zulu_arch_segments_do_not_swallow_each_other() {
+    assert_eq!(adoptium_arch_for(ProcessArch::Arm64), "aarch64");
+    assert_eq!(adoptium_arch_for(ProcessArch::X64), "x64");
+    assert_eq!(zulu_arch_for(ProcessArch::Arm64), "aarch64");
+    assert_eq!(zulu_arch_for(ProcessArch::X64), "x64");
+    // 反向:arm64 的取值不能是 x64 的取值(两家 API 的拼写一致,交叉断言仍成立)
+    assert_ne!(
+        adoptium_arch_for(ProcessArch::Arm64),
+        adoptium_arch_for(ProcessArch::X64)
+    );
+    assert_ne!(
+        zulu_arch_for(ProcessArch::Arm64),
+        zulu_arch_for(ProcessArch::X64)
+    );
 }
 
 /// #11 macOS 收尾:Adoptium/Zulu 的 mac 资产是 `.jdk` bundle 布局,

@@ -10,6 +10,8 @@ mod process;
 mod python;
 mod remote;
 mod rust;
+/// 只读系统信息(「关于」页)与运行期架构判定
+mod sysinfo;
 mod update_check;
 mod version;
 #[cfg(windows)]
@@ -23,7 +25,7 @@ use crate::commands::open::spawn_terminal;
 use crate::commands::open::spawn_terminal_with_env;
 use crate::commands::open::ShellKind;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::models::{ToolchainRemoteVersion, ToolchainStatus, ToolchainUpdateInfo};
+use crate::models::{SystemInfo, ToolchainRemoteVersion, ToolchainStatus, ToolchainUpdateInfo};
 
 use detect::{detect_toolchains_blocking, TOOLS};
 use operation::{resolve_op, unsupported};
@@ -35,12 +37,26 @@ pub(crate) use process::warm_startup;
 pub(crate) use process::{apply_child_path, apply_child_path_tokio};
 use process::{classify_source, cli_hits_on_path, display_path, user_home_path};
 use remote::list_toolchain_versions_blocking;
+/// 运行期进程架构与唯一取值点:JDK 在线安装按它选包(Rosetta 下仍是 x86_64),
+/// 不是编译期 `target_arch`
+pub(crate) use sysinfo::{process_arch, ProcessArch};
 
 #[tauri::command]
 pub async fn detect_toolchains() -> AppResult<Vec<ToolchainStatus>> {
     tokio::task::spawn_blocking(detect_toolchains_blocking)
         .await
         .map_err(|error| AppError::coded(ErrorCode::IoError, error.to_string()))
+}
+
+/// 「关于」页的系统信息:macOS 版本 / 构建号、内核架构、是否跑在 Rosetta 下。
+///
+/// 非 macOS 上也注册(返回全空值):`tauri::generate_handler!` 不认 `#[cfg]`,
+/// 前端据 `isMacOS()` 决定是否渲染这块。
+#[tauri::command]
+pub async fn get_system_info() -> SystemInfo {
+    tokio::task::spawn_blocking(sysinfo::collect)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]

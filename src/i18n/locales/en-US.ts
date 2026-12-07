@@ -1831,6 +1831,8 @@ export default {
       versionLoading: "Loading versions...",
       versionEmpty: "No versions available",
       installTargetHint: "Downloads the archive and extracts it into ~/.jdks",
+      rosettaJdkHint:
+        "Running under Rosetta, so the x86_64 JDK is downloaded (the architecture must match the runtime). Performance is reduced; installing the native arm64 app is recommended.",
       installBtn: "Install",
       installing: "Installing...",
       downloading: "Downloading",
@@ -1982,6 +1984,16 @@ export default {
     about: {
       title: "About",
       description: "A local dev project manager",
+      productVersion: "OS version",
+      buildVersion: "Build",
+      machine: "Kernel arch",
+      arch: "arch reports",
+      /**
+       * Rosetta hint only shown when running translated: actionable (reinstall the
+       * native package), not just "performance is slower".
+       */
+      rosettaWarning:
+        "This process is running under Rosetta (kernel reports {machine}, not native arm64). Everything, including JDK installs, uses the x86_64 build and runs noticeably slower. Install an Apple Silicon (arm64) build of RepoMeow to get native performance.",
     },
     ai: {
       title: "AI integration",

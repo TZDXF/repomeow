@@ -307,6 +307,7 @@ pub fn run() {
             commands::java::list_remote_jdks,
             commands::java::install_jdk,
             commands::toolchain::detect_toolchains,
+            commands::toolchain::get_system_info,
             commands::toolchain::toolchain_op,
             commands::toolchain::list_toolchain_versions,
             commands::toolchain::check_toolchain_update,
