@@ -409,10 +409,11 @@ pub(super) const HOMEBREW_STATIC_PREFIXES: &[&str] = &["/opt/homebrew", "/usr/lo
 /// 调用方):静态 prefix 是猜的,卸载后残留的空目录最典型;PATH 那一跳虽然上游
 /// `cli_hits_on_path` 已经校验过,但判据放在这里才是结构性的。
 ///
-/// 无平台门控:`detect_one` 在每个平台都会遍历 `TOOLS`,所以本函数在 Windows 上
-/// 也有真实调用方(只是结果随后被 `hidden_on_platform` 剔除)——门控加在这里会
-/// 触发 `cannot find`,加在调用点又会是 dead_code。可执行判定由
-/// `brew_candidate_is_executable` 按平台给实现。
+/// 无平台门控:遍历 `TOOLS` 的是 `detect_toolchains_with`(`detect_one` 只拿已算好的
+/// 命中,不碰注册表),而 `detect_toolchains_on` 在每个平台都传 `tool_hits_on_path`,
+/// 所以本函数在 Windows 上也有真实调用方(只是结果随后被 `hidden_on_platform` 剔除)
+/// ——门控加在这里会触发 `cannot find`,加在调用点又会是 dead_code。
+/// 可执行判定由 `brew_candidate_is_executable` 按平台给实现。
 pub(super) fn brew_hit() -> Option<PathBuf> {
     let env_prefix = std::env::var_os(HOMEBREW_PREFIX_ENV).filter(|value| !value.is_empty());
     brew_hit_with(
@@ -463,8 +464,9 @@ pub(super) fn brew_hit_with(
 
 /// 静态 prefix → 候选可执行路径(纯函数,与真实 Environment 和文件系统都无关)。
 ///
-/// 无平台门控:`brew_hit` 在所有平台都调用它(`detect_one` 全量遍历 `TOOLS`),
-/// 加 `unix` 门控会让 Windows 那遍报 `cannot find`。
+/// 无平台门控:`brew_hit` 在所有平台都调用它,而 `brew_hit` 由 `tool_hits_on_path`
+/// 调用、后者又由 `detect_toolchains_with` 在**每个平台**遍历 `TOOLS` 时调用
+/// (`detect_one` 不碰注册表)。加 `unix` 门控会让 Windows 那遍报 `cannot find`。
 pub(super) fn static_brew_candidates(static_prefixes: &[&str]) -> Vec<PathBuf> {
     static_prefixes
         .iter()

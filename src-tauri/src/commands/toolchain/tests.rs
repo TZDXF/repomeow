@@ -1608,9 +1608,12 @@ fn brew_source_classification_uses_existing_brew_rules() {
 ///
 /// **它钉不住的东西(评审指出,已实测确认)**:把 `tool_hits_on_path` 的 brew 分派
 /// 删掉、退回纯 PATH 查找,本用例**照样绿** —— env 那一跳先赢,而 PATH 那一跳在
-/// 这台机器上也命中(见上,与进程 PATH 无关),两者分不开。要钉「brew 真的走
-/// `brew_hit`」得用可注入 `hits` 的用例,见
-/// `detect_toolchains_routes_brew_through_tool_hits_on_path`。
+/// 这台机器上也命中(见上,与进程 PATH 无关),两者分不开。
+///
+/// 钉住接线的是 `production_entry_routes_brew_through_homebrew_prefix`。
+/// **注意不要用「注入 `hits`」的做法去补这一跳**:`detect_toolchains_with` 的注入
+/// 会直接替换掉命中来源,因此绕过了 `tool_hits_on_path`,删掉分派照样绿 ——
+/// 我在写那条用例时先试的正是注入,实测抓不住才改成子进程 e2e。
 #[cfg(unix)]
 #[test]
 fn homebrew_prefix_wins_over_real_static_install() {
