@@ -1,8 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-#[cfg(any(target_os = "macos", test))]
-use crate::models::ToolchainHint;
 use crate::models::{ToolchainCaps, ToolchainKind, ToolchainStatus, ToolchainVersion};
 
 use super::operation::caps_for;
@@ -206,7 +204,7 @@ pub(super) fn detect_toolchains_with(
     }
     // 桩已判定为「不可用」:挂上与 xcode 同一份 hint 并清版本
     #[cfg(any(target_os = "macos", test))]
-    let git_stub = downgrade_git_stub(&mut statuses);
+    downgrade_git_stub(&mut statuses);
     let nvm_binary = statuses
         .iter()
         .any(|status| status.id == "nvm" && status.found);
@@ -263,20 +261,10 @@ pub(super) fn detect_toolchains_with(
             status.caps.can_list_remote = nvm_binary;
         }
     }
-    // 不可用的 git 不提供任何按钮:正确动作是 `xcode-select --install`(hint 已给出),
-    // 而 `brew install git` 在同一台机上同样要求 CLT,点「安装」只会再报一次错。
-    #[cfg(any(target_os = "macos", test))]
-    if git_stub.is_some() {
-        if let Some(status) = statuses.iter_mut().find(|status| status.id == "git") {
-            status.caps = ToolchainCaps {
-                can_install: false,
-                can_update: false,
-                can_uninstall: false,
-                can_switch: false,
-                can_list_remote: false,
-            };
-        }
-    }
+    // 「安装」按钮**保留**:降级后 found=false,`caps_for` 本身就给出 can_install=true
+    // (更新/卸载仍为 false,因为命中的是 standalone 来源、且卸载 app 自带 git 无意义)。
+    // 不额外清零的理由:`xcode-select --install` 是首选动作(hint 里已写明),但装完 CLT
+    // 后用户可能仍想装 brew 版 git;按钮留着让他自己决定,不该由我们替他关掉。
     retain_for_platform(platform, &mut statuses);
     statuses
 }
@@ -284,28 +272,34 @@ pub(super) fn detect_toolchains_with(
 /// 把「Apple 自带的桩 git」标为不可用(仅在 CLT / Xcode 不可用时)。
 ///
 /// 判据全在 `xcode::git_stub_hint` 里(命中路径 + xcode 结论),本函数只负责接线:
-/// 改 `found`、清版本、挂上与 xcode 同一份 hint。返回 `Some(hint)` 表示调用方还要把
-/// caps 清零。
+/// 改 `found`、清版本、挂上与 xcode 同一份 hint。
+///
+/// 不改 caps:降级后 `found=false`,后续 `caps_for` 自然给出「可安装」——这是用户明确
+/// 要求保留的入口,不要在这里替他关掉。
 ///
 /// 「完整 Xcode / 仅 CLT」两种状态在这里一律不动 —— 那两种机器上的 `/usr/bin/git`
 /// 是真 git,返回后 `found` 保持 true(**不得误伤**)。
 #[cfg(any(target_os = "macos", test))]
-pub(super) fn downgrade_git_stub(statuses: &mut [ToolchainStatus]) -> Option<ToolchainHint> {
+pub(super) fn downgrade_git_stub(statuses: &mut [ToolchainStatus]) {
     let xcode_hint = statuses
         .iter()
         .find(|status| status.id == "xcode")
         .and_then(|status| status.hint);
-    let hit = statuses
+    let Some(hit) = statuses
         .iter()
         .find(|status| status.id == "git")
-        .and_then(|status| status.path.clone())?;
-    let hint = super::xcode::git_stub_hint(&hit, xcode_hint)?;
+        .and_then(|status| status.path.clone())
+    else {
+        return;
+    };
+    let Some(hint) = super::xcode::git_stub_hint(&hit, xcode_hint) else {
+        return;
+    };
     if let Some(git) = statuses.iter_mut().find(|status| status.id == "git") {
         git.found = false;
         git.version = None;
         git.hint = Some(hint);
     }
-    Some(hint)
 }
 
 fn command_versions(

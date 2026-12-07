@@ -802,14 +802,12 @@ fn git_stub_is_downgraded_only_when_command_line_tools_are_unusable() {
                     },
                 },
             ];
-            let downgraded = downgrade_git_stub(&mut statuses);
-            (statuses, downgraded)
+            downgrade_git_stub(&mut statuses);
+            statuses
         };
 
     // ① 都没装:降级为不可用,并复用 XcodeMissing(前端就是同一组 xcodeHints 词条)
-    let (statuses, downgraded) =
-        statuses_with("/usr/bin/git", None, Some(ToolchainHint::XcodeMissing));
-    assert_eq!(downgraded, Some(ToolchainHint::XcodeMissing));
+    let statuses = statuses_with("/usr/bin/git", None, Some(ToolchainHint::XcodeMissing));
     let git = statuses.iter().find(|s| s.id == "git").unwrap();
     assert!(!git.found, "CLT 都没装时 git 不该再报「已安装」");
     assert!(git.version.is_none(), "不可用时不该留着探出来的版本号");
@@ -818,25 +816,25 @@ fn git_stub_is_downgraded_only_when_command_line_tools_are_unusable() {
     assert_eq!(git.path.as_deref(), Some("/usr/bin/git"));
 
     // ② 开发者目录陈旧(`DEVELOPER_DIR` 指向不存在路径的等价形态):同样不可用
-    let (statuses, downgraded) = statuses_with(
+    let statuses = statuses_with(
         "/usr/bin/git",
         Some("/nonexistent/xcode"),
         Some(ToolchainHint::XcodeDeveloperDirStale),
     );
-    assert_eq!(downgraded, Some(ToolchainHint::XcodeDeveloperDirStale));
-    assert!(!statuses.iter().find(|s| s.id == "git").unwrap().found);
+    let git = statuses.iter().find(|s| s.id == "git").unwrap();
+    assert!(!git.found);
+    assert_eq!(git.hint, Some(ToolchainHint::XcodeDeveloperDirStale));
 
     // ③ 完整 Xcode / 仅 CLT:「不得误伤」,found / 版本 / 无 hint 全部保持
     for hint in [
         ToolchainHint::XcodeFull,
         ToolchainHint::CommandLineToolsOnly,
     ] {
-        let (statuses, downgraded) = statuses_with(
+        let statuses = statuses_with(
             "/usr/bin/git",
             Some("/Applications/Xcode.app/Contents/Developer"),
             Some(hint),
         );
-        assert_eq!(downgraded, None, "{hint:?} 下 git 必须保持可用");
         let git = statuses.iter().find(|s| s.id == "git").unwrap();
         assert!(git.found, "{hint:?} 下 /usr/bin/git 是真 git,不该被降级");
         assert_eq!(git.version.as_deref(), Some("2.54.0"));
@@ -846,9 +844,10 @@ fn git_stub_is_downgraded_only_when_command_line_tools_are_unusable() {
 
     // ④ brew / 用户自装的 git 是真二进制:即使 CLT 都没装也照常可用
     for path in ["/opt/homebrew/bin/git", "/usr/local/bin/git"] {
-        let (statuses, downgraded) = statuses_with(path, None, Some(ToolchainHint::XcodeMissing));
-        assert_eq!(downgraded, None, "{path} 不是 Apple 自带的桩");
-        assert!(statuses.iter().find(|s| s.id == "git").unwrap().found);
+        let statuses = statuses_with(path, None, Some(ToolchainHint::XcodeMissing));
+        let git = statuses.iter().find(|s| s.id == "git").unwrap();
+        assert!(git.found, "{path} 不是 Apple 自带的桩,不该降级");
+        assert!(git.hint.is_none(), "{path} 不该带降级说明");
     }
 }
 
@@ -928,13 +927,19 @@ fn detect_pipeline_downgrades_apple_stub_git_and_respects_tools_availability() {
         "桩 git 不该被探测,实际探测了 {:?}",
         probed.borrow()
     );
+    // 「安装」**保留**(用户明确要求):降级后 found=false,`caps_for` 本身就给
+    // can_install=true。更新/卸载/版本切换仍为 false —— standalone 来源不可管理,
+    // 且卸载 app 自带的 git 本身无意义。
     assert!(
-        !git.caps.can_install
-            && !git.caps.can_update
+        git.caps.can_install,
+        "不可用的 git 仍应保留「安装」入口(装完 CLT 后可再装 brew 版 git)"
+    );
+    assert!(
+        !git.caps.can_update
             && !git.caps.can_uninstall
             && !git.caps.can_switch
             && !git.caps.can_list_remote,
-        "不可用的 git 不该给任何按钮(caps={:?})",
+        "不可用的 git 不该给更新/卸载/版本切换(caps={:?})",
         (
             git.caps.can_install,
             git.caps.can_update,
@@ -987,6 +992,9 @@ fn detect_pipeline_downgrades_apple_stub_git_and_respects_tools_availability() {
         let git = statuses.iter().find(|s| s.id == "git").unwrap();
         assert!(git.found, "{path} 是真二进制,CLT 都没装也不该被判为不可用");
         assert!(git.hint.is_none(), "{path} 不该带 xcode 的降级说明");
+        // 已装就不该再给「安装」:这把「保留安装」限定在**不可用**那一支,
+        // 防止改坏成「任何 git 都给安装」
+        assert!(!git.caps.can_install, "{path} 已装,不该有「安装」");
     }
 }
 
