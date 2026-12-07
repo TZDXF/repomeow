@@ -502,8 +502,11 @@ mod tests {
     /// 所以「真跑会挂 240s」那个经验不适用于这条路径 ——
     /// 240s 只出现在「Terminal/iTerm + 命令」那条真的会发 AppleEvent 的分支。
     ///
-    /// 它同时钉住**次序**:若 Warp 带命令时走了「只开目录」,返回值就是
-    /// `Ok(())`,断言直接红。
+    /// 它同时钉住**次序**,但**不是靠 `is_err`**:若实现退化,会走「只开目录」,
+    /// 而 `open -a` 在应用未安装时返回非零(实测 exit 1),于是得到的是
+    /// `Err("open -a Warp exited with ...")` —— `is_err` 单凭它就能满足,
+    /// **抓不到退化**。真正的判据是下面那条「错误内容必须是『不支持执行命令』」
+    /// 的断言(函数体内有实测说明)。
     #[cfg(target_os = "macos")]
     #[test]
     fn unsupported_app_with_command_errors_instead_of_opening_dir() {
