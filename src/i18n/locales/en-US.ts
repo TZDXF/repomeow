@@ -161,7 +161,7 @@ export default {
     account_token_invalid:
       "Token is invalid or expired. Please go to Settings → Accounts to update the token.",
     gh_cli_not_found:
-      "GitHub CLI (gh) not found. Install gh or make sure it is at /opt/homebrew/bin or /usr/local/bin",
+      "GitHub CLI (gh) not found. Install gh or make sure its install directory is on PATH",
     gh_cli_spawn_failed: "Failed to start gh",
     gh_cli_not_logged_in:
       "gh was found but is not logged in (or its token expired). Run gh auth login in a terminal",
@@ -2134,7 +2134,7 @@ export default {
       ghOrganizationsEmpty: "(no organizations)",
       ghNotInstalled: "gh is not installed",
       ghNotInstalledHint:
-        "gh was not found at /opt/homebrew/bin, /usr/local/bin, /usr/bin or on PATH. Install with: brew install gh",
+        "gh was not found in the usual install locations or on PATH. Check the paths shown below, or run gh --version to verify",
       ghLoggedOutHint:
         "gh is installed but not logged in. Run gh auth login in a terminal, then click Probe again",
       ghFailedHint: "gh call failed. Check the output of `gh api user` in a terminal",
