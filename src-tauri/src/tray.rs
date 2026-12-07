@@ -333,8 +333,61 @@ pub(crate) fn setup(app: &App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// macOS 上「Dock 图标点击 → 恢复主窗口并聚焦」的接线入口。
+///
+/// 点击 Dock 图标时 AppKit 走的是 NSApplicationDelegate 的
+/// `applicationShouldHandleReopen:hasVisibleWindows:`，Tauri 把它转成 `RunEvent::Reopen`。
+/// 这是与「托盘单击/双击」「标题栏双击」「二次启动 single-instance」都不同的一条事件，`lib.rs`
+/// 的事件循环回调必须显式接上它，否则点击 Dock 图标在整个应用里没有任何响应。
+///
+/// 入参 `has_visible_windows` 是事件自带的真实值，**从 `RunEvent::Reopen` 逐层传到**
+/// [`plan_macos_reopen`] 并被**有意忽略**——它不是「要不要恢复」的依据（原因见该函数注释）。
+/// 把它一路传进来（而不是在 `lib.rs` 分支里提前卖掉、或干脆不接）是为了让
+/// 「该值无论 true/false 都必须恢复」这条不变式能钉在**生产决策点**上；
+/// 否则只会在一个不吃任何输入的内部常量上断言，那是假守卫（质检 P2）。
+/// 其他平台没有该事件（macOS 专属），Windows/Linux 的 Dock/任务栏激活由系统自行还原窗口。
+#[cfg(target_os = "macos")]
+pub(crate) fn handle_macos_reopen(app: &tauri::AppHandle, has_visible_windows: bool) {
+    if plan_macos_reopen(has_visible_windows) {
+        show_main_window(app, None);
+    }
+}
+
+/// 决定 `RunEvent::Reopen` 要不要还原主窗口。
+///
+/// 返回 `true` 表示「还原并聚焦主窗口」(与托盘双击 / 菜单「显示主窗口」同一路径)。
+///
+/// ## `has_visible_windows` 是被**有意忽略**的
+///
+/// 该参数取自 `RunEvent::Reopen { has_visible_windows }`，语义是「NSApplication 是否找到
+/// **任何**可见窗口」——全应用口径，不是「主窗口自身是否可见」。托盘迷你弹窗
+/// (`TRAY_POPUP_LABEL`：`always_on_top` / `skip_taskbar` 的独立顶层窗口)开着时它为 true，
+/// 而主窗口仍可能是 red-close `hide()` 后的隐藏态。若拿它做「要不要恢复」的门，
+/// 「弹窗开着 + 主窗口隐藏 + 点 Dock 图标」这一支就会依旧无响应——
+/// 而那恰好是本次缺陷最容易漏掉的一条路径。
+///
+/// 所以这里**接收但故意不使用**，并由 `macos_reopen_ignores_has_visible_windows`
+/// 穷举 true/false 两端钉住「两个取值都必须恢复」。参数留着（而不是删掉）正是为了让
+/// 「不得据此门控」这件事可断言、可枚举。
+///
+/// `cfg(any(target_os = "macos", test))`：本函数唯一的调用点 `handle_macos_reopen`
+/// 是 macOS 专属（`RunEvent::Reopen` 在 Tauri 里只有 macOS 变体），所以非 macOS 的
+/// **非测试**构建里它无任何可达路径：留着会被 `dead_code` 点名，而 Windows job 的
+/// `clippy --all-targets -- -D warnings` 会把该警告打成 error（实测红过）。
+/// 保留 `test` 一侧让非 macOS 的 lib-test 仍能编译并跑这条用例（用例本身平台无关）。
+#[cfg(any(target_os = "macos", test))]
+fn plan_macos_reopen(has_visible_windows: bool) -> bool {
+    // 显式声明「参数有意未用」：写成 `let _ = …` 而不是删参数，
+    // 既过 clippy 的未使用检查，也不让读者以为这里漏了一行逻辑。
+    let _ = has_visible_windows;
+    true
+}
+
 /// 显示并聚焦主窗口;带 project_id 时通知前端跳转项目详情页。
-pub(crate) fn show_main_window(app: &AppHandle, project_id: Option<i64>) {
+///
+/// 泛型化到 `R: Runtime` 是为了让恢复主窗口这条路径能被 `tauri::test::MockRuntime`
+/// 直接驱动断言(Dock 点击 / 托盘双击 / 菜单项共用它)。
+pub(crate) fn show_main_window<R: tauri::Runtime>(app: &AppHandle<R>, project_id: Option<i64>) {
     hide_popup(app);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
@@ -347,7 +400,7 @@ pub(crate) fn show_main_window(app: &AppHandle, project_id: Option<i64>) {
 }
 
 /// 隐藏迷你弹窗(窗口保留以便下次快速显示)。
-pub(crate) fn hide_popup(app: &AppHandle) {
+pub(crate) fn hide_popup<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(TRAY_POPUP_LABEL) {
         let _ = window.hide();
     }
@@ -661,6 +714,99 @@ mod tests {
         assert_eq!(
             classify_left_click(10_800, 0, 10_000, window),
             LeftClickKind::Single
+        );
+    }
+
+    // ---- Dock 图标点击恢复主窗口(TZD-201) ----
+
+    /// `has_visible_windows` **必须被忽略**:true / false 两个取值都要还原主窗口。
+    ///
+    /// 这条是质检 P2 的直接判据。`has_visible_windows` 的语义是「NSApplication 是否找到
+    /// **任何**可见窗口」(全应用口径),而托盘迷你弹窗是独立顶层窗口——它开着时该值为
+    /// true 而主窗口仍可能隐藏。若拿它做门,「弹窗开着 + 主窗口隐藏 + 点 Dock」依旧无响应。
+    ///
+    /// 穷举 true/false(而不是只测一个)才是「该值不参与决策」的可判据:
+    /// 写成 `if has_visible_windows { false } else { true }` 会让 true 那半变红,
+    /// 写成 `has_visible_windows` 直接返回会让 false 那半变红。
+    ///
+    /// 注意这条的守护强度来自「参数真的从 `RunEvent::Reopen` 传下来」:
+    /// `handle_macos_reopen(app, has_visible_windows)` 是唯一生产调用点,因此
+    /// 在 `lib.rs` 的 Reopen 分支里加 `if has_visible_windows { 不恢复 }` 这类门时,
+    /// 真实取值就进不来,接线钉会同时变红(见 delivery 的变异证据)。
+    #[test]
+    fn macos_reopen_ignores_has_visible_windows() {
+        for has_visible_windows in [false, true] {
+            assert!(
+                plan_macos_reopen(has_visible_windows),
+                "has_visible_windows={has_visible_windows} 时仍必须还原主窗口:"
+            );
+        }
+    }
+
+    /// 接线钉:`lib.rs` 的事件循环回调必须真的把 `RunEvent::Reopen` 接进来、
+    /// **把事件自带的 `has_visible_windows` 原样传下来**、且这个回调必须真被
+    /// `.run(...)` 挂上去。
+    ///
+    /// 纯函数用例只证明「该还原」,不证明「真接上了」——两者是两件事。这里用
+    /// 源码级断言钉住 `lib.rs`(同仓库 `java/tests.rs` 与 `mac_terminal.rs` 的接线钉做法):
+    /// 事件处理必须用 `match` 分派(单分支 `if let Exit` 无法容纳 Dock 事件),
+    /// `RunEvent::Reopen` 分支的处置必须是调 tray 的恢复入口并传下该值,
+    /// 且这个函数被 `.run()` 引用。
+    #[test]
+    fn run_event_loop_wires_reopen_to_restore() {
+        // 注释里就写着 `RunEvent::Reopen` 这几个字,全文 contains 在真接线被删掉后
+        // 仍会通过(java/tests.rs 踩过这个坑),所以先滤掉注释行。
+        let code: String = include_str!("lib.rs")
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        // ① 事件处理函数本体:收窄到 `fn handle_run_event(` 之后,避免别处的
+        //    (如 setup 里)字符让它误过。
+        let body = code
+            .split("fn handle_run_event(")
+            .nth(1)
+            .expect("lib.rs 应当有 handle_run_event(app_handle, event) 作为事件处理入口");
+
+        assert!(
+            body.contains("tauri::RunEvent::Reopen {"),
+            "事件处理必须分派 RunEvent::Reopen(Dock 点击/LaunchServices 重新激活): {body}"
+        );
+        // 事件自带的 `has_visible_windows` 必须被**绑出来并传给** tray 层:
+        // 若改成 `Reopen { .. } => tray::handle_macos_reopen(app_handle, false)`
+        // (在分支里提前卖掉该值),tray 层的函数仍会绿——那是假接线。
+        // 空白归一(去掉所有空白字符)后再断言,只比「符号序列」,不依赖换行缩进。
+        let flat: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        assert!(
+            flat.contains("has_visible_windows"),
+            "Reopen 分支必须把事件自带的 has_visible_windows 绑出来,不得写成 `..`: {body}"
+        );
+        assert!(
+            flat.contains("tray::handle_macos_reopen(app_handle,has_visible_windows)"),
+            "Reopen 分支必须把 has_visible_windows 原样传给 tray::handle_macos_reopen \
+             (不得在分支里提前卖掉、或用固定值): {body}"
+        );
+        // 回归守护一:不得在**真实决策点**上加 `has_visible_windows` 门。
+        // 这是质检 P2 指出的坑——加在这里时用户最需要的「弹窗开着 + 主窗口隐藏」这支失效。
+        assert!(
+            !flat.contains("ifhas_visible_windows"),
+            "不得在 lib.rs 的 Reopen 分支用 has_visible_windows 做门(应原样传给 tray 层并在那里有意忽略): {body}"
+        );
+        // 回归守护二:不得退回「单分支 if let Exit」的写法——那种写法里 Reopen
+        // 根本无处可落,正是本次缺陷的形态。
+        assert!(
+            !body.contains("if let tauri::RunEvent::Exit ="),
+            "事件处理必须用 match 分派,不能退回 `if let RunEvent::Exit`(后者会漏掉 Reopen): {body}"
+        );
+
+        // ② 挂载点:写好了却忘记接到 `.run()` 上,用户侧同样没有任何响应,
+        //    所以「事件处理函数存在」与「它被注册为事件循环回调」需分开断言。
+        //    空白字符先归一,避免因格式调整(换行缩进)误红。
+        let squeezed: String = code.split_whitespace().collect();
+        assert!(
+            squeezed.contains(".run(handle_run_event)"),
+            "handle_run_event 必须真的被 .run(...) 注册为事件循环回调,否则写对了也不生效"
         );
     }
 }
