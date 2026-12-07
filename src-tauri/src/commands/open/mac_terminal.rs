@@ -14,11 +14,12 @@
 //! 副作用是首次使用时系统会弹「RepoMeow 想控制 Terminal」的授权框,这是 macOS
 //! 的既定行为;UI 里有说明(见 `settings.terminal.macPermissionHint`)。
 
-/// 只被 `spawn_with_app` 与 `open_dir_with_app` 使用,两者都只挂
-/// `target_os = "macos"`(不带 `test`),故这里也不带 `test` ——
-/// 带 `test` 时 Windows 的 `--lib --tests` 那一遍会报 unused import
-/// (那一遍里这两个函数已被裁掉,而导入还在)。
-#[cfg(target_os = "macos")]
+/// 被 `spawn_with_app` 与 `open_dir_with_app` 使用,两者都是
+/// `#[cfg(any(target_os = "macos", test))]`,所以这份导入必须**同门控** ——
+/// 只挂 `target_os = "macos"` 会在 Windows 的 `--lib --tests` 那一遍
+/// (test 恒真、macos 为假)让函数被编进来却找不到类型,报
+/// `cannot find type AppResult/AppError/ErrorCode in this scope`。
+#[cfg(any(target_os = "macos", test))]
 use crate::error::{AppError, AppResult, ErrorCode};
 
 /// 可选终端应用。`Terminal` 是 macOS 自带、恒可用;其余按 bundle 是否存在判断。
@@ -190,7 +191,7 @@ pub(crate) fn build_osascript_source(
 }
 
 /// 用 `open -a <app> <dir>` 只打开目录(不执行命令)。
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", test))]
 fn open_dir_with_app(app: MacTerminalApp, path: &str) -> AppResult<()> {
     let status = std::process::Command::new("open")
         .args(["-a", app.script_name(), path])
