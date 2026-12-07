@@ -170,17 +170,9 @@ fn gh_on_path() -> Option<PathBuf> {
 
 /// 取登录 shell 的 PATH(单独成一个函数,让「接线有没有被删」这件事能被用例钉住:
 /// 直接把 `None` 写在 `gh_on_path` 里时,删掉这行只是让搜索面变小,测试不会红)。
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 pub(super) fn shell_path_for_gh() -> Option<String> {
-    #[cfg(target_os = "macos")]
-    {
-        crate::commands::toolchain::macos_child_path()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        // 非 macOS 没有登录 shell 探测,保持只看继承 PATH(等价于原来的行为)
-        None
-    }
+    crate::commands::toolchain::macos_child_path()
 }
 
 /// 把「登录 shell PATH」与「进程继承 PATH」合成一次查找用的 PATH 值。
