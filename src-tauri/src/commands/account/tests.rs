@@ -297,6 +297,44 @@ fn gh_search_path_puts_shell_before_inherited() {
     );
 }
 
+/// 拼 PATH 失败时的兜底方向必须是**退回继承 PATH**,不能是空串。
+///
+/// `merge_gh_search_path` 里这条分支不可达(输入全来自 `split_paths`,而它
+/// 按分隔符切分,不可能产出含分隔符的 path 段)。但「不可达」不等于「方向可以随便写」:
+/// 一旦可达,`unwrap_or_default()` 会让整份 PATH 变成 `""` —— 搜索面归零、
+/// 完全找不到 gh;而 `unwrap_or_else(|_| inherited)` 只是「不叠加登录 shell PATH」,
+/// 与改动前行为一致,工具仍可用。
+///
+/// 这里用一个**含平台分隔符**的 `PathBuf` 直接构造 `Err`(`split_paths` 走不到这种值,
+/// 所以此用例反过来也钉住了「正常路径上 `join_paths` 不会因输入而 `Err`」)。
+#[test]
+fn gh_search_path_join_failure_falls_back_to_inherited_path() {
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    // 一个 path 段自身含分隔符 → `join_paths` 必 `Err`
+    let poisoned: Vec<std::path::PathBuf> =
+        vec![std::path::PathBuf::from(format!("/opt/brew{sep}bin"))];
+    assert!(
+        std::env::join_paths(&poisoned).is_err(),
+        "前置不成立:`join_paths` 本应对含分隔符的 path 段返回 Err"
+    );
+
+    let inherited = {
+        std::env::join_paths([std::path::Path::new("/usr/bin")])
+            .expect("join_paths")
+            .to_string_lossy()
+            .into_owned()
+    };
+    let fallback = gh::join_search_dirs(&poisoned, &inherited);
+    assert_eq!(
+        fallback, inherited,
+        "拼失败时必须退回继承 PATH(空串会让搜索面归零、完全找不到 gh)"
+    );
+    assert!(
+        !fallback.is_empty(),
+        "兜底结果不能是空串:登录 shell PATH 叠加失败不该把 gh 彻底搞没"
+    );
+}
+
 /// 真的会按可执行名逐个目录查(而不是只看第一个目录 / 只看 PATH 整串)。
 #[test]
 fn gh_on_path_with_finds_binary_in_any_directory() {

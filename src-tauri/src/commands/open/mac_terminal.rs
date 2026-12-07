@@ -64,8 +64,12 @@ impl MacTerminalApp {
         }
     }
 
-    /// 允许探测的 bundle 路径(绝对路径,存在即视为已安装)。
-    /// Terminal 恒在 `/System/Applications/Utilities/Terminal.app`。
+    /// **系统级** bundle 路径(`/Applications` 那一份)。Terminal 恒在
+    /// `/System/Applications/Utilities/Terminal.app`。
+    ///
+    /// 只有这一个路径**不足以**判定「装了没装」:实际执行走 `open -a`(即
+    /// LaunchServices),它同时认每用户目录 `~/Applications`。所以判定一律用
+    /// `bundle_candidates` / `is_available`,本方法是其中第一候选。
     pub(crate) fn bundle_path(self) -> &'static str {
         match self {
             Self::Terminal => "/System/Applications/Utilities/Terminal.app",
@@ -75,14 +79,70 @@ impl MacTerminalApp {
         }
     }
 
+    /// bundle 文件名(`~/Applications` 里与系统级同名)。Terminal 是系统自带、
+    /// 不在每用户目录里,故返回 `None`。
+    ///
+    /// 只门控给 macOS:非 macOS 上 `bundle_candidates` 不构造每用户候选,
+    /// 留着它在 Windows 的 `--lib` 那一遍就是 `dead_code`。
+    #[cfg(target_os = "macos")]
+    fn bundle_name(self) -> Option<&'static str> {
+        match self {
+            Self::Terminal => None,
+            Self::Iterm => Some("iTerm.app"),
+            Self::Warp => Some("Warp.app"),
+            Self::Ghostty => Some("Ghostty.app"),
+        }
+    }
+
+    /// 探测用的 bundle 候选目录:系统级 `/Applications` 在前,每用户
+    /// `~/Applications` 在后。
+    ///
+    /// 为什么必须有第二个候选:`open -a` 走 LaunchServices,**两个目录都认**,
+    /// 而这里原先把判定写成硬编码 `/Applications/<App>.app`。于是把
+    /// Warp / iTerm / Ghostty 装在 `~/Applications`(macOS 标准的每用户应用目录)
+    /// 的用户会被判成「未安装」,`resolve_app` 再静默回退 Terminal —— 不崩,但
+    /// 「装了却用不上,也看不出原因」。`home` 由调用方注入(测试可造临时 home,
+    /// 不必在真机上装应用)。
+    pub(crate) fn bundle_candidates(
+        self,
+        home: Option<&std::path::Path>,
+    ) -> Vec<std::path::PathBuf> {
+        let mut out = vec![std::path::PathBuf::from(self.bundle_path())];
+        #[cfg(target_os = "macos")]
+        if let (Some(name), Some(user)) = (self.bundle_name(), home) {
+            out.push(user.join("Applications").join(name));
+        }
+        // 非 macOS 上没有「每用户 Applications」这个概念,候选只有系统级那一份
+        // (`open -a` 也不存在);参数保留是为了让判定逻辑与平台无关。
+        #[cfg(not(target_os = "macos"))]
+        let _ = home;
+        out
+    }
+
     /// 该应用是否已安装。Terminal 是系统自带,不依赖磁盘探测 ——
     /// 即使探测因权限失败也应当可用,否则用户会看到一个「全都不可用」的设置页。
     pub(crate) fn is_available(self) -> bool {
+        self.is_available_with(home_dir().as_deref())
+    }
+
+    /// 可注入 home 的可用性判定(测试用临时 home 覆盖「只装在 `~/Applications`」).
+    pub(crate) fn is_available_with(self, home: Option<&std::path::Path>) -> bool {
         match self {
             Self::Terminal => true,
-            other => std::path::Path::new(other.bundle_path()).exists(),
+            other => other.bundle_candidates(home).iter().any(|p| p.exists()),
         }
     }
+}
+
+/// 用户主目录(取 `~/Applications` 用)。拿不到时 `bundle_candidates` 只剩系统级候选,
+/// 判定行为与改动前一致(不误报「装了」)。
+fn home_dir() -> Option<std::path::PathBuf> {
+    for var in ["HOME", "USERPROFILE"] {
+        if let Some(value) = std::env::var_os(var).filter(|v| !v.is_empty()) {
+            return Some(std::path::PathBuf::from(value));
+        }
+    }
+    None
 }
 
 /// 各终端应用的可用性(设置页展示用)。
@@ -335,6 +395,68 @@ mod tests {
         );
     }
 
+    /// `~/Applications` 里的应用必须被判「已安装」—— 否则「装了却用不上,
+    /// 也看不出原因」:设置页显示未安装,`resolve_app` 静默回退 Terminal。
+    ///
+    /// `open -a` 走 LaunchServices,系统级与每用户两个目录都认;而
+    /// `bundle_path()` 原先只有硬编码的 `/Applications/<App>.app`。
+    /// 这里用临时 home 造一个 bundle,**不依赖真机装了哪个终端应用**。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn user_applications_dir_counts_as_installed() {
+        use std::path::PathBuf;
+
+        let home = std::env::temp_dir().join(format!(
+            "repomeow-terminal-home-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(home.join("Applications")).unwrap();
+        // 用一个系统级目录里**一定没有**的名字,避免真机干扰断言的归属
+        let bundle = home.join("Applications").join("Warp.app");
+        std::fs::create_dir_all(&bundle).unwrap();
+
+        // 前置:系统级那一份不存在(否则这条用例会被系统级命中而假绿)
+        let system_level = PathBuf::from(MacTerminalApp::Warp.bundle_path());
+        assert!(
+            !system_level.exists(),
+            "本机 `/Applications/Warp.app` 存在,这条用例无法区分命中来源: {system_level:?}"
+        );
+
+        // 候选顺序:系统级在前、每用户在后(与 `open -a` 的查找语义一致)
+        let candidates = MacTerminalApp::Warp.bundle_candidates(Some(&home));
+        assert_eq!(
+            candidates.first().map(|p| p.as_path()),
+            Some(system_level.as_path()),
+            "系统级候选必须在最前: {candidates:?}"
+        );
+        assert_eq!(
+            candidates.last().map(|p| p.as_path()),
+            Some(bundle.as_path()),
+            "`~/Applications` 候选必须在列表里(带注入的 home 前缀): {candidates:?}"
+        );
+
+        // 核心断言:只装在 `~/Applications` 也算已安装
+        assert!(
+            MacTerminalApp::Warp.is_available_with(Some(&home)),
+            "只装在 ~/Applications 时必须判为已安装(否则设置页显示未安装、resolve 静默回退)"
+        );
+        // 反方向:换一个**没有** Applications/Warp.app 的 home → 仍判未安装
+        // (不能变成「什么都算装了」;也不能被上面那个临时 home 误命中)
+        let other_home = home.join("other-home");
+        std::fs::create_dir_all(&other_home).unwrap();
+        assert!(
+            !MacTerminalApp::Warp.is_available_with(Some(&other_home)),
+            "home 里没有 Applications/Warp.app 时必须判未安装"
+        );
+        // 顺带:没有 Applications 子目录的 home 也不得误报(探测要容错)
+        assert!(!MacTerminalApp::Warp.is_available_with(None));
+        // Terminal 是系统自带,与 home 无关
+        assert!(MacTerminalApp::Terminal.is_available_with(Some(&other_home)));
+
+        std::fs::remove_dir_all(home).ok();
+    }
+
     /// 装了 iTerm 但设置项指向不存在时,仍回退 Terminal(而不是报错)
     #[test]
     fn resolve_falls_back_when_app_not_installed() {
@@ -539,7 +661,8 @@ mod tests {
             // 必须是**「不支持在脚本里执行命令」**那条错误,而不是 `open -a`
             // 失败之类别的 Err —— 后者说明它走了降级路径。
             //
-            // **这条消息断言才是真正的爪子,`is_err` 不是。** 实测(macOS,Warp 未安装):
+            // **这条消息断言是唯一稳定的爪子**(`is_err` 只在装了该应用的机器上
+            // 才会红,见上方 doc 的两分支说明)。以下是**未装**机器的实测:
             //   $ open -a Warp /tmp ; echo exit=$?   →   exit=1
             //   stderr: Unable to find application named 'Warp'
             // 也就是说,若实现退化成「无条件 return open_dir_with_app(...)」,
