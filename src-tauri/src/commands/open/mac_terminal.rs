@@ -191,7 +191,18 @@ pub(crate) fn build_osascript_source(
 }
 
 /// 用 `open -a <app> <dir>` 只打开目录(不执行命令)。
-#[cfg(any(target_os = "macos", test))]
+///
+/// **门控只挂 `target_os = "macos"`(不带 `test`)**。这一处我按「顺手统一」加了
+/// `test`,CI 立刻红:`open_dir_with_app` 的唯一调用方是 macOS 的
+/// `spawn_with_app`,测试并不调用它(那条用例断言的是源码字符串),于是
+/// Windows 的 `--lib --tests` 那一遍(测试存在、macos 为假)把它编进来却没有
+/// 任何调用方,报 `function open_dir_with_app is never used`。
+///
+/// 判据是「**谁会调用**,不是它属于哪个平台」:测试要调用 → 必须带 `test`
+/// (`describe_osascript_failure` 属于这种);测试不调用、只有平台代码调用 →
+/// 不能带 `test`(本函数与 `spawn_with_app` 属于这种)。这也纠正了我上一条回帖
+/// 里「顺手把这类坑一次性清掉」的说法 —— 不能一刀切。
+#[cfg(target_os = "macos")]
 fn open_dir_with_app(app: MacTerminalApp, path: &str) -> AppResult<()> {
     let status = std::process::Command::new("open")
         .args(["-a", app.script_name(), path])
