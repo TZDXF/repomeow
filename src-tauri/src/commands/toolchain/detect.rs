@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+#[cfg(any(target_os = "macos", test))]
+use crate::models::ToolchainHint;
 use crate::models::{ToolchainCaps, ToolchainKind, ToolchainStatus, ToolchainVersion};
 
 use super::operation::caps_for;
@@ -140,15 +142,71 @@ pub(super) fn detect_toolchains_blocking() -> Vec<ToolchainStatus> {
 /// `TOOLS` 注册表保持全量(nvm/fnm 等联动与 `toolchain_op` 的工具校验都依赖它),
 /// 只在产出结果前按平台剔除未安装的 .NET / PowerShell 7。
 pub(super) fn detect_toolchains_on(platform: Platform) -> Vec<ToolchainStatus> {
+    // 生产接线:真实 PATH 命中 + 真实 `--version` 探测 + 真实 xcode 探测
+    detect_toolchains_with(
+        platform,
+        cli_hits_on_path,
+        |spec, exe| probe_version(exe, spec.version_args),
+        super::xcode::detect_xcode_status(platform),
+    )
+}
+
+/// 同上,但「PATH 命中」「版本探测」「xcode 结论」三者都作为参数传入。
+///
+/// 三者都要可注入,单测才能与测试机状态无关:
+/// - 真实 PATH 上的 git 位置逐机不同(macOS CI runner 是 `/usr/local/bin/git`),
+///   只凭真机就无法稳定覆盖「命中是 Apple 自带的桩」这一支;
+/// - 版本探测要能证明「桩没被执行」—— 那正是不该发生的事(见下);
+/// - xcode 结论在非 macOS 上恒为「未找到」,注入后 Windows/Linux 的 CI 也能跑到
+///   降级接线(`git_stub_hint` / caps 清零),而不只是跑纯函数。
+pub(super) fn detect_toolchains_with(
+    platform: Platform,
+    hits: impl Fn(&str) -> Vec<PathBuf>,
+    probe: impl Fn(&ToolSpec, &Path) -> Option<String>,
+    xcode: ToolchainStatus,
+) -> Vec<ToolchainStatus> {
     // 每次检测重解析一次登录 shell 的 PATH:macOS GUI 进程继承的最小 PATH 里没有
     // Homebrew / cargo / nvm 目录,而用户改完 shell 配置后点「重新检测」应当生效。
     #[cfg(target_os = "macos")]
     super::process::refresh_login_shell_path();
-    let mut statuses: Vec<ToolchainStatus> = TOOLS.iter().map(detect_one).collect();
+    // 先把命中收集齐,再构造状态:git 是否该被执行取决于「命中路径 + xcode 结论」,
+    // 而后者在 `detect_one` 里还拿不到。
+    let found_hits: Vec<(&ToolSpec, Option<PathBuf>)> = TOOLS
+        .iter()
+        .map(|spec| (spec, hits(spec.id).into_iter().next()))
+        .collect();
+    // **Apple 自带的 `/usr/bin/git` 在 CLT / Xcode 不可用时绝不能被执行**:它是桩,
+    // 一跑 (`/usr/bin/git --version`) 就弹「安装命令行开发者工具」的系统对话框,
+    // 而设置页打开时就会扫描一次 —— 用户什么都没点却被弹窗打断。所以在这里先判定,
+    // 命中是桩时连版本探测都跳过(found 由 `downgrade_git_stub` 随后置 false)。
+    #[cfg(any(target_os = "macos", test))]
+    let stub_hint = {
+        let git_hit = found_hits
+            .iter()
+            .find(|(spec, _)| spec.id == "git")
+            .and_then(|(_, hit)| hit.as_deref())
+            .map(display_path);
+        super::xcode::git_stub_hint_from(git_hit.as_deref(), xcode.hint)
+    };
+    let mut statuses: Vec<ToolchainStatus> = found_hits
+        .into_iter()
+        .map(|(spec, hit)| {
+            // 只有 git 会命中这个条件(其余 id 的 `stub_hint` 判定里直接返回 None),
+            // 但按 id 判一下,避免「将来别的工具也复用 git 的桩判定」时误跳过探测
+            #[cfg(any(target_os = "macos", test))]
+            let skip_probe = spec.id == "git" && stub_hint.is_some();
+            #[cfg(not(any(target_os = "macos", test)))]
+            let skip_probe = false;
+            detect_one(spec, hit, skip_probe, &probe)
+        })
+        .collect();
     // xcode 没有 `--version` 语义,单独探(xcode-select -p 区分三种状态)
     if let Some(status) = statuses.iter_mut().find(|status| status.id == "xcode") {
-        *status = super::xcode::detect_xcode_status(platform);
+        *status = xcode;
     }
+    // 桩已判定为「不可用」:挂上与 xcode 同一份 hint 并清版本
+    #[cfg(any(target_os = "macos", test))]
+    let git_stub = downgrade_git_stub(&mut statuses);
     let nvm_binary = statuses
         .iter()
         .any(|status| status.id == "nvm" && status.found);
@@ -205,8 +263,49 @@ pub(super) fn detect_toolchains_on(platform: Platform) -> Vec<ToolchainStatus> {
             status.caps.can_list_remote = nvm_binary;
         }
     }
+    // 不可用的 git 不提供任何按钮:正确动作是 `xcode-select --install`(hint 已给出),
+    // 而 `brew install git` 在同一台机上同样要求 CLT,点「安装」只会再报一次错。
+    #[cfg(any(target_os = "macos", test))]
+    if git_stub.is_some() {
+        if let Some(status) = statuses.iter_mut().find(|status| status.id == "git") {
+            status.caps = ToolchainCaps {
+                can_install: false,
+                can_update: false,
+                can_uninstall: false,
+                can_switch: false,
+                can_list_remote: false,
+            };
+        }
+    }
     retain_for_platform(platform, &mut statuses);
     statuses
+}
+
+/// 把「Apple 自带的桩 git」标为不可用(仅在 CLT / Xcode 不可用时)。
+///
+/// 判据全在 `xcode::git_stub_hint` 里(命中路径 + xcode 结论),本函数只负责接线:
+/// 改 `found`、清版本、挂上与 xcode 同一份 hint。返回 `Some(hint)` 表示调用方还要把
+/// caps 清零。
+///
+/// 「完整 Xcode / 仅 CLT」两种状态在这里一律不动 —— 那两种机器上的 `/usr/bin/git`
+/// 是真 git,返回后 `found` 保持 true(**不得误伤**)。
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn downgrade_git_stub(statuses: &mut [ToolchainStatus]) -> Option<ToolchainHint> {
+    let xcode_hint = statuses
+        .iter()
+        .find(|status| status.id == "xcode")
+        .and_then(|status| status.hint);
+    let hit = statuses
+        .iter()
+        .find(|status| status.id == "git")
+        .and_then(|status| status.path.clone())?;
+    let hint = super::xcode::git_stub_hint(&hit, xcode_hint)?;
+    if let Some(git) = statuses.iter_mut().find(|status| status.id == "git") {
+        git.found = false;
+        git.version = None;
+        git.hint = Some(hint);
+    }
+    Some(hint)
 }
 
 fn command_versions(
@@ -220,8 +319,12 @@ fn command_versions(
         .unwrap_or_default()
 }
 
-fn detect_one(spec: &ToolSpec) -> ToolchainStatus {
-    let hit = cli_hits_on_path(spec.id).into_iter().next();
+fn detect_one(
+    spec: &ToolSpec,
+    hit: Option<PathBuf>,
+    skip_probe: bool,
+    probe: &impl Fn(&ToolSpec, &Path) -> Option<String>,
+) -> ToolchainStatus {
     let mut status = ToolchainStatus {
         id: spec.id.to_string(),
         kind: spec.kind,
@@ -240,8 +343,8 @@ fn detect_one(spec: &ToolSpec) -> ToolchainStatus {
             can_list_remote: false,
         },
     };
-    if let Some(exe) = &hit {
-        status.version = probe_version(exe, spec.version_args);
+    if let (false, Some(exe)) = (skip_probe, &hit) {
+        status.version = probe(spec, exe);
     }
     status
 }

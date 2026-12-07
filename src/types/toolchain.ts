@@ -10,7 +10,11 @@ export type ToolchainKind =
   /** Apple 工具链(Xcode / 命令行工具),仅 macOS 产出 */
   | "apple";
 
-/** xcode 检测项的状态提示:区分「仅 CLT / 完整 Xcode / 都没装」三种情况 */
+/**
+ * xcode / git 共用的状态提示:区分「仅 CLT / 完整 Xcode / 都没装」三种情况。
+ * git 复用它是为了回答「文件在、为什么跑不起来」:Apple 自带的 `/usr/bin/git`
+ * 在 CLT / Xcode 不可用时只是个桩(执行才弹安装对话框),文案只有这一份。
+ */
 export type ToolchainHint =
   | "xcode_full"
   | "command_line_tools_only"
@@ -55,7 +59,10 @@ export interface ToolchainStatus {
   versions: ToolchainVersion[];
   /** gh:当前登录用户名(gh auth status 解析;未登录为 null) */
   account: string | null;
-  /** 一次性状态提示(xcode 的「仅 CLT / 完整 Xcode / 都没装 / 路径陈旧」);其余工具无 */
+  /**
+   * 一次性状态提示(xcode / git 的「仅 CLT / 完整 Xcode / 都没装 / 路径陈旧」);
+   * 其余工具无
+   */
   hint?: ToolchainHint | null;
   caps: ToolchainCaps;
 }

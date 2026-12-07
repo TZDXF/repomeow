@@ -1858,6 +1858,8 @@ export default {
         },
         notFound: "Not found",
         installedNoVersion: "Installed",
+        unusable: "Unavailable",
+        gitUnavailable: "Command Line Tools unavailable, so git cannot run — {hint}",
         jdkNone: "Not configured",
         jdkNoDefault: "No default JDK set; Spring Boot runs fall back to the system PATH",
         jdkLabel: "JDKs:",
