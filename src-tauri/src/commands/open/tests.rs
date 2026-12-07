@@ -643,12 +643,17 @@ fn open_path_validation_blocks_macos_app_bundles() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// 文件形态的同类风险:`.scpt` / `.terminal` 双击都会执行代码。
+/// 文件形态的脚本 / 配置类风险目标:`.scpt` / `.applescript` / `.terminal` / `.pkg`。
 ///
 /// 它们**不是 bundle**,所以从来没走 `is_dir()` 豁免分支 —— 没被拦住纯粹是因为
-/// 不在黑名单里。威胁模型与 `.app` 相同(放行即执行),因此必须同批拦:
-/// - `.scpt` 由 Script Editor / `osascript` 执行,`do shell script` 可跑任意命令;
-/// - `.terminal` 是 plist,Terminal.app 按 `CommandString` 执行 shell 命令。
+/// 不在黑名单里。但**威胁模型并不等价**(2026-12 非锁屏真机实测):
+/// - **放行即执行**:`.terminal` 是 plist,Terminal.app 按 `CommandString`
+///   执行 shell 命令(`RunCommandAsShell=false` 才执行);
+/// - **有条件执行**:`.scpt` / `.applescript` 双击默认**只打开编辑器不执行**,
+///   需用户在 Script Editor 开启「打开时运行」偏好;`.pkg` 需 Installer 人工确认。
+///
+/// 两类都仍然必须拦 —— 判据是「**可能执行就不放行**」,不是「已实测双击必执行」。
+/// 这里钉住的是「一个都不能漏」,而不是「它们行为一样」。
 #[test]
 fn open_path_validation_blocks_script_and_terminal_settings_files() {
     use super::path::validate_open_path;
@@ -658,13 +663,17 @@ fn open_path_validation_blocks_script_and_terminal_settings_files() {
     std::fs::create_dir_all(&root).unwrap();
 
     // 真实形态:普通文件 + 危险扩展名 → 必须拒绝(大小写不敏感)
-    for name in ["x.scpt", "x.SCPT", "x.Terminal", "x.terminal"] {
+    // 刻意混了两类:`.terminal` 放行即执行,`.scpt`/`.applescript`/`.pkg` 有条件执行。
+    // 拦的理由是「可能执行就不放行」,与它们双击是否立即执行无关。
+    for name in [
+        "x.scpt", "x.SCPT", "x.Terminal", "x.terminal", "x.applescript", "x.pkg",
+    ] {
         let file = root.join(name);
         std::fs::write(&file, "plist-or-script").unwrap();
         let p = file.to_string_lossy().to_string();
         assert!(
             validate_open_path(&p).is_err(),
-            "{name} 双击即执行代码,必须拒绝;实际放行了"
+            "{name} 属可能执行的脚本/配置类型,必须拒绝;实际放行了"
         );
     }
 
