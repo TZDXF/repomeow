@@ -37,7 +37,12 @@ pub(super) fn current_platform() -> Platform {
 /// 该检测项是否从结果里剔除:
 /// macOS 上的 .NET 与 PowerShell 7 属于「不适用的桌面环境工具」,未安装时整条不展示
 /// (已安装则照常展示并给出能力);其他平台一律保留,未安装时显示「未检测到」。
+///
+/// Xcode / 命令行工具反过来:只在 macOS 上有意义,其他平台整条剔除(不论 found)。
 pub(super) fn hidden_on_platform(platform: Platform, id: &str, found: bool) -> bool {
+    if id == "xcode" {
+        return platform != Platform::Macos;
+    }
     !found && platform == Platform::Macos && matches!(id, "dotnet" | "pwsh")
 }
 
@@ -118,6 +123,13 @@ pub(super) const TOOLS: &[ToolSpec] = &[
         kind: ToolchainKind::Git,
         version_args: &["--version"],
     },
+    // Xcode / 命令行工具:macOS 专属,`detect_xcode_status` 单独处理
+    // (`xcode-select -p` 与 `xcodebuild -version` 都不是 `--version` 语义)
+    ToolSpec {
+        id: "xcode",
+        kind: ToolchainKind::Apple,
+        version_args: &[],
+    },
 ];
 
 pub(super) fn detect_toolchains_blocking() -> Vec<ToolchainStatus> {
@@ -133,6 +145,10 @@ pub(super) fn detect_toolchains_on(platform: Platform) -> Vec<ToolchainStatus> {
     #[cfg(target_os = "macos")]
     super::process::refresh_login_shell_path();
     let mut statuses: Vec<ToolchainStatus> = TOOLS.iter().map(detect_one).collect();
+    // xcode 没有 `--version` 语义,单独探(xcode-select -p 区分三种状态)
+    if let Some(status) = statuses.iter_mut().find(|status| status.id == "xcode") {
+        *status = super::xcode::detect_xcode_status(platform);
+    }
     let nvm_binary = statuses
         .iter()
         .any(|status| status.id == "nvm" && status.found);
@@ -215,6 +231,7 @@ fn detect_one(spec: &ToolSpec) -> ToolchainStatus {
         source: hit.as_ref().map(|path| classify_source(path)),
         versions: Vec::new(),
         account: None,
+        hint: None,
         caps: ToolchainCaps {
             can_install: false,
             can_update: false,

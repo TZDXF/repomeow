@@ -120,6 +120,7 @@ fn unix_nvm_dir_versions_and_default_alias() {
         source: None,
         versions: Vec::new(),
         account: None,
+        hint: None,
         caps: ToolchainCaps {
             can_install: false,
             can_update: false,
@@ -796,6 +797,7 @@ fn fake_statuses(entries: &[(&str, bool)]) -> Vec<ToolchainStatus> {
             source: None,
             versions: Vec::new(),
             account: None,
+            hint: None,
             caps: ToolchainCaps {
                 can_install: false,
                 can_update: false,

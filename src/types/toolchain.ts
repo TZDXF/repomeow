@@ -1,5 +1,21 @@
 /** 工具链所属生态(detect_toolchains 输出的分组) */
-export type ToolchainKind = "rust" | "python" | "node" | "dotnet" | "go" | "git" | "powershell";
+export type ToolchainKind =
+  | "rust"
+  | "python"
+  | "node"
+  | "dotnet"
+  | "go"
+  | "git"
+  | "powershell"
+  /** Apple 工具链(Xcode / 命令行工具),仅 macOS 产出 */
+  | "apple";
+
+/** xcode 检测项的状态提示:区分「仅 CLT / 完整 Xcode / 都没装」三种情况 */
+export type ToolchainHint =
+  | "xcode_full"
+  | "command_line_tools_only"
+  | "xcode_missing"
+  | "xcode_developer_dir_stale";
 
 /** 版本管理器登记的一个版本(rustup 工具链 / nvm·fnm·vp 的 Node 版本 / uv 的 Python 版本 / dotnet SDK) */
 export interface ToolchainVersion {
@@ -39,6 +55,8 @@ export interface ToolchainStatus {
   versions: ToolchainVersion[];
   /** gh:当前登录用户名(gh auth status 解析;未登录为 null) */
   account: string | null;
+  /** 一次性状态提示(xcode 的「仅 CLT / 完整 Xcode / 都没装 / 路径陈旧」);其余工具无 */
+  hint?: ToolchainHint | null;
   caps: ToolchainCaps;
 }
 

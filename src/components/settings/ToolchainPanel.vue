@@ -15,6 +15,7 @@ import {
   RotateCw,
   Squirrel,
   Trash2,
+  Wrench,
 } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -61,6 +62,7 @@ const { t } = useI18n(),
     go: markRaw(Squirrel),
     git: markRaw(GitBranch),
     powershell: markRaw(FileTerminal),
+    apple: markRaw(Wrench),
   },
   groups = computed(() =>
     groupToolchains(items.value).map((group) => ({ ...group, icon: GROUP_ICONS[group.kind] })),
@@ -81,7 +83,20 @@ function displayName(tool: ToolchainStatus): string {
   if (tool.id === "pwsh") {
     return "PowerShell 7";
   }
+  if (tool.id === "xcode") {
+    return "Xcode / CLT";
+  }
   return tool.id === "vp" ? "vp (Vite+)" : tool.id;
+}
+
+/**
+ * xcode 行的状态提示文案(仅 hint 存在时有值)。
+ * 三种状态必须能区分开:只有 CLT / 完整 Xcode / 都没装(要给 `xcode-select --install`
+ * 指引),另外「路径写了但目录不在」单独一类。不做成「未检测到」一句话——
+ * 那正是用户看不出该做什么的地方。
+ */
+function hintText(tool: ToolchainStatus): string | null {
+  return tool.hint ? t(`settings.devEnv.tools.xcodeHints.${tool.hint}`) : null;
 }
 
 async function scan() {
@@ -317,7 +332,7 @@ onMounted(() => {
           class="rounded-lg border"
           :class="!tool.found && 'border-dashed'"
         >
-          <div class="flex items-center gap-3 px-3 py-2.5">
+          <div class="flex flex-wrap items-center gap-3 px-3 py-2.5">
             <span
               class="w-24 shrink-0 font-mono text-sm font-medium"
               :class="!tool.found && 'text-muted-foreground'"
@@ -362,6 +377,32 @@ onMounted(() => {
               class="hidden shrink-0 text-xs text-muted-foreground sm:inline"
             >
               {{ t("settings.devEnv.tools.managedByRustup") }}
+            </span>
+            <!--
+              xcode:三种状态要能区分,并给出该做什么(而不是一句「未检测到」)。
+              布局约束(真机排版验收的返修点):hint 是本行唯一的「可读文本 + 用户唯一能
+              照做的动作」,既不能像版本号那样被省略号截断(`truncate` 会吃掉
+              `xcode-select --install` 这条指令),也不能撑破卡片边框(行容器 overflow:
+              visible,溢出会画到边框外)。做法:
+              - 行容器 `flex-wrap`:空间不足时 hint 折到下一行,而不是挤出边框;
+              - `basis-full`:hint **无条件独占一整行**(不走 `sm:` 断点回退成行内)。
+                理由不是「某档会溢出」(实测两版都不裁不溢),而是**余量的稳定性**:
+                带 `sm:basis-auto` 时,≥640px 视口(hint 100%–150% 那几档)走单行,
+                余量随文案长度在 16.7–128.7px 之间波动;窄视口(175%/200%)才被迫
+                折行、余量 13px。去掉断点后所有档位统一 basis-full,余量恒为 13px,
+                最小余量从「部分档位」变成「每一档」,不再取决于断点落在哪一档,
+                也不再受真实字体/DPI 度量差异影响;
+              - `min-w-0` 是让 flex item 能缩到小于内容宽度的前提(默认 `min-width:auto`
+                会卡在 min-content,长句就永远只能溢出);
+              - `break-words` + `leading-snug`:折行时按词断开,长标识符也断得开。
+              下面的 `flex-1` 空档仍在 hint 之后,宽裕时把按钮组推到行尾。
+            -->
+            <span
+              v-if="hintText(tool)"
+              class="min-w-0 basis-full text-xs leading-snug break-words"
+              :class="tool.found ? 'text-muted-foreground' : 'text-amber-600 dark:text-amber-400'"
+            >
+              {{ hintText(tool) }}
             </span>
             <span class="min-w-0 flex-1"></span>
             <div class="flex shrink-0 items-center gap-1.5">

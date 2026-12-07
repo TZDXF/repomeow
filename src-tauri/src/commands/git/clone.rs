@@ -125,8 +125,7 @@ pub async fn git_clone(
         ));
     }
 
-    let mut command = tokio::process::Command::new("git");
-    command.env("GIT_TERMINAL_PROMPT", "0");
+    let mut command = git_tokio_command();
     // Git 的临时配置经环境变量传递，不出现在 argv 或仓库配置中。
     // 按仓库 URL 限定 header，避免向其他主机发送凭据。
     if let Some((key, value)) = &auth {
@@ -148,10 +147,6 @@ pub async fn git_clone(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    {
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     let mut child = command
         .spawn()
         .map_err(|e| AppError::coded(ErrorCode::GitCloneSpawnFailed, e.to_string()))?;

@@ -18,6 +18,10 @@ fn docker_command() -> Command {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
+    // macOS: 从 Finder / Dock 启动时继承的最小 PATH 里没有 docker
+    // (OrbStack / Docker Desktop 在 /usr/local/bin,Colima 在 /opt/homebrew/bin),
+    // 服务状态查询会静默退化为「状态未知」。与内嵌终端共用同一处 PATH 注入。
+    crate::commands::toolchain::apply_child_path(&mut cmd);
     cmd
 }
 
@@ -31,6 +35,7 @@ fn docker_tokio_command() -> tokio::process::Command {
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     cmd.kill_on_drop(true);
+    crate::commands::toolchain::apply_child_path_tokio(&mut cmd);
     cmd
 }
 
