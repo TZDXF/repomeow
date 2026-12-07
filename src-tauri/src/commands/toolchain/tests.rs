@@ -1562,7 +1562,7 @@ fn brew_is_retained_on_macos_and_dropped_elsewhere() {
 fn brew_source_classification_uses_existing_brew_rules() {
     use std::path::Path;
 
-    // #7 不动 `classify_source` 已有的 brew 识别:三处 prefix 都要判成 brew,
+    // `classify_source` 的既有 brew 识别三处 prefix 都要判成 brew,
     // 非 Homebrew 路径不能被误判(否则更新通道会走错)
     for path in [
         "/opt/homebrew/bin/brew",
@@ -1571,30 +1571,247 @@ fn brew_source_classification_uses_existing_brew_rules() {
     ] {
         assert_eq!(classify_source(Path::new(path)), "brew", "{path}");
     }
-    // 非标准 prefix(`/Users/x/homebrew`)不在既有规则里 —— 这是本项的已知边界,
+    // 非标准 prefix(`/Users/x/homebrew`)不在既有规则里 —— 这是已知边界,
     // 来源会报 standalone;固定断言下来,避免以后误以为是回归
     assert_eq!(
         classify_source(Path::new("/Users/x/homebrew/bin/brew")),
         "standalone"
     );
     assert_eq!(classify_source(Path::new("/usr/bin/brew")), "standalone");
-    // 已知边界(评审指出):`classify_source` 只匹配 `/usr/local/cellar`,
-    // **不含 `/usr/local/bin/brew`** —— 而 Intel 官方安装恰好把二进制放在
-    // `/usr/local/bin`。对 brew 行本身没有影响(source 前端不展示、
-    // `caps_for("brew")` 不看 source),但同一判据也用在 update_check 的
-    // `source == "brew"` 条件上,所以 Intel 上装在 `/usr/local/bin` 的
-    // git/nvm/gh/go 会退化到 unknown。
-    // 这是 `dev` 既有行为(本项按要求没动 `classify_source`),断言固定下来,
-    // 避免以后把「Intel 标准安装被判成 standalone」误认为本项引入的回归。
+    // brew 本体是**真文件**、不是符号链接(TZD-196 实测:`/opt/homebrew/bin/brew`
+    // 是 `-rwxr-xr-x`,`Cellar` 里也没有 brew)。这条断言钉住「增量式而非替换式」:
+    // 若有人把实现改成「只认 canonicalize 之后的 Cellar」,brew 会从 brew 变
+    // standalone,本行即红(上一行的 `/opt/homebrew/bin/brew` 同样会红)。
+    assert_eq!(
+        classify_source(Path::new("/opt/homebrew/bin/brew")),
+        "brew",
+        "brew 本体是真文件,解析后仍是自身,必须仍判 brew"
+    );
+
+    // `/usr/local/bin/brew` 也是真文件(Homebrew 安装脚本建的),不是指向 Cellar
+    // 的链接:即使真机上它存在,`canonicalize` 也只会解析到自身,不属于 Cellar。
+    // 所以这条与注入式分支无关,可以固定断言。
     assert_eq!(
         classify_source(Path::new("/usr/local/bin/brew")),
         "standalone",
-        "Intel 标准安装的 brew 落在 standalone —— 既有边界,未修"
+        "brew 本体是普通文件,不该被解析一跳判成 Cellar 内的 brew"
     );
+
+    // `/usr/local/bin/git` **不能**固定成字符串层面的一个值:在 Intel 上是指向
+    // `../Cellar/git/<ver>/bin/git` 的链接 → brew;在 Apple Silicon 上可能根本
+    // 不存在(本机即如此)或指向别的落点 → standalone。两支都在下面用注入的
+    // resolve 表达(见 `intel_form_relative_cellar_link_needs_canonicalize`)。
+}
+
+/// TZD-196 的核心用例:Intel 形态(`/usr/local/bin` 下指向 `../Cellar/...` 的
+/// **相对**链接)必须判 `brew`,而这件事**只有规范化**才能成立。
+///
+/// 全部用临时目录 + 注入的 Cellar 根,与测试机是否装了 brew、是哪个架构无关
+/// (不能在 arm64 上造 `/usr/local/bin/git`,那是改系统状态)。
+///
+/// 三个 resolve 实现形成一条**递增对照**,红点落在正确的一侧:
+/// - `read_link` 原样(相对目标)→ `standalone`:证明「直接对 read_link 结果做
+///   前缀判断」必然漏判,这也是不能用它的理由;
+/// - `read_link` + join 父目录(不规范化)→ `standalone`:`.../bin/../Cellar/...`
+///   仍不含绝对 Cellar 前缀,证明「读链接 + 拼回去」也不够;
+/// - `canonicalize` → `brew`:只有它把 `..` 消掉。
+#[cfg(unix)]
+#[test]
+fn intel_form_relative_cellar_link_needs_canonicalize() {
+    use std::path::{Path, PathBuf};
+
+    let root = std::env::temp_dir().join(format!("repomeow-brew-source-{}", std::process::id()));
+    let cellar = root.join("Cellar");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(cellar.join("git").join("1.0").join("bin")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    // brew 的真实布局:`<prefix>/bin/git` → `../Cellar/git/<ver>/bin/git`(相对)
+    let real = cellar.join("git").join("1.0").join("bin").join("git");
+    std::fs::write(&real, "").unwrap();
+    let link = bin.join("git");
+    std::os::unix::fs::symlink(
+        Path::new("..")
+            .join("Cellar")
+            .join("git")
+            .join("1.0")
+            .join("bin")
+            .join("git"),
+        &link,
+    )
+    .unwrap();
+
+    // 注入的 Cellar 根必须是**可直接比对**的绝对形式:macOS 上 `/tmp` 是
+    // `/private/tmp` 的符号链接,而 `canonicalize` 会把目标解析成 `/private/tmp/…`,
+    // 不先规范化根的话两边永远对不上（这是临时目录特有的形态,生产常量
+    // `/opt/homebrew/Cellar`、`/usr/local/Cellar` 不含符号链接）。
+    let cellars: Vec<PathBuf> = vec![std::fs::canonicalize(&cellar).unwrap()];
+    // ① 真 canon:唯一能判出 brew 的实现
     assert_eq!(
-        classify_source(Path::new("/usr/local/bin/git")),
-        "standalone"
+        super::process::classify_source_with(&link, &cellars, |candidate| std::fs::canonicalize(
+            candidate
+        )
+        .ok()),
+        "brew",
+        "Intel 形态的相对 Cellar 链接必须判 brew"
     );
+    // ② read_link 原样:相对目标不含绝对 Cellar 前缀 → 漏判(反证)
+    assert_eq!(
+        super::process::classify_source_with(&link, &cellars, |candidate| {
+            std::fs::read_link(candidate).ok()
+        }),
+        "standalone",
+        "read_link 原样必须判不出 —— 这正是不能用它的理由"
+    );
+    // ③ read_link + join 父目录(仍不规范化):`bin/../Cellar` 不是以 Cellar 开头 → 仍漏判
+    assert_eq!(
+        super::process::classify_source_with(&link, &cellars, |candidate| {
+            std::fs::read_link(candidate)
+                .ok()
+                .map(|target| candidate.parent().unwrap().join(target))
+        }),
+        "standalone",
+        "读链接 + 拼父目录仍不足以落到绝对 Cellar"
+    );
+    // ④ 解析到非 Cellar(OrbStack 那种两跳)→ 仍 standalone,不许给可更新按钮
+    let orbstack = root.join("OrbStack.app").join("xbin").join("git");
+    std::fs::create_dir_all(orbstack.parent().unwrap()).unwrap();
+    std::fs::write(&orbstack, "").unwrap();
+    assert_eq!(
+        super::process::classify_source_with(&link, &cellars, |_| Some(orbstack.clone())),
+        "standalone",
+        "解析到非 Cellar 目标不得判 brew"
+    );
+    // ⑤ 解析失败(断链):回落 standalone
+    assert_eq!(
+        super::process::classify_source_with(&link, &cellars, |_| None),
+        "standalone",
+        "目标不存在(断链)必须回落 standalone"
+    );
+    // ⑥ 反向:非相对链接、字符串就能命中的既有形态不被这条新增判据影响
+    assert_eq!(
+        super::process::classify_source_with(Path::new("/opt/homebrew/bin/gh"), &cellars, |_| None),
+        "brew",
+        "第一跳字符串就命中时不该依赖文件系统"
+    );
+    // ⑦ 断链的真机形态:绝对目标带 Cellar 字样但目标不存在,read_link 会误判成 brew,
+    // canonicalize 必须回落 standalone(只测相对/绝对其中一支会漏掉另一支)
+    let dangling = bin.join("gone");
+    std::os::unix::fs::symlink(cellar.join("gone").join("git"), &dangling).unwrap();
+    assert_eq!(
+        super::process::classify_source_with(&dangling, &cellars, |candidate| {
+            std::fs::canonicalize(candidate).ok()
+        }),
+        "standalone",
+        "绝对目标的断链也必须回落 standalone"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 薄包装真正的接线两件事:`canonicalize` 这个解析器,以及 `HOMEBREW_CELLAR_ROOTS`
+/// 常量的字面值。两者缺一不可。
+///
+/// 为什么不能只测 `classify_source_with`(上一条用例的做法):它把 `Cellar 根`与
+/// `resolve` 都注入,因此**钉不住生产形态本身**。实测把 `classify_source_with_cellars`
+/// 里的解析器换成 `read_link`,上一条用例仍 67 passed 全绿 —— 红不红取决于被测代码,
+/// 而这一层没被覆盖。
+///
+/// 本用例只注入 `Cellar 根`(走 `classify_source_with_cellars`,解析器就是生产那个),
+/// 所以两个反证都能红:换成 `read_link` → ① 红;常量改错路径 / 少一项 → ② 红。
+#[cfg(unix)]
+#[test]
+fn classify_source_wrapper_pins_canonicalize_and_real_cellars() {
+    use std::path::{Path, PathBuf};
+
+    // ① 常量:两个 macOS Cellar 根 + Linux 那条都在(改成错路径或删一项都会红)
+    for cellar in [
+        "/opt/homebrew/Cellar",
+        "/usr/local/Cellar",
+        "/home/linuxbrew/.linuxbrew/Cellar",
+    ] {
+        assert!(
+            super::process::HOMEBREW_CELLAR_ROOTS.contains(&cellar),
+            "HOMEBREW_CELLAR_ROOTS 缺少 {cellar}"
+        );
+    }
+
+    // ② 解析器:Intel 形态(`<tmp>/bin/git` → `../Cellar/git/1.0/bin/git`,相对)
+    //    在**生产解析器**下必须是 brew。换成 read_link 单跳会判 standalone → 红。
+    let root = std::env::temp_dir().join(format!("repomeow-brew-wrapper-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let cellar = root.join("Cellar");
+    let bin = root.join("bin");
+    std::fs::create_dir_all(cellar.join("git").join("1.0").join("bin")).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    let real = cellar.join("git").join("1.0").join("bin").join("git");
+    std::fs::write(&real, "").unwrap();
+    let link = bin.join("git");
+    std::os::unix::fs::symlink(
+        Path::new("..")
+            .join("Cellar")
+            .join("git")
+            .join("1.0")
+            .join("bin")
+            .join("git"),
+        &link,
+    )
+    .unwrap();
+    // macOS 上 `/tmp` → `/private/tmp`,根必须先规范化才能与被解析的目标对上
+    let cellars: Vec<PathBuf> = vec![std::fs::canonicalize(&cellar).unwrap()];
+    assert_eq!(
+        super::process::classify_source_with_cellars(&link, &cellars),
+        "brew",
+        "生产解析器必须是 canonicalize(换 read_link 单跳会判 standalone)"
+    );
+
+    // ③ 断链(相对目标):目标不存在 → 回落 standalone,不得因解析失败而 panic 或误判
+    let dangling = bin.join("rel-dangling");
+    std::os::unix::fs::symlink(
+        Path::new("..")
+            .join("Cellar")
+            .join("gone")
+            .join("bin")
+            .join("git"),
+        &dangling,
+    )
+    .unwrap();
+    assert_eq!(
+        super::process::classify_source_with_cellars(&dangling, &cellars),
+        "standalone",
+        "断链必须回落 standalone"
+    );
+
+    // ④ 反向:brew 本体是真文件、不是链接 —— 字符串第一跳命中,不许因新增这一跳被判丢
+    assert_eq!(
+        super::process::classify_source(Path::new("/opt/homebrew/bin/brew")),
+        "brew",
+        "brew 本体是真文件,解析后仍自身,必须仍判 brew"
+    );
+
+    // ⑤ 薄包装**真的用了 `HOMEBREW_CELLAR_ROOTS` 常量**:本机/CI 的 macOS runner 装了
+    //    brew 时,`/opt/homebrew/Cellar` 或 `/usr/local/Cellar` 真实存在;在临时目录下
+    //    造一个指向该 Cellar 的链接,字符层判不出(是 `<tmp>/bin/x`),只有
+    //    「薄包装 + 生产常量 + canonicalize」三者同时对才会判 brew。
+    //    把薄包装改成传错根(变异 D,实测)本断言会红 —— 上面两条走的是
+    //    `classify_source_with_cellars`,绕过薄包装,钉不住这一跳。
+    let real_cellar = ["/opt/homebrew/Cellar", "/usr/local/Cellar"]
+        .into_iter()
+        .map(Path::new)
+        .find(|candidate| candidate.is_dir());
+    if let Some(real_cellar) = real_cellar {
+        let probe = bin.join("probe-cellar");
+        let _ = std::fs::remove_file(&probe);
+        std::os::unix::fs::symlink(real_cellar, &probe).unwrap();
+        assert_eq!(
+            super::process::classify_source(&probe),
+            "brew",
+            "薄包装必须把 HOMEBREW_CELLAR_ROOTS 传给判据({})",
+            real_cellar.display()
+        );
+        let _ = std::fs::remove_file(&probe);
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// `HOMEBREW_PREFIX` 真的压过静态 `/opt/homebrew` 与 PATH —— 不是只在纯函数里成立。

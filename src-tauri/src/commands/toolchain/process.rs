@@ -536,9 +536,79 @@ pub(super) fn display_path(path: &Path) -> String {
     value.strip_prefix(r"\\?\").unwrap_or(&value).to_string()
 }
 
+/// Homebrew Cellar 根:解析后的目标**必须落在这里**才算「brew 装的东西」。
+///
+/// 三个都是 `/` 分隔的**数据**字面量(不是拼路径用的分隔符),比较走
+/// `Path::starts_with`(按组件比对,不做字符串 `contains`),因此大小写与
+/// 分隔符都交给 `Path` 语义,不手写分隔符(判据 2)。
+///
+/// 既有字符串规则认 `/opt/homebrew/` 整个前缀,这里只认 Cellar —— 因为解析到
+/// `/opt/homebrew/bin/xxx` 说明那个 bin 本身就是安装位置,不是 brew 的链接;
+/// 只有落到 Cellar 才证明这一跳是 brew 建的链接。
+pub(super) const HOMEBREW_CELLAR_ROOTS: &[&str] = &[
+    "/opt/homebrew/Cellar",
+    "/usr/local/Cellar",
+    "/home/linuxbrew/.linuxbrew/Cellar",
+];
+
 /// 按可执行文件路径推断安装来源。
+///
+/// **增量式**,不是替换式:先按下面的既有字符串规则判(brew 本体
+/// `/opt/homebrew/bin/brew` 是真文件、不是链接,只认解析后的 Cellar 会把它
+/// 从 `brew` 判成 `standalone`);字符串判不出(只有 `standalone` 这一支)时,
+/// 再解析一次符号链接目标,目标**存在且落在 Cellar** 才判 `brew`。
+///
+/// 增量这一跳补的是 Intel 官方安装:`/usr/local/bin/git` 是指向
+/// `../Cellar/git/<ver>/bin/git` 的**相对**链接,字符串里没有绝对 Cellar 前缀。
 pub(super) fn classify_source(path: &Path) -> String {
-    let value = path.to_string_lossy().to_lowercase();
+    let cellars: Vec<PathBuf> = HOMEBREW_CELLAR_ROOTS.iter().map(PathBuf::from).collect();
+    classify_source_with_cellars(path, &cellars)
+}
+
+/// 只注入 `Cellar 根`、解析器固定为生产实现(`canonicalize`)的形态。
+///
+/// 拆出这一层是为了**钉住薄包装选了哪个解析器**:`classify_source_with` 把
+/// `Cellar 根`与`resolve` 两个轴都作为参数,单测全注入时钉不住「生产代码用的是
+/// `canonicalize` 还是 `read_link`」—— 实测把本函数的解析器换成 `read_link` 后
+/// 那条全注入用例仍然全绿。用例只注入临时 Cellar 根、解析器走本函数,就能与
+/// 测试机装没装 brew 无关地钉住这一点。
+pub(super) fn classify_source_with_cellars(path: &Path, cellars: &[PathBuf]) -> String {
+    classify_source_with(path, cellars, |candidate| {
+        std::fs::canonicalize(candidate).ok()
+    })
+}
+
+/// `classify_source` 的可注入形态:`Cellar 根`与`解析一跳`都作为参数传入。
+///
+/// 解析器**必须是 `canonicalize` 语义**(绝对、消掉 `..`、目标不存在即失败):
+/// - `read_link` 返回的是相对目标(`../Cellar/...`),直接做前缀判断会把本该判
+///   `brew` 的链接判成 `standalone`;多跳(`Cellar/…/bin/go` → `../libexec/bin/go`)
+///   也只有规范化才能落到 Cellar;
+/// - 断链时 `read_link` 仍能返回目标字符串(绝对目标时还会带着 `Cellar` 字样),
+///   直接 `contains` 会把悬空链接误判成可更新的 brew 项;`canonicalize` 对断链
+///   返回 `Err`,天然满足「目标必须存在」这条。
+pub(super) fn classify_source_with(
+    path: &Path,
+    cellars: &[PathBuf],
+    resolve: impl Fn(&Path) -> Option<PathBuf>,
+) -> String {
+    let direct = classify_source_str(&path.to_string_lossy());
+    // 只补「字符串判不出」这一支:既有各分支(nvm / fnm / volta / rustup / winget /
+    // 字符串命中的 brew)一条都不动,避免修一个平台把另一个平台的判据改坏
+    if direct != "standalone" {
+        return direct;
+    }
+    if let Some(target) = resolve(path) {
+        if cellars.iter().any(|cellar| target.starts_with(cellar)) {
+            return "brew".to_string();
+        }
+    }
+    direct
+}
+
+/// 既有字符串规则:纯 `contains`,不看文件系统(第一跳,增量式的「增量」之基)。
+fn classify_source_str(raw: &str) -> String {
+    let value = raw.to_lowercase();
     if value.contains("winget") {
         "winget".to_string()
     } else if value.contains(r"\.cargo") || value.contains("/.cargo") {
