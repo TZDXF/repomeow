@@ -6,9 +6,10 @@ use super::builds::java_builds_from_files;
 use super::detection::{check_jdk, detect_jdks_blocking, java_bin, jdk_home, parse_java_version};
 use super::install::{extract_zip, move_dir};
 use super::remote::{
-    adoptium_arch_for, is_zulu_jdk_zip, list_adoptium_releases, list_openjdk_releases,
-    list_zulu_releases, openjdk_file_name, openjdk_platform_for, zulu_arch_for,
-    zulu_version_label,
+    adoptium_arch_for, adoptium_arch_wiring, is_zulu_jdk_zip, list_adoptium_releases,
+    list_openjdk_releases, list_zulu_releases, openjdk_file_name, openjdk_platform,
+    openjdk_platform_for, openjdk_platform_wiring_for_test, zulu_arch_for, zulu_arch_wiring,
+    zulu_version_label, Platform,
 };
 use crate::commands::toolchain::ProcessArch;
 use crate::error::ErrorCode;
@@ -421,25 +422,42 @@ fn lists_openjdk_releases_newest_first() {
 fn openjdk_platform_covers_every_platform_and_arch() {
     // 正向指纹:每种支持组合的包名段 + 扩展名
     assert_eq!(
-        openjdk_platform_for(true, false, ProcessArch::X64),
+        openjdk_platform_for(Platform::Windows, ProcessArch::X64),
         Some(("windows-x64", "zip"))
     );
     assert_eq!(
-        openjdk_platform_for(false, true, ProcessArch::X64),
+        openjdk_platform_for(Platform::Linux, ProcessArch::X64),
         Some(("linux-x64", "tar.gz"))
     );
-    // 两两交叉:Windows 不得拿到 linux 段,Linux 不得拿到 windows 段
-    assert_ne!(
-        openjdk_platform_for(true, false, ProcessArch::X64),
-        openjdk_platform_for(false, true, ProcessArch::X64)
+    assert_eq!(
+        openjdk_platform_for(Platform::Macos, ProcessArch::X64),
+        None
     );
-    // aarch64 在**任何**平台都没有 RI 包(macOS 的 arm64 与 Linux 的 arm64 同结论)
-    for (windows, linux) in [(true, false), (false, true), (false, false)] {
-        assert_eq!(openjdk_platform_for(windows, linux, ProcessArch::Arm64), None);
-        // macOS(两个 bool 都为 false)在 x64 下也没有 RI 包
-        if !windows && !linux {
-            assert_eq!(openjdk_platform_for(windows, linux, ProcessArch::X64), None);
+    // 两两交叉:Windows 不得拿到 linux 段,Linux 不得拿到 windows 段,
+    // macOS 不得拿到任何 x64 段(三平台两两互斥,不是只比一对)
+    let segments = [
+        openjdk_platform_for(Platform::Windows, ProcessArch::X64),
+        openjdk_platform_for(Platform::Linux, ProcessArch::X64),
+        openjdk_platform_for(Platform::Macos, ProcessArch::X64),
+    ];
+    for (index, segment) in segments.iter().enumerate() {
+        for (other, other_segment) in segments.iter().enumerate() {
+            if index != other {
+                assert_ne!(
+                    segment, other_segment,
+                    "第 {index} 与第 {other} 个平台段串台"
+                );
+            }
         }
+    }
+    assert!(
+        segments.iter().any(Option::is_some),
+        "至少有一个平台必须可用"
+    );
+    assert!(segments[2].is_none(), "macOS 在 x64 下也没有 RI 包");
+    // aarch64 在**任何**平台都没有 RI 包
+    for platform in [Platform::Windows, Platform::Linux, Platform::Macos] {
+        assert_eq!(openjdk_platform_for(platform, ProcessArch::Arm64), None);
     }
 }
 
@@ -845,4 +863,72 @@ fn macos_system_jvms_wiring_and_constant_are_both_pinned() {
     );
 
     fs::remove_dir_all(root).ok();
+}
+
+/// **接线层**(判据 ④ 的闭合部分):`openjdk_platform()` 交给纯函数的两个实参
+/// (平台枚举 + 运行期架构;旧形态是两个 bool,已在 D1 修掉)。
+///
+/// QA 的 D1 注入 B 在改前全绿:把两个平台 bool 对调(等于「Windows 拿到 linux 段」
+/// 这个原始缺陷),`java::` 25 条全过。原因是纯函数被 `_for` 用例测到,但没有
+/// 任何用例碰过实参来源;而 macOS 上两个 bool 都是 false,对调前后同结论。
+///
+/// 这条用例断言「实参 = 当前构建目标的真实取值」,于是:
+/// - 平台值写死成别的平台 → 第一个断言红;
+/// - 架构值硬编码 → 第二个断言在**与硬编码相反**的架构上红(本机 arm64 上
+///   硬编码 `Arm64` 不可见,故以 `--target x86_64-apple-darwin` 为一等判据)。
+///
+/// 枚举化之后「两个平台对调」已在类型层面无法写出——这正是 D1 想达到的效果。
+#[test]
+fn openjdk_platform_wiring_matches_the_build_target() {
+    let (platform, arch) = openjdk_platform_wiring_for_test();
+    // 平台实参必须等于当前构建目标。把平台值写死成别的平台(=「Windows 拿到
+    // linux 段」那个原始缺陷的等价形态)时这里当场红。
+    let expected = if cfg!(windows) {
+        Platform::Windows
+    } else if cfg!(target_os = "linux") {
+        Platform::Linux
+    } else {
+        Platform::Macos
+    };
+    assert_eq!(
+        platform, expected,
+        "平台实参必须来自当前构建目标,不能写死成别的平台"
+    );
+    // 架构实参必须是运行期架构,不是硬编码
+    assert_eq!(arch, crate::commands::toolchain::process_arch());
+    // 生产入口与「生产实参 → 纯函数」必须一致(抓「入口绕过了 wiring 函数」)
+    assert_eq!(
+        openjdk_platform(),
+        openjdk_platform_for(platform, arch),
+        "生产入口必须走 openjdk_platform_wiring 的取值"
+    );
+    // 单平台不可见的部分:架构非 X64 时平台分支不参与,记在注释里等跨架构实跑
+    if arch != ProcessArch::X64 {
+        assert_eq!(
+            openjdk_platform_for(expected, arch),
+            None,
+            "arm64 上三个平台的 RI 段都是 None,所以平台值写错在本机返回值相同"
+        );
+    }
+}
+
+/// **接线层**:`adoptium_arch()` / `zulu_arch()` 真的取了运行期架构,而不是硬编码。
+///
+/// 断言「返回值 == 用运行期架构现算的值」:硬编码成任一固定分支时,在**与硬编码
+/// 相反**的架构上会红。本机是 arm64 原生,所以这条在本机只能证明「一致」;
+/// 跨架构实跑(`--target x86_64-apple-darwin`)才是这一类的完整判据。
+#[test]
+fn adoptium_and_zulu_arch_wiring_uses_the_runtime_arch() {
+    let (arch, segment) = adoptium_arch_wiring();
+    assert_eq!(
+        segment,
+        adoptium_arch_for(arch),
+        "adoptium_arch 必须由运行期架构算出来,不能硬编码"
+    );
+    let (arch, segment) = zulu_arch_wiring();
+    assert_eq!(
+        segment,
+        zulu_arch_for(arch),
+        "zulu_arch 必须由运行期架构算出来,不能硬编码"
+    );
 }

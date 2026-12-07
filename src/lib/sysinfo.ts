@@ -42,6 +42,19 @@ export function systemInfoRows(info: SystemInfo | null, macOS: boolean): SystemI
   return rows;
 }
 
+/**
+ * `arch` 与内核架构不一致时的一句解释(Rosetta 下 `arch` 报 `i386`)。
+ *
+ * 后端已经把「两个值是否分叉」算好(`archDisagreesWithMachine`)——前端不重新比较
+ * 字符串,避免两处判据漂移。返回 null 表示不需要提示(一致、或任一侧缺失)。
+ */
+export function archExplainKey(info: SystemInfo | null, macOS: boolean): string | null {
+  if (!macOS || !info?.archDisagreesWithMachine) {
+    return null;
+  }
+  return "settings.about.archRosettaNote";
+}
+
 /** Rosetta 运行状态的三种取值 + 「不适用」(非 macOS) */
 export type RosettaState = "translated" | "native" | "unknown" | "not_applicable";
 

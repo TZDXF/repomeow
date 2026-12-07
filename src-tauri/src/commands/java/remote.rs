@@ -125,6 +125,20 @@ fn adoptium_arch() -> &'static str {
     adoptium_arch_for(process_arch())
 }
 
+/// 接线断言的锚点:`adoptium_arch()` 实际用的架构取值点 + 它算出来的段值。
+///
+/// `adoptium_arch_for` 的纯函数用例只能证明「给定架构算得对」,证明不了
+/// 「`adoptium_arch` 真的取了运行期架构」——把它硬编码成 `ProcessArch::Arm64`
+/// 时纯函数用例全绿。
+///
+/// **注意局限**:在本机(arm64 原生)上即使硬编码也不会被下面的断言抓到,
+/// 因为运行期架构与硬编码值相同。这一类的判据是**跨架构实跑**
+/// (`cargo test --target x86_64-apple-darwin`),已在交付说明里记为一等验证手段。
+#[cfg(test)]
+pub(super) fn adoptium_arch_wiring() -> (ProcessArch, &'static str) {
+    (process_arch(), adoptium_arch())
+}
+
 /// `ProcessArch` → Adoptium API 的 architecture 取值(纯函数,便于交叉断言)
 pub(super) fn adoptium_arch_for(arch: ProcessArch) -> &'static str {
     match arch {
@@ -145,6 +159,12 @@ fn zulu_os() -> &'static str {
 
 fn zulu_arch() -> &'static str {
     zulu_arch_for(process_arch())
+}
+
+/// 同 `adoptium_arch_wiring`,钉住 Zulu 这一侧的架构接线
+#[cfg(test)]
+pub(super) fn zulu_arch_wiring() -> (ProcessArch, &'static str) {
+    (process_arch(), zulu_arch())
 }
 
 /// `ProcessArch` → Zulu API 的 arch 取值(纯函数,便于交叉断言)
@@ -263,32 +283,79 @@ const OPENJDK_RI_BUILDS: [(u32, u32); 7] = [
 /// 架构同样按运行期判定:Windows/Linux 上 `uname -m` 不存在(`machine` 为 None),
 /// 于是退回编译期,行为与改动前一致;只有 macOS 会真的拿到运行期值,而 macOS 的
 /// x86_64 无论原生还是 Rosetta 都仍然没有 RI 包(仍然 `None`)。
-fn openjdk_platform() -> Option<(&'static str, &'static str)> {
-    openjdk_platform_for(
-        cfg!(windows),
-        cfg!(target_os = "linux"),
-        process_arch(),
-    )
+/// RI 包名的平台段(生产入口)。
+///
+/// **测试直接调这个函数**而不是重算一遍 `Platform::current()`:重算属于平行
+/// 计算,把 `Platform::Linux` 写死在这里时平行计算仍然是 `Platform::current()`,
+/// 用例看不见(实测 20 条全绿)。直接断言生产函数的返回值,任何写错的平台值都会
+/// 在除「恰好等于当前平台」以外的所有情况下当场红。
+pub(super) fn openjdk_platform() -> Option<(&'static str, &'static str)> {
+    let (platform, arch) = openjdk_platform_wiring();
+    openjdk_platform_for(platform, arch)
+}
+
+/// 生产用的平台 × 架构实参。
+///
+/// 单独成函数是为了让「实参从哪来」可被用例直接读:用例断言它的平台值等于
+/// 当前构建目标。若平台值被写死成别的平台(如 macOS 上写 `Platform::Linux`),
+/// 这条断言当场红——**这是唯一在单平台上能抓到的形态**。
+///
+/// **单平台不可见的部分**:架构检查(`arch != X64 → None`)在平台分支之前,所以
+/// arm64 上「平台值写错」的最终返回值也是 `None`,与正确值同为 `None`。因此
+/// 平台段选择的完整判据是**跨架构实跑**(`cargo test --target x86_64-apple-darwin`,
+/// 让运行期架构为 X64),不是本机单架构运行。
+fn openjdk_platform_wiring() -> (Platform, ProcessArch) {
+    (Platform::current(), process_arch())
+}
+
+/// 判据用的运行平台(枚举,**单实参**)。
+///
+/// 之前这里传给纯函数的是两个 bool(`windows` / `linux`),这是**结构性错误**:
+/// 在 macOS 上两者都是 false,把它们对调在语义上完全不可区分——QA 实测把两个
+/// bool 对调后 `java::` 25 条全绿,而且这个缺陷在 macOS 与 CI 的 Windows job
+/// 两侧都不可见(macOS 两边都 false;Windows 上没有任何平台段断言)。
+/// 换成单枚举后「对调」在类型层面就不可能写出来:只有一个实参。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Platform {
+    Windows,
+    Linux,
+    Macos,
+}
+
+impl Platform {
+    /// 当前构建目标对应的平台。这是全仓唯一把 `cfg!` 转成平台值的地方。
+    pub(super) fn current() -> Self {
+        if cfg!(windows) {
+            Platform::Windows
+        } else if cfg!(target_os = "linux") {
+            Platform::Linux
+        } else {
+            Platform::Macos
+        }
+    }
 }
 
 /// 平台 × 架构 → RI 包名段:判据全参数化,三平台 × 两架构的六个格子都能在本机
 /// 逐个断言(判据 4 的两两交叉)。RI 只发布 Windows/Linux x64 构建,
 /// macOS 与 aarch64 无包。
 pub(super) fn openjdk_platform_for(
-    windows: bool,
-    linux: bool,
+    platform: Platform,
     arch: ProcessArch,
 ) -> Option<(&'static str, &'static str)> {
     if arch != ProcessArch::X64 {
         return None;
     }
-    if windows {
-        Some(("windows-x64", "zip"))
-    } else if linux {
-        Some(("linux-x64", "tar.gz"))
-    } else {
-        None
+    match platform {
+        Platform::Windows => Some(("windows-x64", "zip")),
+        Platform::Linux => Some(("linux-x64", "tar.gz")),
+        Platform::Macos => None,
     }
+}
+
+/// 接线断言的锚点(测试专用):读生产自己的取值函数,不是平行重算
+#[cfg(test)]
+pub(super) fn openjdk_platform_wiring_for_test() -> (Platform, ProcessArch) {
+    openjdk_platform_wiring()
 }
 
 /// RI 发行包名:openjdk-{major}+{build}_{platform}_bin.{ext}

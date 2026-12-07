@@ -613,8 +613,12 @@ pub struct SystemInfo {
     /// `sysctl -n sysctl.proc_translated`:`true` = 正被 Rosetta 翻译执行;
     /// `None` = 未知(Intel 机器没这个键、命令失败或输出非 0/1)
     pub proc_translated: Option<bool>,
-    /// `arch`:与 `uname -m` 同一件事的另一种来源,并列展示便于对照排障
+    /// `arch`:BSD 系 `arch` 命令的原始输出。**在 Rosetta 翻译进程下会报 `i386`**,
+    /// 与 `machine` 的 `x86_64` 不同(该命令自身行为,不是缺陷)
     pub arch: Option<String>,
+    /// `arch` 与 `machine` 是否给出了不同的字符串(Rosetta 下为 true);
+    /// 任一侧缺失时为 false(没有可对比的两个值,前端不该凭空提示)
+    pub arch_disagrees_with_machine: bool,
 }
 
 /// 单个工具链工具的检测结果(detect_toolchains)

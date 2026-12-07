@@ -97,6 +97,8 @@ export interface SystemInfo {
   machine: string | null;
   /** `sysctl -n sysctl.proc_translated`:true = 正被 Rosetta 翻译;null = 未知 */
   procTranslated: boolean | null;
-  /** `arch`:与 `machine` 同一件事的另一种来源 */
+  /** `arch`:BSD 系 `arch` 命令的原始输出;Rosetta 下会报 `i386`,与 `machine` 不同 */
   arch: string | null;
+  /** `arch` 与 `machine` 是否给出了不同的字符串(Rosetta 下为 true) */
+  archDisagreesWithMachine: boolean;
 }

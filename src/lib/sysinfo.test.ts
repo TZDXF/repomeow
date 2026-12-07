@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  archExplainKey,
   rosettaState,
   shouldWarnRosetta,
   shouldWarnRosettaJdk,
@@ -13,9 +14,16 @@ const full: SystemInfo = {
   machine: "arm64",
   procTranslated: false,
   arch: "arm64",
+  archDisagreesWithMachine: false,
 };
 
-const translated: SystemInfo = { ...full, machine: "x86_64", procTranslated: true, arch: "x86_64" };
+const translated: SystemInfo = {
+  ...full,
+  machine: "x86_64",
+  procTranslated: true,
+  arch: "i386",
+  archDisagreesWithMachine: true,
+};
 
 describe("systemInfoRows", () => {
   it("非 macOS 一律空数组(整块不渲染)", () => {
@@ -89,5 +97,20 @@ describe("Rosetta 警告判据", () => {
         expect(shouldWarnRosettaJdk(info, macOS)).toBe(shouldWarnRosetta(info, macOS));
       }
     }
+  });
+});
+
+describe("archExplainKey", () => {
+  it("Rosetta 下 arch 报 i386 才给解释(后端算好的标记,前端不重算)", () => {
+    expect(archExplainKey(translated, true)).toBe("settings.about.archRosettaNote");
+  });
+
+  it("两值一致、任一缺失、非 macOS 都不提示", () => {
+    expect(archExplainKey(full, true)).toBeNull();
+    expect(
+      archExplainKey({ ...full, arch: null, archDisagreesWithMachine: false }, true),
+    ).toBeNull();
+    expect(archExplainKey(translated, false)).toBeNull();
+    expect(archExplainKey(null, true)).toBeNull();
   });
 });

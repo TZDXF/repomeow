@@ -1988,6 +1988,9 @@ export default {
       buildVersion: "Build",
       machine: "Kernel arch",
       arch: "arch reports",
+      /** Under Rosetta `arch` prints i386 (its own behaviour); say so, so it isn't read as a bug */
+      archRosettaNote:
+        "Under Rosetta `arch` prints i386 by its own behaviour; the process still runs x86_64. The kernel arch row is the reliable one.",
       /**
        * Rosetta hint only shown when running translated: actionable (reinstall the
        * native package), not just "performance is slower".

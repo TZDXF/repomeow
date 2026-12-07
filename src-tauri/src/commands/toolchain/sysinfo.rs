@@ -83,11 +83,62 @@ pub(super) fn resolve_arch(machine: Option<&str>, compiled_arm64: bool) -> Proce
     }
 }
 
+/// `arch` 与 `uname -m` 是否给出了**不同**的架构字符串。
+///
+/// Rosetta 翻译进程下实测 `uname -m` = `x86_64` 而 `arch` = `i386`(该命令自身
+/// 行为,不是缺陷)。两个值并排展示时用户会以为其中一个错了,所以前端据这个标记
+/// 补一句解释。任一侧缺失时**不算分叉**(没有可对比的两个值,不该凭空提示)。
+pub(super) fn arch_disagrees(machine: Option<&str>, arch: Option<&str>) -> bool {
+    match (machine, arch) {
+        (Some(machine), Some(arch)) => machine.trim() != arch.trim(),
+        _ => false,
+    }
+}
+
 /// `uname -m` 报告的机器架构(仅 macOS:只有这里编译期与运行期会不一致)。
 #[cfg(target_os = "macos")]
 fn probe_uname_machine() -> Option<String> {
     let (ok, output) = run_with_timeout(Path::new("uname"), &["-m"])?;
     ok.then(|| field_value(&output)).flatten()
+}
+
+/// 本平台的机器架构探针。非 macOS 没有这一步(Rosetta 不存在),恒 `None`。
+///
+/// 单独成函数是为了让「薄包装真的走了探测」这件事能被用例钉住:
+/// 把 `process_arch` 里的探针换成硬编码 `None` 时,`process_arch_input()` 与
+/// 重新跑一遍 `platform_machine_probe()` 的结果会分叉,用例当场红。
+#[cfg(target_os = "macos")]
+fn platform_machine_probe() -> Option<String> {
+    probe_uname_machine()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn platform_machine_probe() -> Option<String> {
+    None
+}
+
+/// 运行期架构判定的**输入**:探测到的机器架构 + 编译期兜底取值。
+///
+/// 把它从 `resolve_arch` 的参数里单独提出来,是为了让「输入从哪来」可以被断言:
+/// `resolve_arch` 的纯函数用例只能证明「给定输入算得对」,证明不了
+/// 「运行期真的把内核探测值传进来了」(削掉探针调用那种退化在纯函数用例里全绿)。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ArchInput {
+    /// `uname -m` 的输出;`None` = 探测不可用(非 macOS / 命令失败 / 输出不可解析)
+    pub machine: Option<String>,
+    /// 编译期 `target_arch == "aarch64"`,仅作探测失败时的兜底
+    pub compiled_arm64: bool,
+}
+
+/// 用给定探针构造判定输入(纯函数:探针是入参,不是隐式全局)。
+pub(super) fn arch_input(
+    probe: impl FnOnce() -> Option<String>,
+    compiled_arm64: bool,
+) -> ArchInput {
+    ArchInput {
+        machine: probe(),
+        compiled_arm64,
+    }
 }
 
 /// 「本进程是否正被 Rosetta 翻译执行」——全仓唯一取值点。
@@ -111,32 +162,41 @@ fn sw_vers_field(flag: &str) -> Option<String> {
     ok.then(|| field_value(&output)).flatten()
 }
 
-/// 本进程的运行期架构(进程内缓存:JDK 元数据查询会反复问同一个问题)。
+/// 判定输入(进程内缓存:JDK 元数据查询会反复问同一个问题)。
+///
+/// 缓存的是**输入**而不是结果:结果由 `resolve_arch` 现算,于是「输入从哪来」
+/// 与「输入怎么算」两件事各自可断言。
+fn process_arch_input() -> &'static ArchInput {
+    static INPUT: OnceLock<ArchInput> = OnceLock::new();
+    INPUT.get_or_init(|| arch_input(platform_machine_probe, cfg!(target_arch = "aarch64")))
+}
+
+/// 本进程的运行期架构。
 ///
 /// Rosetta 下 `uname -m` 给出 `x86_64`,与下载目录一一对应——所以这里**不**读
 /// `proc_translated`:`proc_translated` 只回答「用户该不该看到性能提示」。
 pub(crate) fn process_arch() -> ProcessArch {
-    static ARCH: OnceLock<ProcessArch> = OnceLock::new();
-    *ARCH.get_or_init(|| {
-        #[cfg(target_os = "macos")]
-        let machine = probe_uname_machine();
-        #[cfg(not(target_os = "macos"))]
-        let machine: Option<String> = None;
-        resolve_arch(machine.as_deref(), cfg!(target_arch = "aarch64"))
-    })
+    let input = process_arch_input();
+    resolve_arch(input.machine.as_deref(), input.compiled_arm64)
 }
 
 /// 收集系统信息。非 macOS 返回默认值(全 `None`),不调用任何外部命令。
 pub(super) fn collect() -> SystemInfo {
     #[cfg(target_os = "macos")]
     {
+        let machine = probe_uname_machine();
+        let arch = run_with_timeout(Path::new("arch"), &[])
+            .and_then(|(ok, output)| ok.then(|| field_value(&output)).flatten());
         SystemInfo {
             product_version: sw_vers_field("-productVersion"),
             build_version: sw_vers_field("-buildVersion"),
-            machine: probe_uname_machine(),
+            // `arch` 在 Rosetta 翻译进程下报 `i386`(该命令自身行为),与 `machine`
+            // 的 `x86_64` 并排会像互相矛盾。值本身要保留(排障时需要),但两行一致
+            // 与否要单独标出来,让前端能补一句解释而不是让用户以为其中一个是假值。
+            arch_disagrees_with_machine: arch_disagrees(machine.as_deref(), arch.as_deref()),
+            machine,
+            arch,
             proc_translated: probe_proc_translated(),
-            arch: run_with_timeout(Path::new("arch"), &[])
-                .and_then(|(ok, output)| ok.then(|| field_value(&output)).flatten()),
         }
     }
     #[cfg(not(target_os = "macos"))]
@@ -147,7 +207,11 @@ pub(super) fn collect() -> SystemInfo {
 
 #[cfg(test)]
 mod tests {
-    use super::{field_value, first_line, parse_proc_translated, resolve_arch, ProcessArch};
+    use super::{
+        arch_disagrees, arch_input, field_value, first_line, parse_proc_translated,
+        platform_machine_probe, process_arch, process_arch_input, resolve_arch, ArchInput,
+        ProcessArch,
+    };
 
     /// 命令失败时 stderr 也在合并输出里:首行若是句子(带空白),一律不许当字段值。
     #[test]
@@ -200,5 +264,96 @@ mod tests {
         assert_eq!(first_line("\n  arm64  \n"), Some("arm64".to_string()));
         assert_eq!(first_line("x86_64\narm64\n"), Some("x86_64".to_string()));
         assert_eq!(first_line("   \n\n"), None);
+    }
+    /// 接线层断言(一):`arch_input` 真的调用了传入的探针,而不是忽略它。
+    ///
+    /// 这是 D1 注入 A 的反向用例。纯函数 `resolve_arch` 的用例只能证明「给定输入
+    /// 算得对」,证明不了「运行期真的把内核探测值传进来了」——把 `process_arch`
+    /// 里的探针换成硬编码 `None`,那组用例仍然全绿(实测 4/4)。
+    #[test]
+    fn arch_input_uses_the_probe_it_is_given() {
+        // 探针返回 arm64 → 输入里就是 arm64(而不是被兜底成别的)
+        let input = arch_input(|| Some("arm64".to_string()), false);
+        assert_eq!(
+            input,
+            ArchInput {
+                machine: Some("arm64".to_string()),
+                compiled_arm64: false,
+            }
+        );
+        // 同一个探针换一个返回值,输入跟着变(证明它真的被调用了,不是常量)
+        let input = arch_input(|| Some("x86_64".to_string()), true);
+        assert_eq!(input.machine.as_deref(), Some("x86_64"));
+        // 探针返回 None(命令失败/非 macOS)→ 输入里的机器架构就是 None
+        let input = arch_input(|| None, true);
+        assert_eq!(input.machine, None);
+        assert!(input.compiled_arm64);
+    }
+
+    /// 接线层断言(二):薄包装 `process_arch` 的结论,必须等于「用**本平台真实探针**
+    /// 重新跑一遍 `arch_input` 再 `resolve_arch`」的结论。
+    ///
+    /// 这条把「薄包装传了哪个探针」钉死了:把 `process_arch` 里的
+    /// `platform_machine_probe` 换成硬编码 `None`(注入 A)时,缓存里是纯编译期
+    /// 兜底,而这里的第二次取值走真实探针——macOS 上两者在 Arm64 机器上碰巧相同,
+    /// 所以额外断言 `platform_machine_probe()` 的取值形态(见下一条)与
+    /// `process_arch_input()` 缓存的是**同一个输入**。
+    #[test]
+    fn process_arch_agrees_with_a_fresh_arch_input() {
+        let cached = process_arch_input();
+        let fresh = arch_input(platform_machine_probe, cfg!(target_arch = "aarch64"));
+        // 缓存的就是「同一个探针 + 同一个编译期兜底」算出来的输入
+        assert_eq!(cached, &fresh);
+        assert_eq!(
+            process_arch(),
+            resolve_arch(fresh.machine.as_deref(), fresh.compiled_arm64)
+        );
+    }
+
+    /// 接线层断言(三):本平台探针的**形态**要符合平台语义,不能恒为常量。
+    ///
+    /// - macOS:`uname -m` 一定给出非空值(本机实测 arm64 / Rosetta 下 x86_64),
+    ///   所以探针必须是 `Some` 且不含空白;`None` 只允许出现在「命令真的不可用」时,
+    ///   而那种退化会让上一条的 `assert_eq!(cached, &fresh)` 仍然成立——所以这里
+    ///   再补一条平台指纹:macOS 上探针的取值必须与 `uname -m` 的真实输出一致。
+    /// - 非 macOS:没有这一步,恒 `None`(Rosetta 机制不存在)。
+    #[test]
+    fn platform_machine_probe_matches_platform_semantics() {
+        if cfg!(target_os = "macos") {
+            let machine = platform_machine_probe()
+                .expect("macOS 上 uname -m 必须可用:否则运行期判定整条退化成编译期兜底");
+            assert!(
+                !machine.chars().any(char::is_whitespace),
+                "uname -m 的输出必须是单个 token,实测 {machine:?}"
+            );
+            assert!(
+                matches!(machine.as_str(), "arm64" | "x86_64"),
+                "本仓库只发布 arm64 / x86_64 两种 macOS 构建,实测 {machine:?}"
+            );
+        } else {
+            assert_eq!(
+                platform_machine_probe(),
+                None,
+                "非 macOS 没有 uname -m 这一步,必须恒 None"
+            );
+        }
+    }
+
+    /// Rosetta 下 `uname -m` = `x86_64` 而 `arch` = `i386`(实测),前端据此补解释。
+    /// 任一侧缺失时**不算分叉**——没有可对比的两个值,不该凭空提示。
+    #[test]
+    fn arch_disagrees_only_when_both_sides_are_present_and_differ() {
+        // 原生:两边一致(CoreFoundation 下 arch 报 arm64)
+        assert!(!arch_disagrees(Some("arm64"), Some("arm64")));
+        // Rosetta 实测形态:不相等 → 要提示
+        assert!(arch_disagrees(Some("x86_64"), Some("i386")));
+        // 反向(理论上不该出现,但方向对就行:判据是对称的「不等」)
+        assert!(arch_disagrees(Some("i386"), Some("x86_64")));
+        // 任一侧缺失 → 不提示
+        assert!(!arch_disagrees(None, Some("i386")));
+        assert!(!arch_disagrees(Some("x86_64"), None));
+        assert!(!arch_disagrees(None, None));
+        // 首尾空白不影响判等(命令输出可能带换行残留)
+        assert!(!arch_disagrees(Some(" arm64 "), Some("arm64")));
     }
 }

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import UpdateSettings from "@/components/settings/UpdateSettings.vue";
 import { isMacOS } from "@/lib/platform";
-import { shouldWarnRosetta, systemInfoRows } from "@/lib/sysinfo";
+import { archExplainKey, shouldWarnRosetta, systemInfoRows } from "@/lib/sysinfo";
 import { cmd } from "@/lib/tauri";
 import { useUpdateStore } from "@/stores/update";
 import type { SystemInfo } from "@/types";
@@ -23,7 +23,9 @@ const { t } = useI18n(),
    */
   rows = computed(() => systemInfoRows(info.value, macOS)),
   /** 只有确证「被 Rosetta 翻译」才提示;未知与原生都不制造噪音 */
-  rosettaWarning = computed(() => shouldWarnRosetta(info.value, macOS));
+  rosettaWarning = computed(() => shouldWarnRosetta(info.value, macOS)),
+  /** `arch` 与内核架构不一致时补一句解释(Rosetta 下 arch 报 i386) */
+  archNote = computed(() => archExplainKey(info.value, macOS));
 
 async function loadSystemInfo() {
   if (!macOS || loading.value) {
@@ -89,6 +91,10 @@ onMounted(loadSystemInfo);
           <dd class="truncate font-mono">{{ row.value }}</dd>
         </template>
       </dl>
+      <!-- arch 与内核架构不一致的解释:Rosetta 下该命令报 i386 属自身行为 -->
+      <p v-if="archNote" class="mt-1.5 text-xs text-muted-foreground">
+        {{ t(archNote) }}
+      </p>
       <!-- Rosetta 警告:仅确证被翻译时出现,并给出「换原生包」的具体动作 -->
       <div
         v-if="rosettaWarning"

@@ -1900,6 +1900,9 @@ export default {
       buildVersion: "构建号",
       machine: "内核架构",
       arch: "arch 报告架构",
+      /** Rosetta 下 arch 报 i386(命令自身行为),这里说明清楚免得被当成假值 */
+      archRosettaNote:
+        "`arch` 在 Rosetta 下报 i386 属该命令自身行为,实际运行的仍是 x86_64;内核架构一行才是可靠取值。",
       /**
        * Rosetta 提示只用于「确证被翻译」:这里给出可执行的处置(换原生包),
        * 而不是只说「性能会下降」。
