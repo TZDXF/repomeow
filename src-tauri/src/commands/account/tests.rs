@@ -203,48 +203,55 @@ fn macos_gh_candidates_cover_nix_and_macports() {
 /// 三条平台文案在本机全部可断言(参数化而非 `cfg!`):
 /// 用 `cfg!` 时本机只跑自己那一支,「Windows 分支写成 macOS 路径」这种缺陷
 /// 在 macOS runner 上是绿的,要等 CI 的 Windows job 才红。
+///
+/// **串台用「平台两两交叉矩阵」判,不靠逐个方向想到哪补到哪**:
+/// 每个平台分支都被断言不含另外两个平台的特征指纹。写成矩阵是因为
+/// 逐个补时「Linux 里冒出 winget」「Windows 里冒出 snap」这类方向
+/// 要别人提醒才想得到——我补 macOS 那条反方向就是被提醒后才补的。
 #[test]
 fn gh_not_found_detail_is_platform_specific() {
     let windows = gh::gh_not_found_detail_for(gh::GhPlatform::Windows);
     let macos = gh::gh_not_found_detail_for(gh::GhPlatform::Macos);
     let linux = gh::gh_not_found_detail_for(gh::GhPlatform::Linux);
 
-    // Windows 上没有 /opt/homebrew,写进去等于给用户假路径
-    assert!(
-        !windows.contains("/opt/homebrew") && !windows.contains("/opt/local/bin"),
-        "Windows 文案不该出现 macOS 专属路径: {windows}"
-    );
-    assert!(
-        windows.contains("winget") || windows.contains("GitHub CLI"),
-        "Windows 文案要给出 Windows 的安装方式: {windows}"
-    );
+    // 各平台「该有」的指纹:路径样式与安装方式
+    let win_fp = ["%ProgramFiles%", "%LOCALAPPDATA%", "winget"];
+    let mac_fp = ["/opt/homebrew", "/opt/local/bin", "brew install"];
+    let lin_fp = ["/snap/bin", "https://cli.github.com"];
 
-    // macOS:Homebrew 与 MacPorts 都要提(两类用户都会遇到)
-    assert!(
-        macos.contains("/opt/homebrew/bin"),
-        "macOS 文案要给出 Homebrew 路径: {macos}"
-    );
-    assert!(
-        macos.contains("/opt/local/bin"),
-        "macOS 文案也要给出 MacPorts 路径: {macos}"
-    );
-    assert!(
-        macos.contains("brew install gh"),
-        "macOS 文案要给出 brew 安装命令: {macos}"
-    );
-    // 反向也要assert:macOS 分支不能念 Windows 的安装方式
-    assert!(
-        !macos.contains("winget") && !macos.contains("%ProgramFiles%"),
-        "macOS 文案不该出现 Windows 专属方式: {macos}"
-    );
+    // 交叉矩阵:任一份文案里出现别的平台指纹 = 串台,必须为空
+    let matrix: [(&str, &str, &[&str]); 6] = [
+        ("Windows", &windows, &mac_fp),
+        ("Windows", &windows, &lin_fp),
+        ("macOS", &macos, &win_fp),
+        ("macOS", &macos, &lin_fp),
+        ("Linux", &linux, &win_fp),
+        ("Linux", &linux, &mac_fp),
+    ];
+    for (platform, text, foreign) in matrix {
+        for fp in foreign {
+            assert!(
+                !text.contains(fp),
+                "{platform} 文案出现外部平台特征 {fp:?}(串台): {text}"
+            );
+        }
+    }
 
-    // Linux:不该出现 Homebrew 的 Apple Silicon 前缀
-    assert!(
-        !linux.contains("/opt/homebrew"),
-        "Linux 文案不该出现 macOS 专属路径: {linux}"
-    );
+    // 正向:每个平台自己该有的指纹必须都在(否则「按平台分支」就是假的)
+    for fp in win_fp {
+        assert!(
+            windows.contains(fp),
+            "Windows 文案缺自己的特征 {fp:?}: {windows}"
+        );
+    }
+    for fp in mac_fp {
+        assert!(macos.contains(fp), "macOS 文案缺自己的特征 {fp:?}: {macos}");
+    }
+    for fp in lin_fp {
+        assert!(linux.contains(fp), "Linux 文案缺自己的特征 {fp:?}: {linux}");
+    }
 
-    // 三份文案必须互不相同(否则「按平台分支」就是假的)
+    // 三份文案必须互不相同
     assert_ne!(windows, macos);
     assert_ne!(macos, linux);
     assert_ne!(windows, linux);
