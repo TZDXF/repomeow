@@ -4,6 +4,8 @@ use std::time::Duration;
 use crate::models::{ToolchainCaps, ToolchainKind, ToolchainStatus, ToolchainVersion};
 
 use super::operation::caps_for;
+#[cfg(unix)]
+use super::process::is_executable_file;
 use super::process::{
     classify_source, cli_hits_on_path, display_path, run_with_timeout, run_with_timeout_in,
 };
@@ -38,9 +40,12 @@ pub(super) fn current_platform() -> Platform {
 /// macOS 上的 .NET 与 PowerShell 7 属于「不适用的桌面环境工具」,未安装时整条不展示
 /// (已安装则照常展示并给出能力);其他平台一律保留,未安装时显示「未检测到」。
 ///
-/// Xcode / 命令行工具反过来:只在 macOS 上有意义,其他平台整条剔除(不论 found)。
+/// Xcode / 命令行工具与 Homebrew 反过来:只在 macOS 上有意义,其他平台整条剔除
+/// (不论 found)。brew 在 Linux 上也有发行版(`/home/linuxbrew`),但本项按
+/// `ToolchainKind::Apple` 分组、只回答「这台 mac 上 brew 装没装」,不扩到 Linux——
+/// 扩了就要新增 kind 与前端分组,与本次「复用 Apple」的范围不符。
 pub(super) fn hidden_on_platform(platform: Platform, id: &str, found: bool) -> bool {
-    if id == "xcode" {
+    if matches!(id, "xcode" | "brew") {
         return platform != Platform::Macos;
     }
     !found && platform == Platform::Macos && matches!(id, "dotnet" | "pwsh")
@@ -54,7 +59,9 @@ pub(super) fn retain_for_platform(platform: Platform, statuses: &mut Vec<Toolcha
 pub(super) struct ToolSpec {
     pub(super) id: &'static str,
     pub(super) kind: ToolchainKind,
-    version_args: &'static [&'static str],
+    /// 取版本的参数;`pub(super)` 只为让单测钉住 brew 用的是 `--version`
+    /// (其余工具的取值方式已由各自解析用例间接覆盖)
+    pub(super) version_args: &'static [&'static str],
 }
 
 pub(super) const TOOLS: &[ToolSpec] = &[
@@ -130,6 +137,14 @@ pub(super) const TOOLS: &[ToolSpec] = &[
         kind: ToolchainKind::Apple,
         version_args: &[],
     },
+    // Homebrew 自身:macOS 专属,复用 `ToolchainKind::Apple`(与 xcode 同分组),
+    // 因此不需要新增 kind —— 不涉及 `models.rs` / `lib/toolchain.ts` /
+    // 两处 i18n 的 `groups.*` 四处同步。命中路径见 `brew_hit`(不是纯 PATH 查找)。
+    ToolSpec {
+        id: "brew",
+        kind: ToolchainKind::Apple,
+        version_args: &["--version"],
+    },
 ];
 
 pub(super) fn detect_toolchains_blocking() -> Vec<ToolchainStatus> {
@@ -143,10 +158,31 @@ pub(super) fn detect_toolchains_on(platform: Platform) -> Vec<ToolchainStatus> {
     // 生产接线:真实 PATH 命中 + 真实 `--version` 探测 + 真实 xcode 探测
     detect_toolchains_with(
         platform,
-        cli_hits_on_path,
+        tool_hits_on_path,
         |spec, exe| probe_version(exe, spec.version_args),
         super::xcode::detect_xcode_status(platform),
     )
+}
+
+/// 检测项的命中来源分派:**brew 不是纯 PATH 查找**。
+///
+/// brew 还要认 `HOMEBREW_PREFIX` 与静态 prefix(`/opt/homebrew`、`/usr/local`),
+/// 因为按官方方式装了 brew 却没配 `shellenv` 的机器,GUI 冷启动的 PATH 里没有
+/// `/opt/homebrew/bin`,纯 PATH 查找会整条漏掉(见 `brew_hit`)。
+///
+/// 分派放在这里而不是 `detect_one` 里:`detect_toolchains_with` 的 `hits` 是唯一的
+/// 命中来源入口,放在这里才能被单测注入 —— 钉住「brew 真的走 brew_hit」这件事
+/// 需要一个「删除本分派就红」的用例,而 `detect_one` 内部的分派无法被注入替代。
+///
+/// 不加 `#[cfg]`:`TOOLS` 在每个平台都是全量遍历,门控会让 `brew_hit` 在另一平台
+/// 没有调用方而报 `dead_code`;Windows 上多一次 `where.exe brew` 是这种门控口径的
+/// 已知代价,而且 brew 本来就会被 `hidden_on_platform` 从结果里剔除。
+pub(super) fn tool_hits_on_path(id: &str) -> Vec<PathBuf> {
+    if id == "brew" {
+        brew_hit().into_iter().collect()
+    } else {
+        cli_hits_on_path(id)
+    }
 }
 
 /// 同上,但「PATH 命中」「版本探测」「xcode 结论」三者都作为参数传入。
@@ -341,6 +377,99 @@ fn detect_one(
         status.version = probe(spec, exe);
     }
     status
+}
+
+/// `HOMEBREW_PREFIX` 的环境变量名(Homebrew 用它标出实际安装前缀)。
+pub(super) const HOMEBREW_PREFIX_ENV: &str = "HOMEBREW_PREFIX";
+
+/// brew 可执行文件相对 prefix 的位置(macOS 上是 `bin/brew`)。
+const BREW_BIN_SUBPATH: &str = "bin/brew";
+
+/// 静态候选 prefix:Apple Silicon 的 `/opt/homebrew` 与 Intel 的 `/usr/local`。
+///
+/// 两者本来也在 `process::fallback_probe_dirs` 的兜底目录里,但那条路径的前提是
+/// 「登录 shell 探测失败」——探测成功时只认 shell 的真实 PATH。用户按官方方式装了
+/// brew 却没配 `shellenv` 时,GUI 冷启动的 PATH 里没有 `/opt/homebrew/bin`,
+/// 于是 brew 整条漏掉;所以静态 prefix 独立列在这里,不依赖兜底目录何时生效。
+pub(super) const HOMEBREW_STATIC_PREFIXES: &[&str] = &["/opt/homebrew", "/usr/local"];
+
+/// brew 检测项的命中路径。优先级(顺序本身是判据,不是美观):
+/// 1. `HOMEBREW_PREFIX` 指向的 prefix —— 用户把 brew 装到 `/Users/x/homebrew` 这类
+///    非标准位置时,静态表与不含 shellenv 的 PATH 都会漏,而这个环境变量一定指对;
+/// 2. PATH(登录 shell 的真实 PATH 由 `cli_hits_on_path` 提供)—— 配了 `shellenv`
+///    的用户靠这条命中,拿到的就是「用户在终端里 `which brew` 会得到的那个」;
+/// 3. 静态 prefix 兜底 —— 探测失败或未配 shellenv 时仍能认出 Apple Silicon / Intel
+///    的标准安装。
+///
+/// 环境变量必须排在静态 prefix **之前**:改过 prefix 的用户,`/opt/homebrew/bin/brew`
+/// 往往仍是旧安装残留且依然可执行,静态项在前就会报出用户已经不用的那个 brew
+/// (版本、来源、更新通道全部指向旧 prefix)。
+///
+/// 每一跳都要过「可执行文件真的存在」这一关(由 `brew_hit_with` 自己保证,不依赖
+/// 调用方):静态 prefix 是猜的,卸载后残留的空目录最典型;PATH 那一跳虽然上游
+/// `cli_hits_on_path` 已经校验过,但判据放在这里才是结构性的。
+///
+/// 无平台门控:`detect_one` 在每个平台都会遍历 `TOOLS`,所以本函数在 Windows 上
+/// 也有真实调用方(只是结果随后被 `hidden_on_platform` 剔除)——门控加在这里会
+/// 触发 `cannot find`,加在调用点又会是 dead_code。可执行判定由
+/// `brew_candidate_is_executable` 按平台给实现。
+pub(super) fn brew_hit() -> Option<PathBuf> {
+    let env_prefix = std::env::var_os(HOMEBREW_PREFIX_ENV).filter(|value| !value.is_empty());
+    brew_hit_with(
+        env_prefix.map(|prefix| Path::new(&prefix).join(BREW_BIN_SUBPATH)),
+        cli_hits_on_path("brew").into_iter().next(),
+        static_brew_candidates(HOMEBREW_STATIC_PREFIXES),
+        brew_candidate_is_executable,
+    )
+}
+
+/// 「这个候选路径是不是可用的 brew 可执行文件」。
+/// Unix 判 `is_file && mode & 0o111`(与 `cli_hits_on_path` 同一判据,避免两套口径);
+/// Windows 只判存在(本项在 Windows 上最终会被剔除,不值得为它引入权限位依赖)。
+#[cfg(unix)]
+fn brew_candidate_is_executable(path: &Path) -> bool {
+    is_executable_file(path)
+}
+
+#[cfg(windows)]
+fn brew_candidate_is_executable(path: &Path) -> bool {
+    path.is_file()
+}
+
+/// `brew_hit` 的判定本体:三个来源与「文件是否存在」全部作为参数传入。
+/// 这样单测能钉住**优先级**与**逐跳存在性校验**,而不依赖测试机装了什么 brew
+/// (本机一定装/CI runner 一定没装这类差异会让断言随机器漂移)。
+pub(super) fn brew_hit_with(
+    env_candidate: Option<PathBuf>,
+    path_hit: Option<PathBuf>,
+    static_candidates: Vec<PathBuf>,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    // **三跳一律过存在性校验**,不靠调用方施舍。此前 PATH 那一跳是
+    // `if path_hit.is_some() { return path_hit }`,与上方 doc 的「每一跳都要过这一关」
+    // 直接矛盾 —— 现网没出问题只是因为 `cli_hits_on_path` 自己带了校验(unix 走
+    // `is_executable_file`、Windows 走 `where.exe`),这属于「判据写在 doc 上、
+    // 却不由结构兜住」。把校验放进这里,「漏掉一跳」就变成做不到错,而不是记得做。
+    if let Some(candidate) = env_candidate.filter(|candidate| exists(candidate)) {
+        return Some(candidate);
+    }
+    if let Some(candidate) = path_hit.filter(|candidate| exists(candidate)) {
+        return Some(candidate);
+    }
+    static_candidates
+        .into_iter()
+        .find(|candidate| exists(candidate))
+}
+
+/// 静态 prefix → 候选可执行路径(纯函数,与真实 Environment 和文件系统都无关)。
+///
+/// 无平台门控:`brew_hit` 在所有平台都调用它(`detect_one` 全量遍历 `TOOLS`),
+/// 加 `unix` 门控会让 Windows 那遍报 `cannot find`。
+pub(super) fn static_brew_candidates(static_prefixes: &[&str]) -> Vec<PathBuf> {
+    static_prefixes
+        .iter()
+        .map(|prefix| Path::new(prefix).join(BREW_BIN_SUBPATH))
+        .collect()
 }
 
 #[cfg(not(windows))]

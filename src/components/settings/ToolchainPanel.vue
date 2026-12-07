@@ -86,6 +86,9 @@ function displayName(tool: ToolchainStatus): string {
   if (tool.id === "xcode") {
     return "Xcode / CLT";
   }
+  if (tool.id === "brew") {
+    return "Homebrew";
+  }
   return tool.id === "vp" ? "vp (Vite+)" : tool.id;
 }
 

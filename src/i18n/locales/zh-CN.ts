@@ -1779,7 +1779,7 @@ export default {
           go: "Go",
           git: "Git",
           powershell: "PowerShell",
-          apple: "Apple (Xcode)",
+          apple: "Apple (Xcode / Homebrew)",
         },
         notFound: "未检测到",
         installedNoVersion: "已安装",

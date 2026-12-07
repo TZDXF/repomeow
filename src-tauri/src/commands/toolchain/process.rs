@@ -198,8 +198,10 @@ pub(super) fn path_hits_in(cli: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// 「这个路径是不是一个可执行文件」。门控与 `cli_hits_on_path` 的 unix 分支一致
+/// (它依赖 Unix 的权限位 API);跨模块被 brew 的 prefix 候选复用,不另写第二份判据。
 #[cfg(unix)]
-fn is_executable_file(path: &Path) -> bool {
+pub(super) fn is_executable_file(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     // metadata() 跟随符号链接:nvm/volta/fnm 的 bin 常是 symlink,不能按目录项本身判断
     path.metadata()

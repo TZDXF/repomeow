@@ -1280,3 +1280,409 @@ fn fish_branch_without_writing_file_falls_back_to_none() {
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(path, None, "空探针结果必须判失败");
 }
+
+// ---- TZD-195:#7 brew 作为工具链检测项(HOMEBREW_PREFIX 优先) ────────────────
+
+#[test]
+fn brew_is_registered_as_apple_toolchain_with_version_flag() {
+    // 复用 `ToolchainKind::Apple`(与 xcode 同分组):不新增 kind,因此
+    // `models.rs` / `src/lib/toolchain.ts` / 两处 i18n 的 `groups.*` 都无需同步。
+    let brew = TOOLS
+        .iter()
+        .find(|spec| spec.id == "brew")
+        .expect("TOOLS 缺少 brew 检测项");
+    assert_eq!(brew.kind, ToolchainKind::Apple);
+    // brew 的取版本方式是 `--version`(与 xcode 的 `xcode-select -p` 不同)
+    assert_eq!(brew.version_args, ["--version"]);
+    // `--version` 应能解析出真实版本:Homebrew 输出首行形如 "Homebrew 4.3.1"
+    assert_eq!(extract_semver("Homebrew 4.3.1").as_deref(), Some("4.3.1"));
+    assert_eq!(
+        extract_semver("Homebrew 7.0.19\n/opt/homebrew/Library/...").as_deref(),
+        Some("7.0.19")
+    );
+}
+
+#[test]
+fn brew_caps_expose_update_only() {
+    // 只给「更新」:`brew update` 是用户在终端里自己会敲的那条。
+    // 装/卸都不提供 —— 装 brew 是官方安装脚本的事,卸 brew 会连带卸掉用它装的全部工具。
+    let installed = caps_for("brew", true, Some("brew"), false);
+    assert!(installed.can_update);
+    assert!(!installed.can_install && !installed.can_uninstall);
+    assert!(!installed.can_switch && !installed.can_list_remote);
+    // 未检出时不给更新入口(没有可执行文件可跑)
+    let missing = caps_for("brew", false, None, false);
+    assert!(!missing.can_update);
+}
+
+#[test]
+fn brew_operation_is_update_only() {
+    assert_eq!(
+        resolve_op("brew", "update", None, None).unwrap(),
+        "brew update"
+    );
+    for op in [
+        "install",
+        "uninstall",
+        "use",
+        "install_version",
+        "uninstall_version",
+    ] {
+        assert!(
+            resolve_op("brew", op, None, None).is_err(),
+            "brew 不应支持 {op}"
+        );
+    }
+}
+
+#[test]
+fn brew_static_candidates_cover_applesilicon_and_intel() {
+    // 静态 prefix 表是 brew 兜底的唯一来源,两支架构都要在
+    let candidates = super::detect::static_brew_candidates(super::detect::HOMEBREW_STATIC_PREFIXES);
+    assert_eq!(
+        candidates,
+        vec![
+            std::path::PathBuf::from("/opt/homebrew/bin/brew"),
+            std::path::PathBuf::from("/usr/local/bin/brew"),
+        ]
+    );
+}
+
+#[test]
+fn brew_hit_prefers_homebrew_prefix_over_static_and_path() {
+    use std::path::PathBuf;
+
+    let env = PathBuf::from("/Users/x/homebrew/bin/brew");
+    let path_hit = PathBuf::from("/opt/homebrew/bin/brew");
+    let statics = super::detect::static_brew_candidates(super::detect::HOMEBREW_STATIC_PREFIXES);
+
+    // 环境变量给出的 prefix 排第一 —— 改过 prefix 的用户,静态路径可能只是旧安装残留
+    let all = |_: &std::path::Path| true;
+    assert_eq!(
+        super::detect::brew_hit_with(
+            Some(env.clone()),
+            Some(path_hit.clone()),
+            statics.clone(),
+            all
+        ),
+        Some(env.clone())
+    );
+
+    // 环境变量指向的路径不存在:退回 PATH 命中
+    let only_path = |candidate: &std::path::Path| candidate == path_hit;
+    assert_eq!(
+        super::detect::brew_hit_with(
+            Some(env),
+            Some(path_hit.clone()),
+            statics.clone(),
+            only_path
+        ),
+        Some(path_hit)
+    );
+
+    // 环境变量与 PATH 都没有:静态 prefix 兜底(此处只有 /opt/homebrew 存在)。
+    // 判据用 `Path` 相等,不用字符串比较 —— Windows 的 `Path::join` 用 `\`,
+    // 字符串比对会在那条 job 上假红(判据 2 含断言侧)。
+    let static_hit = PathBuf::from("/opt/homebrew").join("bin").join("brew");
+    let only_static = |candidate: &std::path::Path| candidate == static_hit;
+    assert_eq!(
+        super::detect::brew_hit_with(None, None, statics, only_static),
+        Some(static_hit)
+    );
+}
+
+/// PATH 那一跳**也必须**过存在性校验,不能靠上游 `cli_hits_on_path` 施舍。
+///
+/// 这条是评审指出的缺口:此前的实现是 `if path_hit.is_some() { return path_hit }`,
+/// 与 doc 的「每一跳都要过这一关」矛盾 —— 现网无缺陷,但判据不由结构兜住。
+/// 用「存在性一律为假」的 `exists` 直接喂一个 `path_hit` 即可钉住:
+/// 若实现改回不过校验,本用例会返回那个路径而红。
+#[test]
+fn brew_hit_validates_path_hit_existence_too() {
+    use std::path::PathBuf;
+
+    // exists 恒为假:三跳都没有真文件,必须一路回落到 None
+    let none = |_: &std::path::Path| false;
+    assert_eq!(
+        super::detect::brew_hit_with(
+            None,
+            Some(PathBuf::from("/nonexistent/brew")),
+            Vec::new(),
+            none
+        ),
+        None,
+        "PATH 那一跳必须与另两跳同一判据:文件不存在就不能算命中"
+    );
+
+    // 三跳都有值时,存在性校验要能逐跳生效(只有 PATH 那个真实存在)
+    let env = PathBuf::from("/Users/x/homebrew/bin/brew");
+    let path_hit = PathBuf::from("/usr/local/bin/brew");
+    let only_path = |candidate: &std::path::Path| candidate == path_hit;
+    assert_eq!(
+        super::detect::brew_hit_with(Some(env), Some(path_hit.clone()), Vec::new(), only_path),
+        Some(path_hit),
+        "env 不存在、PATH 存在时应命中 PATH"
+    );
+}
+
+/// 生产接线:**`detect_toolchains_on` 必须把 brew 走 `tool_hits_on_path`**,
+/// 而 `tool_hits_on_path("brew")` 必须真的分派到 `brew_hit`。
+///
+/// 为什么不在本进程里断言:`HOMEBREW_PREFIX` 为空时 `brew_hit()` 与本机
+/// `cli_hits_on_path("brew")` **返回同一个路径**(都是 `/opt/homebrew/bin/brew`),
+/// 于是「删掉分派」与「换掉接线」两种变异都看不出差别 —— 这是评审实测指出的:
+/// 原来那条 e2e 删掉分派照样绿。
+///
+/// 所以本用例在**子进程**里设一个静态表之外的 `HOMEBREW_PREFIX`,让两套来源
+/// 必然不同,再断言生产入口取到的是 env prefix:
+/// - 变异 A(`detect_toolchains_on` 改成传 `cli_hits_on_path`)→ 取到 `/opt/homebrew/bin/brew` → 红
+/// - 变异 B(`tool_hits_on_path` 删掉 brew 分支)→ 同样取到 `/opt/homebrew/bin/brew` → 红
+#[cfg(unix)]
+#[test]
+fn production_entry_routes_brew_through_homebrew_prefix() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const ENV_FLAG: &str = "REPOMEOW_TEST_BREW_PRODUCTION_ENTRY";
+
+    if std::env::var_os(ENV_FLAG).is_none() {
+        let dir = std::env::temp_dir().join(format!("repomeow-brew-entry-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let brew = dir.join("bin").join("brew");
+        std::fs::write(&brew, "#!/bin/sh\necho Homebrew 9.9.9\n").unwrap();
+        std::fs::set_permissions(&brew, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "commands::toolchain::tests::production_entry_routes_brew_through_homebrew_prefix",
+            ])
+            .env(ENV_FLAG, "1")
+            .env("HOMEBREW_PREFIX", &dir)
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("1 passed"),
+            "子进程用例失败: {stdout}{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+
+    let prefix = std::path::PathBuf::from(
+        std::env::var("HOMEBREW_PREFIX").expect("外层应传入 HOMEBREW_PREFIX"),
+    );
+    let expected = prefix.join("bin").join("brew");
+
+    // 前提:两套来源在这台机器上确实不同,否则本用例失去判别力
+    let path_only = super::process::cli_hits_on_path("brew");
+    assert!(
+        !path_only.contains(&expected),
+        "前提不成立:PATH 那一跳也命中了 env prefix,用例无判别力: {path_only:?}"
+    );
+
+    // 接线 1:`tool_hits_on_path` 的 brew 分支
+    assert_eq!(
+        super::detect::tool_hits_on_path("brew"),
+        vec![expected.clone()],
+        "tool_hits_on_path 未把 brew 分派到 brew_hit"
+    );
+    // 接线 2:生产入口 `detect_toolchains_on` 必须用它
+    let statuses = super::detect::detect_toolchains_on(Platform::Macos);
+    let brew = statuses
+        .iter()
+        .find(|status| status.id == "brew")
+        .expect("brew 检测项必须存在");
+    assert_eq!(
+        brew.path.as_deref(),
+        Some(expected.to_string_lossy().as_ref()),
+        "detect_toolchains_on 没把 brew 走 tool_hits_on_path"
+    );
+}
+
+#[test]
+fn brew_hit_returns_none_when_nothing_exists() {
+    use std::path::PathBuf;
+
+    // 三个来源都没有可执行文件:必须报「未检测到」,不能报出一个猜的路径
+    let none = |_: &std::path::Path| false;
+    let statics = super::detect::static_brew_candidates(super::detect::HOMEBREW_STATIC_PREFIXES);
+    assert_eq!(
+        super::detect::brew_hit_with(
+            Some(PathBuf::from("/Users/x/homebrew/bin/brew")),
+            None,
+            statics,
+            none
+        ),
+        None
+    );
+}
+
+#[test]
+fn brew_is_hidden_off_macos() {
+    // 与 xcode 同口径:只在 macOS 上有意义,其他平台不论 found 整条剔除
+    assert!(hidden_on_platform(Platform::Windows, "brew", true));
+    assert!(hidden_on_platform(Platform::Linux, "brew", true));
+    assert!(hidden_on_platform(Platform::Windows, "brew", false));
+    assert!(hidden_on_platform(Platform::Linux, "brew", false));
+    // macOS 上始终保留(未安装也要展示「未检测到」,否则用户看不到 brew 是否装了)
+    assert!(!hidden_on_platform(Platform::Macos, "brew", false));
+    assert!(!hidden_on_platform(Platform::Macos, "brew", true));
+}
+
+#[test]
+fn brew_is_retained_on_macos_and_dropped_elsewhere() {
+    // 整表裁剪的同口径验证:brew 与 xcode 一样,在非 macOS 上被剥掉
+    let mut statuses = fake_statuses(&[("brew", false), ("xcode", false), ("node", true)]);
+    retain_for_platform(Platform::Windows, &mut statuses);
+    assert_eq!(
+        statuses.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        vec!["node"]
+    );
+
+    let mut statuses = fake_statuses(&[("brew", false), ("xcode", false), ("node", true)]);
+    retain_for_platform(Platform::Macos, &mut statuses);
+    assert_eq!(
+        statuses.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        vec!["brew", "xcode", "node"],
+        "macOS 上 brew 未安装也要保留(展示「未检测到」)"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn brew_source_classification_uses_existing_brew_rules() {
+    use std::path::Path;
+
+    // #7 不动 `classify_source` 已有的 brew 识别:三处 prefix 都要判成 brew,
+    // 非 Homebrew 路径不能被误判(否则更新通道会走错)
+    for path in [
+        "/opt/homebrew/bin/brew",
+        "/usr/local/Cellar/brew/4.3.1/bin/brew",
+        "/home/linuxbrew/.linuxbrew/bin/brew",
+    ] {
+        assert_eq!(classify_source(Path::new(path)), "brew", "{path}");
+    }
+    // 非标准 prefix(`/Users/x/homebrew`)不在既有规则里 —— 这是本项的已知边界,
+    // 来源会报 standalone;固定断言下来,避免以后误以为是回归
+    assert_eq!(
+        classify_source(Path::new("/Users/x/homebrew/bin/brew")),
+        "standalone"
+    );
+    assert_eq!(classify_source(Path::new("/usr/bin/brew")), "standalone");
+    // 已知边界(评审指出):`classify_source` 只匹配 `/usr/local/cellar`,
+    // **不含 `/usr/local/bin/brew`** —— 而 Intel 官方安装恰好把二进制放在
+    // `/usr/local/bin`。对 brew 行本身没有影响(source 前端不展示、
+    // `caps_for("brew")` 不看 source),但同一判据也用在 update_check 的
+    // `source == "brew"` 条件上,所以 Intel 上装在 `/usr/local/bin` 的
+    // git/nvm/gh/go 会退化到 unknown。
+    // 这是 `dev` 既有行为(本项按要求没动 `classify_source`),断言固定下来,
+    // 避免以后把「Intel 标准安装被判成 standalone」误认为本项引入的回归。
+    assert_eq!(
+        classify_source(Path::new("/usr/local/bin/brew")),
+        "standalone",
+        "Intel 标准安装的 brew 落在 standalone —— 既有边界,未修"
+    );
+    assert_eq!(
+        classify_source(Path::new("/usr/local/bin/git")),
+        "standalone"
+    );
+}
+
+/// `HOMEBREW_PREFIX` 真的压过静态 `/opt/homebrew` 与 PATH —— 不是只在纯函数里成立。
+///
+/// 必须在子进程里跑:要设全局 `HOMEBREW_PREFIX` 并把 `PATH` 清空,两者都会污染
+/// 同进程的其他用例(与 `process::probe_tests` 的 macOS PATH 用例同一套路)。
+///
+/// 这条用例的价值在于**本机的 `/opt/homebrew/bin/brew` 是真实存在的**:
+/// 若实现里静态 prefix 排在 env 之前,断言会拿到 `/opt/homebrew/bin/brew` 而红。
+/// 纯函数用例做不到这点——它把三个来源都当成参数,证明不了生产代码的取值顺序。
+///
+/// **它钉不住的东西(评审指出,已实测确认)**:把 `tool_hits_on_path` 的 brew 分派
+/// 删掉、退回纯 PATH 查找,本用例**照样绿** —— env 那一跳先赢,而 PATH 那一跳在
+/// 这台机器上也命中(见上,与进程 PATH 无关),两者分不开。要钉「brew 真的走
+/// `brew_hit`」得用可注入 `hits` 的用例,见
+/// `detect_toolchains_routes_brew_through_tool_hits_on_path`。
+#[cfg(unix)]
+#[test]
+fn homebrew_prefix_wins_over_real_static_install() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const ENV_FLAG: &str = "REPOMEOW_TEST_BREW_PREFIX_PRIORITY";
+
+    if std::env::var_os(ENV_FLAG).is_none() {
+        // 外层:造一个「非标准 prefix」的 brew(Shell 脚本即可),再以子进程跑本用例
+        let dir = std::env::temp_dir().join(format!("repomeow-brew-prefix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        let brew = dir.join("bin").join("brew");
+        std::fs::write(&brew, "#!/bin/sh\necho Homebrew 9.9.9\n").unwrap();
+        std::fs::set_permissions(&brew, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "commands::toolchain::tests::homebrew_prefix_wins_over_real_static_install",
+            ])
+            .env(ENV_FLAG, "1")
+            .env("HOMEBREW_PREFIX", &dir)
+            // `PATH` 置空**不等于**「PATH 那一跳找不到 brew」:macOS 的
+            // `probe_search_dirs()` 先取 `cached_login_shell_path()`,与进程 PATH 无关,
+            // 所以这台的 `cli_hits_on_path("brew")` 仍返回 `/opt/homebrew/bin/brew`
+            // (实测确认)。置空只是把「继承 PATH」这一半排除掉。
+            .env("PATH", "")
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let stdout = String::from_utf8_lossy(&result.stdout);
+        assert!(
+            result.status.success() && stdout.contains("1 passed"),
+            "子进程用例失败: {stdout}{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        return;
+    }
+
+    // 内层:真实环境里只设了 HOMEBREW_PREFIX 与空 PATH
+    let prefix = std::env::var("HOMEBREW_PREFIX").expect("外层应传入 HOMEBREW_PREFIX");
+    let hit = super::detect::brew_hit().expect("非标准 prefix 下的 brew 应能被检出");
+    assert_eq!(
+        hit,
+        std::path::Path::new(&prefix).join("bin").join("brew"),
+        "HOMEBREW_PREFIX 必须优先于静态 /opt/homebrew 与 PATH"
+    );
+    // 来源:非标准 prefix 会落到 standalone(既有 `classify_source` 的已知边界),
+    // 不影响「能找到」这件事,固定断言下来避免以后误判为回归
+    assert_eq!(classify_source(&hit), "standalone");
+}
+
+/// 真机证据:直接跑生产函数 `detect_toolchains_on`,把 brew 那一行的真实结果打出来。
+/// 这个用例**不设任何断言**(本机装了 brew、CI runner 没装,断言必然随机器漂移),
+/// 只用 `--nocapture` 观察;它就是「arm64 真机验证一次」这条验收的取证手段。
+#[cfg(target_os = "macos")]
+#[test]
+fn reports_real_brew_detection_on_this_machine() {
+    let statuses = super::detect::detect_toolchains_on(Platform::Macos);
+    let brew = statuses
+        .iter()
+        .find(|status| status.id == "brew")
+        .expect("macOS 上 brew 检测项必须存在(未安装也要保留一行)");
+    eprintln!(
+        "brew: found={} version={:?} path={:?} source={:?} can_update={}",
+        brew.found, brew.version, brew.path, brew.source, brew.caps.can_update
+    );
+    let arch = std::process::Command::new("uname").arg("-m").output();
+    eprintln!(
+        "uname -m: {:?}",
+        arch.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    );
+    // found 与 path 的一致性:found 必须有路径,反之亦然(两处都由同一个 hit 派生)
+    assert_eq!(brew.found, brew.path.is_some());
+    // 更新能力必须跟着 found 走
+    assert_eq!(brew.caps.can_update, brew.found);
+}
