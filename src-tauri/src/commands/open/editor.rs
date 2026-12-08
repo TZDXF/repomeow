@@ -114,7 +114,7 @@ pub fn open_with(app: AppHandle, path: String, kind: EditorKind) -> AppResult<()
     }
     match kind {
         EditorKind::Explorer => open_explorer(&path),
-        EditorKind::Terminal => spawn_terminal(&path, "Terminal", None, resolve_shell(&app)),
+        EditorKind::Terminal => spawn_terminal(&app, &path, "Terminal", None, resolve_shell(&app)),
         other => match open_in_kind(other, &path, None) {
             Some(result) => result,
             None => Err(AppError::coded(
@@ -153,7 +153,7 @@ pub fn open_in_editor(
             } else {
                 p.parent().and_then(|d| d.to_str()).unwrap_or(&path)
             };
-            spawn_terminal(dir, "Terminal", None, resolve_shell(&app))
+            spawn_terminal(&app, dir, "Terminal", None, resolve_shell(&app))
         }
         other => match open_in_kind(other, &path, line) {
             Some(result) => result,

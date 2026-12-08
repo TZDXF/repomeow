@@ -1,6 +1,7 @@
 //! 设置页「工具链」面板:常用开发 CLI 的检测与安装/更新/卸载/版本切换。
 
-mod detect;
+/// 平台枚举与 `cfg!` → 平台值的唯一转换点(`java::remote` 复用)
+pub(crate) mod detect;
 mod dotnet;
 mod git;
 mod go;
@@ -10,10 +11,14 @@ mod process;
 mod python;
 mod remote;
 mod rust;
+/// 只读系统信息(「关于」页)与运行期架构判定
+mod sysinfo;
 mod update_check;
 mod version;
 #[cfg(windows)]
 mod windows_env;
+/// Xcode / 命令行工具检测项(macOS 专属;纯逻辑部分在 Windows/Linux 也编译以便跑单测)
+pub(super) mod xcode;
 
 #[cfg(not(windows))]
 use crate::commands::open::spawn_terminal;
@@ -21,20 +26,38 @@ use crate::commands::open::spawn_terminal;
 use crate::commands::open::spawn_terminal_with_env;
 use crate::commands::open::ShellKind;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::models::{ToolchainRemoteVersion, ToolchainStatus, ToolchainUpdateInfo};
+use crate::models::{SystemInfo, ToolchainRemoteVersion, ToolchainStatus, ToolchainUpdateInfo};
 
 use detect::{detect_toolchains_blocking, TOOLS};
 use operation::{resolve_op, unsupported};
 #[cfg(target_os = "macos")]
 pub(crate) use process::macos_child_path;
+/// 启动阶段预热登录 Shell 的 PATH(避开 async 任务里的首次阻塞探测)
+pub(crate) use process::warm_startup;
+/// 子进程 PATH 注入的唯一入口(docker / git / 工具链三家共用,勿再各自拼候选目录)
+pub(crate) use process::{apply_child_path, apply_child_path_tokio};
 use process::{classify_source, cli_hits_on_path, display_path, user_home_path};
 use remote::list_toolchain_versions_blocking;
+/// 运行期进程架构与唯一取值点:JDK 在线安装按它选包(Rosetta 下仍是 x86_64),
+/// 不是编译期 `target_arch`
+pub(crate) use sysinfo::{process_arch, ProcessArch};
 
 #[tauri::command]
 pub async fn detect_toolchains() -> AppResult<Vec<ToolchainStatus>> {
     tokio::task::spawn_blocking(detect_toolchains_blocking)
         .await
         .map_err(|error| AppError::coded(ErrorCode::IoError, error.to_string()))
+}
+
+/// 「关于」页的系统信息:macOS 版本 / 构建号、内核架构、是否跑在 Rosetta 下。
+///
+/// 非 macOS 上也注册(返回全空值):`tauri::generate_handler!` 不认 `#[cfg]`,
+/// 前端据 `isMacOS()` 决定是否渲染这块。
+#[tauri::command]
+pub async fn get_system_info() -> SystemInfo {
+    tokio::task::spawn_blocking(sysinfo::collect)
+        .await
+        .unwrap_or_default()
 }
 
 #[tauri::command]
@@ -56,7 +79,14 @@ pub async fn check_toolchain_update(tool: String) -> AppResult<ToolchainUpdateIn
         .map_err(|error| AppError::coded(ErrorCode::IoError, error.to_string()))
 }
 #[tauri::command]
-pub fn toolchain_op(tool: String, op: String, version: Option<String>) -> AppResult<()> {
+pub fn toolchain_op(
+    // 非 Windows 上要交给 `spawn_terminal`(它按 macOS 设置项选终端应用);
+    // Windows 分支固定走 cmd 不需要它,故按平台禁用以免 unused variable。
+    #[cfg_attr(windows, allow(unused_variables))] app: tauri::AppHandle,
+    tool: String,
+    op: String,
+    version: Option<String>,
+) -> AppResult<()> {
     let tool = tool.trim();
     let op = op.trim();
     if TOOLS.iter().any(|spec| spec.id == tool) {
@@ -81,6 +111,7 @@ pub fn toolchain_op(tool: String, op: String, version: Option<String>) -> AppRes
         );
         #[cfg(not(windows))]
         return spawn_terminal(
+            &app,
             &home,
             &format!("Toolchain: {tool}"),
             Some(&command),
@@ -92,3 +123,4 @@ pub fn toolchain_op(tool: String, op: String, version: Option<String>) -> AppRes
 
 #[cfg(test)]
 mod tests;
+

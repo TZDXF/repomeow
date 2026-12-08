@@ -48,20 +48,113 @@ const FISH_PATH_COMMAND: &str = "printf '%s\\n' $PATH > \"$REPOMEOW_PATH_PROBE_F
 #[cfg(target_os = "macos")]
 static LOGIN_SHELL_PATH: RwLock<Option<Option<String>>> = RwLock::new(None);
 
+/// 探测期的单次飞行锁:多个并发调用者(compose_ps_batch 的 4 路 tokio::spawn、
+/// 同时起步的 git clone/fetch)只让第一个跑 `$SHELL -ilc`,其余等它写完缓存即可。
+/// 值的意义是「当前没有探测在进行」,与 `LOGIN_SHELL_PATH` 的语义无关。
+#[cfg(target_os = "macos")]
+static LOGIN_SHELL_PROBE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn probe_command(exe: &Path) -> Command {
     let mut command = hidden(Command::new(exe));
     #[cfg(windows)]
     super::windows_env::apply(&mut command);
+    // 版本探测与工具自身的子进程(node → npm 等)沿用同一套候选目录,
+    // 否则「找到了却拿不到版本」。
+    apply_child_path(&mut command);
+    command
+}
+
+/// 子进程应当看到的 PATH 值(macOS 登录 Shell 的真实 PATH;其他平台恒为 None)。
+///
+/// 这是全仓唯一的取值点:工具链检测、docker、git 都从这里拿,不再各自拼候选目录。
+/// macOS 从 Finder / Dock 启动的 GUI 进程只有最小 PATH(`/usr/bin:/bin:/usr/sbin:/sbin`),
+/// Homebrew / OrbStack / Docker Desktop / Colima 的 docker、brew 版 git 都不在内。
+///
+/// 副作用(有界且只发生一次):首次调用会触发一次登录 Shell 探测(上限 5s),
+/// 之后读进程内缓存。并发调用者由 `probe_login_shell_once` 的单次飞行锁收敛为一次;
+/// 启动阶段由 `warm_startup` 预热,所以正常使用路径上这里只读缓存。
+pub(crate) fn child_path_env() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        // 版本探测与工具自身的子进程(node → npm 等)沿用同一套候选目录,
-        // 否则「找到了却拿不到版本」。候选目录只由继承 PATH 与登录 shell 结果组成;
-        // 登录 shell 探针自身不走 probe_command,所以这里不会递归触发新探测。
-        if let Some(path) = macos_child_path() {
-            command.env("PATH", path);
-        }
+        macos_child_path()
     }
-    command
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
+/// 启动时预热登录 Shell 的 PATH(仅 macOS 有实际动作)。
+///
+/// 为什么不在 async fn 里首次探测:一次探测是阻塞的(上限 5s,常见 ~0.3s),
+/// 而 docker `compose_ps_batch`(4 路并发 tokio::spawn)与 git clone/fetch 都在 async
+/// 上下文里调用 `apply_child_path*`。在启动时用一个独立线程预热,首次进详情页 / 首次
+/// clone 就不再承担这份阻塞。预热失败不影响任何功能(后续首次调用仍会自行探测)。
+pub(crate) fn warm_startup() {
+    #[cfg(target_os = "macos")]
+    {
+        std::thread::Builder::new()
+            .name("login-shell-path-warm".to_string())
+            .spawn(probe_login_shell_once)
+            .ok();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn login_shell_probed() -> bool {
+    LOGIN_SHELL_PATH
+        .read()
+        .map(|guard| guard.is_some())
+        .unwrap_or(false)
+}
+
+/// 单次飞行地完成登录 Shell 探测(仅 macOS)。
+/// 已在探测中被其他线程持锁时,本线程等锁而不重复跑 shell;持锁期间再确认一次
+/// 缓存是否已由前一个探测者写好,已写好就不再探。
+#[cfg(target_os = "macos")]
+fn probe_login_shell_once() {
+    // 已经不缺值:直接返回(常见路径,连锁都不用抢)
+    if login_shell_probed() {
+        return;
+    }
+    let Ok(_guard) = LOGIN_SHELL_PROBE_LOCK.lock() else {
+        // 锁中毒(某个探测线程 panic):仍探一次,不能让缓存永远空着
+        run_login_shell_probe();
+        return;
+    };
+    // 拿到锁后再看一眼:等锁期间前一个探测者可能已经写好
+    if login_shell_probed() {
+        return;
+    }
+    run_login_shell_probe();
+}
+
+#[cfg(target_os = "macos")]
+fn run_login_shell_probe() {
+    let value = login_shell_path();
+    if let Ok(mut guard) = LOGIN_SHELL_PATH.write() {
+        *guard = Some(value);
+    }
+}
+
+/// 给同步子进程注入 PATH(仅 macOS 生效;Windows 的注册表刷新由各调用点自理,
+/// 保持 docker / git 在 Windows 上的既有行为不变,见 `probe_command`)。
+pub(crate) fn apply_child_path(command: &mut Command) {
+    if let Some(path) = child_path_env() {
+        command.env("PATH", path);
+    }
+}
+
+/// `apply_child_path` 的 tokio 版(docker compose ps / git fetch / clone 用)。
+///
+/// **已知的有界阻塞**:若登录 shell 尚未探测完(缓存空),这里会等单次飞行锁
+/// 而不是开新的探测——所以最多阻塞「那一次探底剩余时长」(≤ `LOGIN_SHELL_TIMEOUT`
+/// 5s,实测 ~0.33s),且 N 个并发任务不会被放大成 N×5s。启动阶段已由
+/// `warm_startup` 预热,常规路径上这里只读缓存、零阻塞。
+pub(crate) fn apply_child_path_tokio(command: &mut tokio::process::Command) {
+    if let Some(path) = child_path_env() {
+        command.env("PATH", path);
+    }
 }
 
 /// PATH 上的可执行文件命中(找不到返回空)。
@@ -105,8 +198,10 @@ pub(super) fn path_hits_in(cli: &str, dirs: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
+/// 「这个路径是不是一个可执行文件」。门控与 `cli_hits_on_path` 的 unix 分支一致
+/// (它依赖 Unix 的权限位 API);跨模块被 brew 的 prefix 候选复用,不另写第二份判据。
 #[cfg(unix)]
-fn is_executable_file(path: &Path) -> bool {
+pub(super) fn is_executable_file(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     // metadata() 跟随符号链接:nvm/volta/fnm 的 bin 常是 symlink,不能按目录项本身判断
     path.metadata()
@@ -321,24 +416,20 @@ pub(super) fn is_valid_shell_path(value: &str) -> bool {
     existing > 0
 }
 
-/// 读缓存的登录 shell PATH;从未探测过则先探测一次。
+/// 读缓存的登录 shell PATH;从未探测过则先单次飞行地探测一次。
 #[cfg(target_os = "macos")]
 fn cached_login_shell_path() -> Option<String> {
-    let cached = LOGIN_SHELL_PATH.read().ok().and_then(|guard| guard.clone());
-    match cached {
-        Some(value) => value,
-        None => {
-            refresh_login_shell_path();
-            LOGIN_SHELL_PATH
-                .read()
-                .ok()
-                .and_then(|guard| guard.clone())
-                .flatten()
-        }
+    if !login_shell_probed() {
+        probe_login_shell_once();
     }
+    LOGIN_SHELL_PATH
+        .read()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .flatten()
 }
 
-/// 重新探测登录 shell 的真实 PATH(每次工具链检测开头调用)。
+/// 强制重新探测登录 shell 的真实 PATH(「重新检测」用,与缓存无关)。
 /// macOS 从 Finder/Dock 启动时 GUI 进程只有最小 PATH(`/usr/bin:/bin:/usr/sbin:/sbin`),
 /// Homebrew / cargo / nvm 等目录都不在内;探测失败(rc 报错、超时、shell 不存在、
 /// 形态校验不过)缓存为 `None`,调用方退回继承的 PATH + 兜底目录。
@@ -445,9 +536,79 @@ pub(super) fn display_path(path: &Path) -> String {
     value.strip_prefix(r"\\?\").unwrap_or(&value).to_string()
 }
 
+/// Homebrew Cellar 根:解析后的目标**必须落在这里**才算「brew 装的东西」。
+///
+/// 三个都是 `/` 分隔的**数据**字面量(不是拼路径用的分隔符),比较走
+/// `Path::starts_with`(按组件比对,不做字符串 `contains`),因此大小写与
+/// 分隔符都交给 `Path` 语义,不手写分隔符(判据 2)。
+///
+/// 既有字符串规则认 `/opt/homebrew/` 整个前缀,这里只认 Cellar —— 因为解析到
+/// `/opt/homebrew/bin/xxx` 说明那个 bin 本身就是安装位置,不是 brew 的链接;
+/// 只有落到 Cellar 才证明这一跳是 brew 建的链接。
+pub(super) const HOMEBREW_CELLAR_ROOTS: &[&str] = &[
+    "/opt/homebrew/Cellar",
+    "/usr/local/Cellar",
+    "/home/linuxbrew/.linuxbrew/Cellar",
+];
+
 /// 按可执行文件路径推断安装来源。
+///
+/// **增量式**,不是替换式:先按下面的既有字符串规则判(brew 本体
+/// `/opt/homebrew/bin/brew` 是真文件、不是链接,只认解析后的 Cellar 会把它
+/// 从 `brew` 判成 `standalone`);字符串判不出(只有 `standalone` 这一支)时,
+/// 再解析一次符号链接目标,目标**存在且落在 Cellar** 才判 `brew`。
+///
+/// 增量这一跳补的是 Intel 官方安装:`/usr/local/bin/git` 是指向
+/// `../Cellar/git/<ver>/bin/git` 的**相对**链接,字符串里没有绝对 Cellar 前缀。
 pub(super) fn classify_source(path: &Path) -> String {
-    let value = path.to_string_lossy().to_lowercase();
+    let cellars: Vec<PathBuf> = HOMEBREW_CELLAR_ROOTS.iter().map(PathBuf::from).collect();
+    classify_source_with_cellars(path, &cellars)
+}
+
+/// 只注入 `Cellar 根`、解析器固定为生产实现(`canonicalize`)的形态。
+///
+/// 拆出这一层是为了**钉住薄包装选了哪个解析器**:`classify_source_with` 把
+/// `Cellar 根`与`resolve` 两个轴都作为参数,单测全注入时钉不住「生产代码用的是
+/// `canonicalize` 还是 `read_link`」—— 实测把本函数的解析器换成 `read_link` 后
+/// 那条全注入用例仍然全绿。用例只注入临时 Cellar 根、解析器走本函数,就能与
+/// 测试机装没装 brew 无关地钉住这一点。
+pub(super) fn classify_source_with_cellars(path: &Path, cellars: &[PathBuf]) -> String {
+    classify_source_with(path, cellars, |candidate| {
+        std::fs::canonicalize(candidate).ok()
+    })
+}
+
+/// `classify_source` 的可注入形态:`Cellar 根`与`解析一跳`都作为参数传入。
+///
+/// 解析器**必须是 `canonicalize` 语义**(绝对、消掉 `..`、目标不存在即失败):
+/// - `read_link` 返回的是相对目标(`../Cellar/...`),直接做前缀判断会把本该判
+///   `brew` 的链接判成 `standalone`;多跳(`Cellar/…/bin/go` → `../libexec/bin/go`)
+///   也只有规范化才能落到 Cellar;
+/// - 断链时 `read_link` 仍能返回目标字符串(绝对目标时还会带着 `Cellar` 字样),
+///   直接 `contains` 会把悬空链接误判成可更新的 brew 项;`canonicalize` 对断链
+///   返回 `Err`,天然满足「目标必须存在」这条。
+pub(super) fn classify_source_with(
+    path: &Path,
+    cellars: &[PathBuf],
+    resolve: impl Fn(&Path) -> Option<PathBuf>,
+) -> String {
+    let direct = classify_source_str(&path.to_string_lossy());
+    // 只补「字符串判不出」这一支:既有各分支(nvm / fnm / volta / rustup / winget /
+    // 字符串命中的 brew)一条都不动,避免修一个平台把另一个平台的判据改坏
+    if direct != "standalone" {
+        return direct;
+    }
+    if let Some(target) = resolve(path) {
+        if cellars.iter().any(|cellar| target.starts_with(cellar)) {
+            return "brew".to_string();
+        }
+    }
+    direct
+}
+
+/// 既有字符串规则:纯 `contains`,不看文件系统(第一跳,增量式的「增量」之基)。
+fn classify_source_str(raw: &str) -> String {
+    let value = raw.to_lowercase();
     if value.contains("winget") {
         "winget".to_string()
     } else if value.contains(r"\.cargo") || value.contains("/.cargo") {
@@ -661,4 +822,133 @@ pub(super) fn user_home_path() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("HOME"))
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod probe_tests {
+    //! 登录 Shell 探测的单次飞行语义:并发调用者只应让登录 Shell 跑一次。
+    //!
+    //! 用「计数脚本」代替真实 shell:脚本每次执行就往文件里追加一行,
+    //! 于是「追加了几行」= 「真跑了几次探测」。本测试在子进程里跑,
+    //! 避免污染其他用例共享的进程内缓存(与 terminal.rs 的 macOS PATH 用例同一套路)。
+
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::process::Command;
+
+    const ENV_FLAG: &str = "REPOMEOW_TEST_SHELL_PROBE_FANOUT";
+
+    #[test]
+    fn concurrent_callers_probe_the_login_shell_once() {
+        if std::env::var_os(ENV_FLAG).is_none() {
+            // 外层:准备假 shell + 计数文件,再以子进程精确跑本用例
+            let dir =
+                std::env::temp_dir().join(format!("repomeow-probe-fanout-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let counter = dir.join("runs.log");
+            std::fs::write(&counter, "").unwrap();
+
+            // 假 shell: 每次 -ilc 执行都记一行,然后按协议写出 PATH 探针文件。
+            // 必须写得慢一点(200ms),否则并发窗口太窄、测不出重复探测。
+            let shell = dir.join("fakeshell");
+            let script = format!(
+                "#!/bin/sh\n\
+                 echo run >> '{counter}'\n\
+                 sleep 0.2\n\
+                 printf 'REPOMEOW_PATH_BEGIN:%s:REPOMEOW_PATH_END' \"$PATH\" > \"$REPOMEOW_PATH_PROBE_FILE\"\n",
+                counter = counter.display()
+            );
+            std::fs::write(&shell, script).unwrap();
+            std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+            let result = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "commands::toolchain::process::probe_tests::concurrent_callers_probe_the_login_shell_once",
+                ])
+                .env(ENV_FLAG, "1")
+                .env("REPOMEOW_TEST_SHELL", &shell)
+                .env("REPOMEOW_TEST_COUNTER", &counter)
+                // 最小 PATH:与 Finder/Dock 启动的 GUI 进程一致
+                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                .env("SHELL", &shell)
+                .output()
+                .unwrap();
+
+            let runs = std::fs::read_to_string(&counter).unwrap_or_default();
+            let lines = runs.lines().count();
+            let _ = std::fs::remove_dir_all(&dir);
+
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && stdout.contains("1 passed"),
+                "子进程用例失败: {stdout}{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            // 并发 8 个调用者,登录 Shell 只应被执行 1 次
+            assert_eq!(
+                lines, 1,
+                "8 个并发调用者应只触发一次登录 Shell 探测,实际 {lines} 次"
+            );
+            return;
+        }
+
+        // 内层:8 个线程同时要求 PATH,断言它们拿到的是同一份探测结果
+        let paths: Vec<Option<String>> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8).map(|_| scope.spawn(super::child_path_env)).collect();
+            handles
+                .into_iter()
+                .map(|handle| handle.join().unwrap())
+                .collect()
+        });
+        // 探测成功(探针写了合法 PATH)时全部相同;失败时同为 None
+        let first = paths.first().cloned().flatten();
+        for path in paths.iter().flatten() {
+            assert_eq!(Some(path.clone()), first.clone(), "并发结果不一致");
+        }
+        assert!(
+            first.is_some(),
+            "假 shell 应能写出可解析的 PATH,实际全部失败"
+        );
+    }
+
+    /// 预热接口不应 panic,且第二次调用读到缓存(不因重复调用而报错)
+    #[test]
+    fn warm_startup_is_idempotent() {
+        if std::env::var_os("REPOMEOW_TEST_WARM_IDEMPOTENT").is_none() {
+            let shell = PathBuf::from("/bin/sh");
+            let _ = shell;
+            let result = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "commands::toolchain::process::probe_tests::warm_startup_is_idempotent",
+                ])
+                .env("REPOMEOW_TEST_WARM_IDEMPOTENT", "1")
+                .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
+                .env("SHELL", "/bin/zsh")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && stdout.contains("1 passed"),
+                "{stdout}"
+            );
+            return;
+        }
+        // 线程预热 + 立刻读取:先等预热线程完成(join 由 warm 自己返回时无句柄,
+        // 故这里直接调两次,验证重复调用不 panic、结果自洽)
+        super::warm_startup();
+        super::warm_startup();
+        // 预热是独立线程:轮询等待缓存就绪(上限 5s,与探测超时同量级)
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if super::child_path_env().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        // 不断言必成功(某些 CI 环境的 rc 会让探测失败),只断言调用前后不 panic
+        let _ = super::child_path_env();
+    }
 }

@@ -336,6 +336,10 @@ pub struct PackageScriptsGroup {
     pub dir: String,
     /// package.json 的 name 字段(可能缺失)
     pub package_name: Option<String>,
+    /// 该包该用哪个包管理器跑脚本("pnpm" / "yarn" / "bun" / "npm"):
+    /// 按 packageManager 字段 → lockfile → 默认 npm 的顺序判定。
+    /// 前端据此拼 `pnpm run` 等命令(旧版写死 npm run,与本项目「禁用 npm」的约定冲突)
+    pub package_manager: String,
     pub scripts: Vec<PackageScript>,
 }
 
@@ -554,6 +558,9 @@ pub enum ToolchainKind {
     Go,
     Git,
     Powershell,
+    /// Apple 工具链(Xcode / 命令行工具),仅 macOS 产出;
+    /// 与 `Git` 等其他分组并列,前端分组顺序见 `src/lib/toolchain.ts`
+    Apple,
 }
 
 /// 版本管理器登记的一个版本(rustup 工具链 / nvm·fnm·vp 的 Node 版本 / uv 的 Python 版本 / dotnet SDK)
@@ -589,10 +596,35 @@ pub struct ToolchainRemoteVersion {
     pub tag: Option<String>,
 }
 
+/// 「关于」页的系统信息(get_system_info)。
+///
+/// 字段全为 `Option`:取不到就整行不渲染,不用空串去冒充一个值。非 macOS 上
+/// 全部为 `None`(整块由前端按 `isMacOS()` 隐藏),所以命令在三个平台上都能
+/// 用同一个签名注册。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemInfo {
+    /// `sw_vers -productVersion`(如 `27.3`)
+    pub product_version: Option<String>,
+    /// `sw_vers -buildVersion`(如 `26C5056a`)
+    pub build_version: Option<String>,
+    /// `uname -m`:内核给本进程报告的架构(Apple Silicon 原生 `arm64`,Rosetta 下 `x86_64`)
+    pub machine: Option<String>,
+    /// `sysctl -n sysctl.proc_translated`:`true` = 正被 Rosetta 翻译执行;
+    /// `None` = 未知(Intel 机器没这个键、命令失败或输出非 0/1)
+    pub proc_translated: Option<bool>,
+    /// `arch`:BSD 系 `arch` 命令的原始输出。**在 Rosetta 翻译进程下会报 `i386`**,
+    /// 与 `machine` 的 `x86_64` 不同(该命令自身行为,不是缺陷)
+    pub arch: Option<String>,
+    /// `arch` 与 `machine` 是否给出了不同的字符串(Rosetta 下为 true);
+    /// 任一侧缺失时为 false(没有可对比的两个值,前端不该凭空提示)
+    pub arch_disagrees_with_machine: bool,
+}
+
 /// 单个工具链工具的检测结果(detect_toolchains)
 #[derive(Debug, Clone, Serialize)]
 pub struct ToolchainStatus {
-    /// CLI 名(rustup / rustc / cargo / uv / node / nvm / fnm / vp / dotnet / go / git / gh)
+    /// CLI 名(rustup / rustc / cargo / uv / node / nvm / fnm / vp / dotnet / go / git / gh / xcode)
     pub id: String,
     pub kind: ToolchainKind,
     pub found: bool,
@@ -603,12 +635,41 @@ pub struct ToolchainStatus {
     /// 安装来源:"winget" / "rustup" / "brew" / "nvm" / "fnm" / "volta" / "standalone"
     /// (决定更新/卸载命令)
     pub source: Option<String>,
+    /// 一次性提示(xcode 的状态说明等):明确「要做/不要做什么」而不是只能说
+    /// 「已安装 / 未检测到」。前端直接展示;None 时无提示。
+    /// git 也用它:Apple 自带的 `/usr/bin/git` 在 CLT / Xcode 不可用时只是个桩,
+    /// 与 xcode 共用同一组词条(文案只有一份)。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hint: Option<ToolchainHint>,
     /// 版本管理器探测到的版本列表(无版本管理能力为空)
     pub versions: Vec<ToolchainVersion>,
     /// gh:当前登录用户名(`gh auth status` 解析;未登录/探测失败为 None)
     pub account: Option<String>,
     pub caps: ToolchainCaps,
 }
+/// 前端可直接展示的工具状态提示(xcode 与 git 共用:区分「仅 CLT / 完整 Xcode /
+/// 都没装」三种状态,避免用户只看到一句「未检测到」)
+///
+/// `allow(dead_code)` 的理由:这个枚举被 `ToolchainStatus.hint` 在所有平台引用,
+/// 但四个变体只在 macOS 的 `detect_xcode_status` 里构造(macOS 专属状态)。
+/// 非 macOS 的 lib 目标因此一个变体都构造不到,而删枚举又会破坏在所有平台都
+/// 需要序列化的 `ToolchainStatus`:故单点放行非 macOS 的 dead_code,不加全局 allow。
+/// test 目标不放行——单测会构造全部变体(`xcode.rs` 的 `hint_maps_to_found_and_spotlight`)。
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolchainHint {
+    /// 完整 Xcode:`xcode-select -p` 指向 /Applications/Xcode*.app/Contents/Developer
+    XcodeFull,
+    /// 仅命令行工具:指向 /Library/Developer/CommandLineTools
+    CommandLineToolsOnly,
+    /// 都没装:需要 `xcode-select --install`(git 检测项也复用它作为降级原因)
+    XcodeMissing,
+    /// 路径已设置但目录不存在(用户手动删过 Xcode/CLT,典型的一地碎片);
+    /// `/usr/bin/git` 同样跑不起来(`DEVELOPER_DIR` 陈旧时的等价形态)
+    XcodeDeveloperDirStale,
+}
+
 /// 「更新」按钮的自动检测结果(check_toolchain_update)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

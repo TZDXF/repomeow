@@ -587,6 +587,174 @@ fn open_path_validation_blocks_executables_and_traversal() {
     assert!(validate_open_path("").is_err());
 }
 
+/// 本组 macOS 相关用例的平台盲区(队长要求写清,免得下一个人以为是遗漏):
+///
+/// 这些用例是 `#[test]` 无 `cfg` 门控,而 `BLOCKED_MACOS_EXTENSIONS` 的门控是
+/// `#[cfg(any(target_os = "macos", test))]` —— **`test` cfg 恒真**,所以在
+/// Windows 的 `--lib --tests` 那一遍里 macOS 黑名单同样会被编进来,这些用例
+/// 在 Windows 上跑也会「通过」。也就是说:**它们通过不等于「Windows lib 也拦了
+/// 这些扩展名」**。
+///
+/// 平台无泄漏的证据不是这些用例,而是「把生产 `path.rs` 原文的
+/// `target_os = "macos"` 替换成 `"linux"` 后实跑」(等价 Windows lib),
+/// 实测 `x.scpt` / `x.terminal` / `something.app` 全部仍放行、
+/// `setup.exe` / `build.jar` 仍拒绝。这条路用的是**生产文件原文**,
+/// 不存在「手抄一份表抄错」的风险。
+///
+/// #6 固定回归:macOS 的 `.app` 是**目录**,旧的 `if !path.is_dir()` 豁免会让它
+/// 绕过黑名单 —— 双击一个 `.app` 就是执行里面的可执行文件,与放行 `.exe` 等价。
+/// 这条用例用真实目录(macOS 上 `.app` 本来就是目录)钉住「目录也查扩展名」。
+#[test]
+fn open_path_validation_blocks_macos_app_bundles() {
+    use super::path::validate_open_path;
+    use crate::time_util::now_ts_nanos;
+
+    let root = std::env::temp_dir().join(format!("repomeow-open-bundle-{}", now_ts_nanos()));
+    std::fs::create_dir_all(&root).unwrap();
+
+    // 真实形态:目录 + 危险扩展名 → 必须拒绝
+    for name in [
+        "Installer.app",
+        "Evil.APP",
+        "Run.workflow",
+        "Run.command",
+        "x.pkg",
+    ] {
+        let bundle = root.join(name);
+        std::fs::create_dir_all(&bundle).unwrap();
+        let p = bundle.to_string_lossy().to_string();
+        assert!(
+            validate_open_path(&p).is_err(),
+            "{name} 是目录形态的可执行程序包,必须拒绝;实际放行了"
+        );
+    }
+
+    // 对照:同样含点的普通目录必须继续放行,不能因为堵绕过而误伤
+    for name in ["docs.v2", "src.app.backup", "a.tar.gz.d", "node_modules"] {
+        let dir = root.join(name);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.to_string_lossy().to_string();
+        assert!(
+            validate_open_path(&p).is_ok(),
+            "{name} 是普通目录,不该被拒绝"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 文件形态的脚本 / 配置类风险目标:`.scpt` / `.applescript` / `.terminal` / `.pkg`。
+///
+/// 它们**不是 bundle**,所以从来没走 `is_dir()` 豁免分支 —— 没被拦住纯粹是因为
+/// 不在黑名单里。但**威胁模型并不等价**(2026-12 非锁屏真机实测):
+/// - **放行即执行**:`.terminal` 是 plist,Terminal.app 按 `CommandString`
+///   执行 shell 命令(`RunCommandAsShell=false` 才执行);
+/// - **有条件执行**:`.scpt` / `.applescript` 双击默认**只打开编辑器不执行**,
+///   需用户在 Script Editor 开启「打开时运行」偏好;`.pkg` 需 Installer 人工确认。
+///
+/// 两类都仍然必须拦 —— 判据是「**可能执行就不放行**」,不是「已实测双击必执行」。
+/// 这里钉住的是「一个都不能漏」,而不是「它们行为一样」。
+#[test]
+fn open_path_validation_blocks_script_and_terminal_settings_files() {
+    use super::path::validate_open_path;
+    use crate::time_util::now_ts_nanos;
+
+    let root = std::env::temp_dir().join(format!("repomeow-open-script-{}", now_ts_nanos()));
+    std::fs::create_dir_all(&root).unwrap();
+
+    // 真实形态:普通文件 + 危险扩展名 → 必须拒绝(大小写不敏感)
+    // 刻意混了两类:`.terminal` 放行即执行,`.scpt`/`.applescript`/`.pkg` 有条件执行。
+    // 拦的理由是「可能执行就不放行」,与它们双击是否立即执行无关。
+    for name in [
+        "x.scpt", "x.SCPT", "x.Terminal", "x.terminal", "x.applescript", "x.pkg",
+    ] {
+        let file = root.join(name);
+        std::fs::write(&file, "plist-or-script").unwrap();
+        let p = file.to_string_lossy().to_string();
+        assert!(
+            validate_open_path(&p).is_err(),
+            "{name} 属可能执行的脚本/配置类型,必须拒绝;实际放行了"
+        );
+    }
+
+    // 边界:名字里含 `.app` 但**末段扩展名不是** → 放行(不能因为 substring 命中就拒)
+    let boundary = root.join("weird.app.txt");
+    std::fs::write(&boundary, "text").unwrap();
+    assert!(
+        validate_open_path(&boundary.to_string_lossy()).is_ok(),
+        "weird.app.txt 的扩展名是 .txt,不该被拒"
+    );
+
+    // 边界:无扩展名与点开头的隐藏文件 → 放行
+    let no_ext = root.join("Makefile");
+    std::fs::write(&no_ext, "x").unwrap();
+    assert!(validate_open_path(&no_ext.to_string_lossy()).is_ok());
+    let hidden_file = root.join(".hidden");
+    std::fs::write(&hidden_file, "x").unwrap();
+    assert!(
+        validate_open_path(&hidden_file.to_string_lossy()).is_ok(),
+        ".hidden 的扩展名按 Path::extension 为 None,不该被拒"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// 边界:`.app`(只有点开头的隐藏目录)与 `x.app.`(尾随点)在 LaunchServices 里
+/// 是**普通文件夹**(`mdls` 实测 `kMDItemContentType = "public.folder"`),不是
+/// application bundle —— 所以判定放行是**正确行为**,不是漏洞。
+///
+/// `Path::extension()` 的真实语义(实测):`.app` → `None`(点开头不算扩展名);
+/// `x.app.` → `Some("")`(空扩展名,不在任何黑名单)。两者都不可能命中,
+/// 因此天然放行。
+///
+/// 钉住这条的理由是可维护性:任何人看到「`.app` 被放行」都会怀疑是漏洞,
+/// 而正确答案是放行才对(拦了反而会误拒正常的隐藏目录)。
+#[test]
+fn dotted_app_name_and_trailing_dot_are_not_bundles() {
+    use super::path::is_blocked_open_target;
+    use std::path::Path;
+
+    for path in ["/a/.app", "/a/x.app."] {
+        assert!(
+            !is_blocked_open_target(Path::new(path)),
+            "{path} 在 macOS 上是 public.folder(非 bundle),必须放行"
+        );
+    }
+    // 对照:真正的 bundle 与尾随点无关的正常形态仍要拒绝 / 仍要放行
+    assert!(is_blocked_open_target(Path::new("/a/x.app")));
+    assert!(!is_blocked_open_target(Path::new("/a/charts.app/2024")));
+    assert!(!is_blocked_open_target(Path::new("/a/weird.app.txt")));
+}
+
+/// 反证:`.app` 若是**文件**(或旧逻辑的 is_dir 豁免分支)就会漏过。
+/// 这里直接钉住判定函数本身,保证「目录豁免」不可能再悄悄回来。
+#[test]
+fn blocked_target_check_does_not_exempt_directories() {
+    use super::path::is_blocked_open_target;
+    let p = std::path::Path::new("/Applications/Installer.app");
+    assert!(
+        is_blocked_open_target(p),
+        "判定函数对 .app 路径必须返回 true(不论它在磁盘上是否存在、是否目录)"
+    );
+    assert!(!is_blocked_open_target(std::path::Path::new(
+        "/tmp/readme.md"
+    )));
+    assert!(!is_blocked_open_target(std::path::Path::new(
+        "/tmp/docs.v2"
+    )));
+    // 文件形态的同类风险同样要命中
+    for dangerous in ["/a/x.scpt", "/a/x.terminal", "/a/x.SCPT", "/a/x.APP"] {
+        assert!(
+            is_blocked_open_target(std::path::Path::new(dangerous)),
+            "{dangerous} 必须判定为危险目标"
+        );
+    }
+    // 「名字里含 .app 但末段扩展名不是」不能被命中
+    assert!(!is_blocked_open_target(std::path::Path::new(
+        "/a/weird.app.txt"
+    )));
+}
+
 fn clean_str_for_test(s: &str) -> String {
     crate::path_util::clean_str(s)
 }

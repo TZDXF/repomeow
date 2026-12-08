@@ -1,6 +1,6 @@
 {
   "name": "repomeow",
-  "version": "0.2.27",
+  "version": "0.2.28",
   "private": true,
   "type": "module",
   "scripts": {
@@ -18,6 +18,7 @@
     "test:unit": "vitest run",
     "test:cli": "node scripts/test-cli.mjs",
     "test:cli:shells": "node scripts/test-cli-shells.mjs",
+    "notify:test": "node scripts/notify-live.mjs",
     "release:check": "node scripts/release/release.mjs check",
     "release:build": "node scripts/release/release.mjs build",
     "release:sign": "node scripts/release/release.mjs sign",

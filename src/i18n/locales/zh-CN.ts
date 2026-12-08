@@ -144,7 +144,7 @@ export default {
     account_token_required: "Token 不能为空",
     account_token_invalid: "Token 无效或已过期，请到「设置 → 账号绑定」更新该账号的 Token",
     gh_cli_not_found:
-      "未找到可执行的 GitHub CLI（gh），请先安装 gh，或确认其位于 /opt/homebrew/bin、/usr/local/bin",
+      "未找到可执行的 GitHub CLI（gh），请先安装 gh，或确认其位于系统包管理器的安装目录并通过 PATH 可见",
     gh_cli_spawn_failed: "启动 gh 失败",
     gh_cli_not_logged_in: "已找到 gh，但当前未登录（或凭据已失效），请在终端执行 gh auth login",
     gh_cli_command_failed: "gh 调用失败",
@@ -1752,10 +1752,13 @@ export default {
       installOnline: "在线安装",
       installTitle: "在线安装 JDK",
       vendorLabel: "安装源",
+      vendorUnavailable: "（当前平台不可用）",
       versionLabel: "版本",
       versionLoading: "加载版本中...",
       versionEmpty: "未获取到可用版本",
       installTargetHint: "下载发行包解压安装到用户目录 ~/.jdks",
+      rosettaJdkHint:
+        "当前在 Rosetta 下运行,将下载 x86_64 版 JDK(架构必须匹配运行环境);性能会下降,建议改装原生 arm64 版应用。",
       installBtn: "安装",
       installing: "安装中...",
       downloading: "下载中",
@@ -1778,9 +1781,12 @@ export default {
           go: "Go",
           git: "Git",
           powershell: "PowerShell",
+          apple: "Apple (Xcode / Homebrew)",
         },
         notFound: "未检测到",
         installedNoVersion: "已安装",
+        unusable: "不可用",
+        gitUnavailable: "命令行工具不可用,git 无法执行 —— {hint}",
         jdkNone: "未配置",
         jdkNoDefault: "未设置默认 JDK,Spring Boot 运行走系统 PATH",
         jdkLabel: "JDK:",
@@ -1798,6 +1804,12 @@ export default {
         nodeVersionsLabel: "Node 版本:",
         pythonVersionsLabel: "Python 版本:",
         sdksLabel: "SDK:",
+        xcodeHints: {
+          xcode_full: "完整 Xcode 已安装",
+          command_line_tools_only: "仅命令行工具,无完整 Xcode",
+          xcode_missing: "未安装,请在终端执行 xcode-select --install",
+          xcode_developer_dir_stale: "开发者目录指向的路径已不存在,需重装命令行工具",
+        },
         installVersionPlaceholder: "如 22、3.12 或 lts",
         installVersionBtn: "安装版本",
         addVersion: "添加版本",
@@ -1851,6 +1863,17 @@ export default {
       powershellHint: "命令经编码传递,对特殊字符更稳健;装有 PowerShell 7 时优先使用 pwsh",
       gitbash: "Git Bash",
       gitbashHint: "Git for Windows 自带的 Bash,适合 bash 风格命令;未检测到 Git 时回退 cmd",
+      // macOS 终端应用选择(C 组 #5)。单独一个段而不是塞进上面的 Shell 选项里:
+      // Shell 是「用哪个 shell」,这里是「用哪个终端应用」,两个维度。
+      // 首次调用会弹系统授权框(Apple Event),ad-hoc 签名下每次更新都会再问一次
+      // —— 所以提示放在设置页可回看,不做一次性 toast。
+      macApp: "系统终端应用",
+      macAppHint: "在系统终端打开项目时使用的终端应用;未检测到的选项会自动回退 Terminal",
+      macPermissionHint:
+        "首次使用会弹出系统授权框(系统询问是否允许本应用控制终端),点允许即可。本应用使用 ad-hoc 签名,更新到新版本后系统会再次询问,这是预期行为。",
+      macWarpHint: "Warp 没有可用的脚本接口,选它时只打开项目目录、不执行命令",
+      macGhosttyHint: "Ghostty 没有可用的脚本接口,选它时只打开项目目录、不执行命令",
+      macUnavailable: "未检测到,选择时回退 Terminal",
     },
     autostart: {
       launchAtLogin: "开机自动启动",
@@ -1873,6 +1896,22 @@ export default {
     about: {
       title: "关于",
       description: "本地开发项目管理中心",
+      productVersion: "系统版本",
+      buildVersion: "构建号",
+      machine: "内核架构",
+      arch: "arch 报告架构",
+      /** Rosetta 下 arch 报 i386(命令自身行为),这里说明清楚免得被当成假值 */
+      archRosettaNote:
+        "`arch` 在 Rosetta 下报 i386 属该命令自身行为,实际运行的仍是 x86_64;内核架构一行才是可靠取值。",
+      /** 非 Rosetta 的不一致(Intel Mac 上 arch 也报 i386):说明它是 BSD 遗留取值 */
+      archLegacyNote:
+        "`arch` 报 i386 是它的 BSD 遗留取值,任何 x86_64 进程都这样,与 Rosetta 无关;以内核架构一行为准。",
+      /**
+       * Rosetta 提示只用于「确证被翻译」:这里给出可执行的处置(换原生包),
+       * 而不是只说「性能会下降」。
+       */
+      rosettaWarning:
+        "当前进程运行在 Rosetta 下(内核架构 {machine},非原生 arm64),所有操作与 JDK 安装都只能使用 x86_64 版本,性能会明显下降。请下载标注 Apple Silicon / arm64 的安装包重装以恢复原生性能。",
     },
     ai: {
       title: "AI 接入",
@@ -2034,14 +2073,12 @@ export default {
       enableGhCliHint: "启用后,已登录的 gh 会作为账号出现在「添加项目 → 账号仓库」的账号下拉中",
       ghUnknown: "尚未探测 gh 状态",
       ghRefresh: "重新探测",
-      ghPath: "gh 路径",
       ghLogin: "登录账号",
-      ghNameMissing: "（未设置）",
       ghOrganizations: "组织归属",
       ghOrganizationsEmpty: "（无组织）",
       ghNotInstalled: "未安装 gh",
       ghNotInstalledHint:
-        "未在 /opt/homebrew/bin、/usr/local/bin、/usr/bin 及 PATH 中找到 gh。安装方式:brew install gh",
+        "未在常见安装位置及 PATH 中找到 gh。请按下方提示的路径确认安装位置，或直接执行 gh --version 自检",
       ghLoggedOutHint: "gh 已安装但未登录，请在终端执行 gh auth login，然后点「重新探测」",
       ghFailedHint: "gh 调用失败，请检查终端里 `gh api user` 的输出",
       ghOrganizationError: "组织列表拉取失败:{error}",

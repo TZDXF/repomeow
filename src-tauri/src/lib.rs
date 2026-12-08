@@ -103,6 +103,11 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            // macOS 从 Finder/Dock 启动时只有最小 PATH。登录 Shell 的 PATH 探测是
+            // 阻塞的(上限 5s),而 docker / git 会在 async 任务里首次用到它;
+            // 在启动阶段先预热一次,首次进详情页/首次 clone 不再承担这份阻塞。
+            commands::toolchain::warm_startup();
+
             // 数据库文件: ~/.repomeow/projects.db
             // (Windows: C:\Users\<user>\.repomeow\projects.db)
             let dir = app_data_dir(app.handle())?;
@@ -254,6 +259,7 @@ pub fn run() {
             commands::open::open_path,
             commands::open::detect_editors,
             commands::open::detect_terminal_capabilities,
+            commands::open::detect_mac_terminal_capabilities,
             commands::editor_icon::get_editor_icons,
             commands::window::show_main_window,
             commands::window::hide_tray_popup,
@@ -301,6 +307,7 @@ pub fn run() {
             commands::java::list_remote_jdks,
             commands::java::install_jdk,
             commands::toolchain::detect_toolchains,
+            commands::toolchain::get_system_info,
             commands::toolchain::toolchain_op,
             commands::toolchain::list_toolchain_versions,
             commands::toolchain::check_toolchain_update,
@@ -422,12 +429,57 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(|_app_handle, event| {
-            // 事件循环退出前(正常关闭 / 退出到托盘 / 系统关机销毁窗口):
-            // 杀掉所有仍在运行的 git/agent 子进程,避免其成为孤儿
-            if let tauri::RunEvent::Exit = event {
-                commands::git::cleanup_on_exit();
-                commands::agent::cleanup_on_exit();
-            }
-        });
+        // 事件循环回调。直接传函数项(而非包一层闭包):
+        // `clippy::redundant_closure`(由 `-D warnings` 升级成 error)会把
+        // `|app_handle, event| handle_run_event(app_handle, event)` 打红。
+        // 参数名保持 `app_handle` 而不加下划线:macOS 分支真的在用它,
+        // 加了下划线会撞 `clippy::used_underscore_binding`(pedantic)。
+        // Windows/Linux 上该参数的使用者由 `handle_run_event` 的兑底分支声明。
+        .run(handle_run_event);
+}
+
+/// 事件循环回调的本体。
+///
+/// 单拉出来一个函数(而不是闭包里直接 `match`)有两个原因:
+/// 1. Windows/Linux 上 `RunEvent::Reopen` 不存在(该变体在 Tauri 里是 macOS 专属),
+///    `app_handle` 于是无任何使用者,`clippy --all-targets -- -D warnings` 会把未使用
+///    的参数打成 error——非 macOS 分支里显式 `let _ = app_handle;` 消费一次即可,
+///    比给参数加下划线前缀干净(`used_underscore_binding` 不会误报);
+/// 2. 让 `lib.rs` 里「Reopen 真接上了」与「Exit 仍会清理子进程」两件事在源码上各自成段,
+///    接线钉(`tray::tests::run_event_loop_wires_reopen_to_restore`)可以精确取到它们。
+fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
+    match event {
+        // macOS 点击 Dock 图标:AppKit 的 applicationShouldHandleReopen 转成 Reopen 事件。
+        // 此前这里只处理 Exit,未接 Reopen,于是 red-close 隐藏主窗口后点 Dock 图标
+        // 整条路径没有任何响应(只有标题栏双击经 drag.js 缩放才看起来「能打开」)。
+        // 走与托盘双击 / 菜单「显示主窗口」同一个 show_main_window,三个入口语义一致。
+        //
+        // `has_visible_windows` 原样交给 tray::reopen_branch：那里**有意忽略**该值
+        // （它是「全应用是否有任何可见窗口」，托盘弹窗开着时为 true 而主窗口仍可能隐藏）。
+        // 刻意**不**在这里写 `if has_visible_windows { 不恢复 }`：那正是本次缺陷的坑，
+        // 且会让「弹窗开着 + 主窗口隐藏 + 点 Dock」依旧无反应。
+        // 这条不变式由 `tray::tests` 的行为断言守护（计数桩 + 传值穿透，不是源码文本）。
+        #[cfg(target_os = "macos")]
+        tauri::RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } => tray::handle_macos_reopen(app_handle, has_visible_windows),
+        // 事件循环退出前(正常关闭 / 退出到托盘 / 系统关机销毁窗口):
+        // 杀掉所有仍在运行的 git/agent 子进程,避免其成为孤儿
+        tauri::RunEvent::Exit => {
+            commands::git::cleanup_on_exit();
+            commands::agent::cleanup_on_exit();
+        }
+        // 兜底分支兼作「`app_handle` 在本平台确实被用到」的声明:Windows/Linux 上
+        // `RunEvent::Reopen` 分支不存在(该变体是 macOS 专属),若不在这里引用一次,
+        // `clippy --all-targets -- -D warnings` 会把未使用的函数参数打成 error。
+        // 用 `let _ = app_handle;`(而不是把参数写成 `_app_handle`)是为了避开
+        // `used_underscore_binding` 对 macOS 那个真实使用的误报。
+        //
+        // ⚠️ 新增需要处理的 `RunEvent` 变体必须在此**显式加一条 arm**:
+        // 这条 `_` 会静默吞掉所有未列出的变体,不报错也不提醒。
+        _ => {
+            let _ = app_handle;
+        }
+    }
 }

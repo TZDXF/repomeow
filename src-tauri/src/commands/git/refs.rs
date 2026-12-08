@@ -39,7 +39,7 @@ pub(super) async fn fetch_with_timeout(path: &str) -> bool {
     if !repo_has_remote(path) {
         return true;
     }
-    let mut cmd = tokio::process::Command::new("git");
+    let mut cmd = git_tokio_command();
     cmd.arg("-C")
         .arg(path)
         .args([
@@ -55,11 +55,6 @@ pub(super) async fn fetch_with_timeout(path: &str) -> bool {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    {
-        // tokio::process::Command 在 Windows 上原生提供 creation_flags,无需 import
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     let Ok(mut child) = cmd.spawn() else {
         return false;
     };
@@ -100,7 +95,7 @@ pub(super) async fn fetch_args(path: &str, args: &[&str]) -> AppResult<()> {
     if !repo_has_remote(path) {
         return Ok(());
     }
-    let mut cmd = tokio::process::Command::new("git");
+    let mut cmd = git_tokio_command();
     cmd.arg("-C")
         .arg(path)
         .args([
@@ -118,11 +113,6 @@ pub(super) async fn fetch_args(path: &str, args: &[&str]) -> AppResult<()> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(windows)]
-    {
-        // tokio::process::Command 在 Windows 上原生提供 creation_flags,无需 import
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     let mut child = cmd.spawn()?;
     // 登记 PID 供应用退出钩子按 PID 清理(句柄在当前 task 内部,退出钩子够不到)
     let _tracked = TrackedPid::new(child.id());

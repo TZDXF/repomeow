@@ -333,8 +333,62 @@ pub(crate) fn setup(app: &App) -> tauri::Result<()> {
     Ok(())
 }
 
+/// macOS 上「Dock 图标点击 → 恢复主窗口并聚焦」的接线入口。
+///
+/// 点击 Dock 图标时 AppKit 走的是 NSApplicationDelegate 的
+/// `applicationShouldHandleReopen:hasVisibleWindows:`，Tauri 把它转成 `RunEvent::Reopen`。
+/// 这是与「托盘单击/双击」「标题栏双击」「二次启动 single-instance」都不同的一条事件，`lib.rs`
+/// 的事件循环回调必须显式接上它，否则点击 Dock 图标在整个应用里没有任何响应。
+///
+/// 这里只做一件事：把事件自带的 `has_visible_windows` 原样交给 [`reopen_branch`]（
+/// 判定与行为断言都在那里）。`show_main_window` 放进注入的 `restore` 闭包里，
+/// 生产侧**故意忽略**传进来的该值——它不是「要不要恢复」的依据。
+/// 其他平台没有该事件（macOS 专属），Windows/Linux 的 Dock/任务栏激活由系统自行还原窗口。
+#[cfg(target_os = "macos")]
+pub(crate) fn handle_macos_reopen(app: &tauri::AppHandle, has_visible_windows: bool) {
+    reopen_branch(has_visible_windows, |_ignored| show_main_window(app, None));
+}
+
+/// `RunEvent::Reopen` 分支的处置核心（决策 + 恢复动作分离，便于行为断言）。
+///
+/// `restore` 是注入的「还原并聚焦主窗口」动作，生产调用点传
+/// `|_| show_main_window(app, None)`，测试传计数桩。
+///
+/// ## 为什么 `restore` 要**接收** `has_visible_windows`
+///
+/// 生产侧接到后立刻丢掉（`|_ignored| …`）——这是**有意忽略**，不是遗漏。
+/// 但仍把它作为实参传下去，是为了让测试能同时钉住两件事，且都靠**行为**而非源码文本：
+/// 1. 计数：`true` 与 `false` 两种入参都**各调用一次** `restore`（守「不得据此门控」）；
+/// 2. 取值：`restore` 收到的值**就是**调用方给的值（守「不得在途中把实参提前卖掉」）。
+///
+/// 只靠源码文本断言时，`if !has_visible_windows`（取反）、
+/// `let gate = has_visible_windows; if gate`（别名）、`if (has_visible_windows)`（加括号）
+/// 三种语义等价的写法全都能绕过去（质检第五节实测）。改成行为断言后这些写法都会变红。
+///
+/// ## `has_visible_windows` 是被**有意忽略**的
+///
+/// 该值的语义是「NSApplication 是否找到**任何**可见窗口」——全应用口径，
+/// 不是「主窗口自身是否可见」。托盘迷你弹窗（`TRAY_POPUP_LABEL`：`always_on_top` /
+/// `skip_taskbar` 的独立顶层窗口）开着时它为 true，而主窗口仍可能是 red-close
+/// `hide()` 后的隐藏态。若拿它做「要不要恢复」的门，「弹窗开着 + 主窗口隐藏 +
+/// 点 Dock 图标」这一支就会依旧无响应——而那正是本次缺陷最容易漏掉的一条路径。
+///
+/// `cfg(any(target_os = "macos", test))`：唯一生产调用点 `handle_macos_reopen` 是 macOS
+/// 专属，非 macOS 的**非测试**构建里本函数无可达路径，留着会被 `dead_code` 点名，
+/// 而 Windows job 的 `clippy --all-targets -- -D warnings` 会把该警告打成 error（实测红过）。
+/// 保留 `test` 一侧让非 macOS 的 lib-test 仍能编译并跑这两条用例（用例本身平台无关）。
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn reopen_branch(has_visible_windows: bool, restore: impl FnOnce(bool)) {
+    // 无条件恢复：不看 has_visible_windows。原因见上方长注释。
+    // 该值作为实参传出，供测试断言「原样到达」。
+    restore(has_visible_windows);
+}
+
 /// 显示并聚焦主窗口;带 project_id 时通知前端跳转项目详情页。
-pub(crate) fn show_main_window(app: &AppHandle, project_id: Option<i64>) {
+///
+/// 泛型化到 `R: Runtime` 是为了让恢复主窗口这条路径能被 `tauri::test::MockRuntime`
+/// 直接驱动断言(Dock 点击 / 托盘双击 / 菜单项共用它)。
+pub(crate) fn show_main_window<R: tauri::Runtime>(app: &AppHandle<R>, project_id: Option<i64>) {
     hide_popup(app);
     if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
@@ -347,7 +401,7 @@ pub(crate) fn show_main_window(app: &AppHandle, project_id: Option<i64>) {
 }
 
 /// 隐藏迷你弹窗(窗口保留以便下次快速显示)。
-pub(crate) fn hide_popup(app: &AppHandle) {
+pub(crate) fn hide_popup<R: tauri::Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(TRAY_POPUP_LABEL) {
         let _ = window.hide();
     }
@@ -662,5 +716,504 @@ mod tests {
             classify_left_click(10_800, 0, 10_000, window),
             LeftClickKind::Single
         );
+    }
+
+    // ---- Dock 图标点击恢复主窗口(TZD-201) ----
+    //
+    // 判定用**行为断言**而不是源码文本断言。质检第五节实测过:文本断言
+    // (`!flat.contains("ifhas_visible_windows")`)会被 `if !has_visible_windows`(取反)、
+    // `let gate = has_visible_windows; if gate`(别名)、`if (has_visible_windows)`(加括号)
+    // 三种语义等价的写法全部绕过。下面的用例直接驱动真实决策函数 `reopen_branch`(与
+    // 生产 `lib.rs` 的 Reopen 分支同一个入口),用计数桩与「传值穿透」把那些写法拦住。
+
+    /// `has_visible_windows` **必须被忽略**:true / false 两个取值都**各调用一次**恢复动作。
+    ///
+    /// 这是质检 P2 的判据本身。该值的语义是「NSApplication 是否找到**任何**可见窗口」
+    /// (全应用口径),而托盘迷你弹窗是独立顶层窗口——它开着时该值为 true 而主窗口仍可能
+    /// 隐藏。若拿它做门,「弹窗开着 + 主窗口隐藏 + 点 Dock」依旧无响应。
+    ///
+    /// 穷举两端(而不是只测一个)才是「该值不参与决策」的可判据:
+    /// - `if !has_visible_windows { restore() }`(取反)→ false 那半调用 0 次 → 红
+    /// - `let gate = has_visible_windows; if gate { }`(别名)→ true 那半 0 次 → 红
+    /// - `if (has_visible_windows) { }`(加括号)→ true 那半 0 次 → 红
+    /// - `restore();` 但忘了传值 → 由下一条「传值穿透」用例拦
+    #[test]
+    fn macos_reopen_ignores_has_visible_windows() {
+        // 每种入参都用一个独立计数桩,断言「恰好调用 1 次」。
+        // 用 Cell 记录次数(闭包只需要 FnOnce,但含内部可变性便于读回结果)。
+        for has_visible_windows in [false, true] {
+            let calls = std::cell::Cell::new(0u32);
+            reopen_branch(has_visible_windows, |_value| {
+                calls.set(calls.get() + 1);
+            });
+            assert_eq!(
+                calls.get(),
+                1,
+                "has_visible_windows={has_visible_windows} 时必须恰好还原主窗口一次 \
+                 (拿该值做门会让某些取值 0 次)"
+            );
+        }
+    }
+
+    /// 事件自带的 `has_visible_windows` 必须**原样到达**恢复动作。
+    ///
+    /// 上一条只数次数,拦不住「调用了但把实参提前卖掉」(忘传、传固定值):
+    /// `restore(false)` / `let _ = has_visible_windows; restore(false)` 都会让计数用例绿。
+    /// 这条把收到的值写回断言,于是:
+    /// - `restore(!has_visible_windows)`(取反边传入)→ 红
+    /// - `restore(false)`(写死)→ true 那半红
+    /// - 干脆不传参数(闭包改成无参)→ 编译期就红
+    #[test]
+    fn macos_reopen_passes_has_visible_windows_through() {
+        for has_visible_windows in [false, true] {
+            let seen = std::cell::Cell::new(!has_visible_windows);
+            reopen_branch(has_visible_windows, |value| {
+                seen.set(value);
+            });
+            assert_eq!(
+                seen.get(),
+                has_visible_windows,
+                "恢复动作收到的值必须就是事件自带的 has_visible_windows \
+                 (取反/写死/提前卖掉都会不相等)"
+            );
+        }
+    }
+
+    /// 接线钉:`lib.rs` 的事件循环回调必须真的把 `RunEvent::Reopen` 接进来、
+    /// 且这个回调真被 `.run(...)` 挂上去。
+    ///
+    /// 「该值不被用作门」与「该值原样到达」两件事已由上面两条**行为**用例守住;
+    /// 这里只保留无法用行为替代的两点结构事实(它们本来就是文本形态,不是判定逻辑):
+    /// ① 事件分派必须走 `match` 并列出 `RunEvent::Reopen`(不能退回单分支 `if let Exit`,
+    ///    那种写法里 Reopen 无处可落——正是本次缺陷的原形);
+    /// ② `handle_run_event` 必须真的被 `.run(...)` 注册(写了不挂等于没写)。
+    #[test]
+    fn run_event_loop_wires_reopen_to_restore() {
+        // 注释里就写着 `RunEvent::Reopen` 这几个字,全文 contains 在真接线被删掉后
+        // 仍会通过(java/tests.rs 踩过这个坑),所以先滤掉注释行。
+        let code: String = include_str!("lib.rs")
+            .lines()
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let body = code
+            .split("fn handle_run_event(")
+            .nth(1)
+            .expect("lib.rs 应当有 handle_run_event(app_handle, event) 作为事件处理入口");
+
+        // ① 分派点存在:删掉整个 Reopen 分支时变红。
+        assert!(
+            body.contains("tauri::RunEvent::Reopen {"),
+            "事件处理必须分派 RunEvent::Reopen(Dock 点击/LaunchServices 重新激活): {body}"
+        );
+        // 不得退回「单分支 if let Exit」——那种写法里 Reopen 根本无处可落。
+        assert!(
+            !body.contains("if let tauri::RunEvent::Exit ="),
+            "事件处理必须用 match 分派,不能退回 `if let RunEvent::Exit`(后者会漏掉 Reopen): {body}"
+        );
+
+        // ①-b Reopen arm 的形状:**guard 段必须为空**,**分支体归一化后必须等于白名单项**。
+        //
+        // 为什么需要这一层(而不是别的文本断言):上面那两条行为用例驱动的是
+        // `tray::reopen_branch`,而**真正的生产决策点**在 `lib.rs` 的这个 arm 里。
+        // 若有人在这里写 `if has_visible_windows { } else { handle(..) }`,
+        // `reopen_branch` 根本不会被调用到那个分支,行为用例看不见。
+        //
+        // 这一层必须查两件事,缺一不可(TZD-202 的教训,详见 `check_reopen_arm`):
+        // - **guard 段必须为空**。match guard 位于模式 `}` 与 `=>` 之间,旧版解析器
+        //   花括号配对后直接找 `=>`,把 guard 整段跳过,于是
+        //   `} if !has_visible_windows => tray::handle_macos_reopen(app_handle, has_visible_windows),`
+        //   被解析成白名单项、17 项全绿,而语义上是完完整整的原始缺陷(该取值下 arm
+        //   不匹配,落到 `_ => {}` 不恢复)。
+        // - **分支体归一化后必须等于白名单项**。逐字比对在 rustfmt 下会误红:实参拆多行、
+        //   多余括号、arm 体加块、块内/行内注释都会红,而代码完全正确(该行只剩 4 字符串
+        //   余量,函数一改名 `cargo fmt` 就会拆行)。归一化规则见 `canonical_arm_expr`;
+        //   取反/别名/加括号/固定值这些**真门控**归一化后仍落不进白名单,照样报红。
+        let checked = check_reopen_arm(&code)
+            .unwrap_or_else(|err| panic!("Reopen arm 形状不合格: {err}\n源码: {body}"));
+        // 归一化后应当就是白名单项;显式断言一次,让「解析到的东西」可读。
+        assert_eq!(
+            checked.body, ALLOWED_REOPEN_ARMS[0],
+            "Reopen arm 的分支体归一化后应等于白名单项"
+        );
+
+        // ② 挂载点:写好了却忘记接到 `.run()` 上,用户侧同样没有任何响应。
+        //    空白字符先归一,避免因格式调整(换行缩进)误红。
+        let squeezed: String = code.split_whitespace().collect();
+        assert!(
+            squeezed.contains(".run(handle_run_event)"),
+            "handle_run_event 必须真的被 .run(...) 注册为事件循环回调,否则写对了也不生效"
+        );
+    }
+
+    // ---- Reopen arm 的解析与形状校验(TZD-202) ----
+    //
+    // TZD-201 的接线钉最初用**逐字比对**判断 arm 体,实测出两类债:
+    // ① `match guard` 位于模式 `}` 与 `=>` 之间,旧解析器花括号配对后直接找 `=>`,
+    //    把 guard 整段跳过——`} if !has_visible_windows =>` 于是被解析成白名单项,
+    //    语义上却是完完整整的原始缺陷(该取值下 arm 不匹配,落到 `_ => {}` 不恢复);
+    // ② 逐字比对在 rustfmt 下误红:实参拆多行、多余括号、arm 体加块、块内/行内注释。
+    //
+    // 这里的改法:
+    // ① 解析时**同时取出 guard 段**(模式 `}` 到 `=>` 之间的文本),要求归一化后为空;
+    // ② 分支体先归一化(去注释、去空白、去尾逗号、剥掉多余的括号/单表达式块外壳)再比对,
+    //    于是语义相同的排版差异不再误红,而任何 `if`/`let`/固定值写法仍落不进白名单;
+    // ③ 解析器自身有自证用例(下方 `reopen_arm_parser_*`):喂**已知含 guard** 的合成源码
+    //    断言报红、喂无害格式改动断言判绿,避免「守卫逻辑自己错了却全套全绿」。
+
+    /// `RunEvent::Reopen` arm 允许的分支体(**归一化后**的形态)。
+    ///
+    /// 白名单只收当前这一种:直接调 tray 入口,把事件自带的值原样传下。归一化规则见
+    /// [`canonical_arm_expr`]。若将来重构成另一个合法形状,就在这里正向增补一条——
+    /// 这是「显式枚举」的意图,而不是靠一条否定式 `contains` 默许未知写法。
+    const ALLOWED_REOPEN_ARMS: [&str; 1] =
+        ["tray::handle_macos_reopen(app_handle,has_visible_windows)"];
+
+    /// 解析出的 `RunEvent::Reopen` arm。
+    #[derive(Debug, PartialEq, Eq)]
+    struct ReopenArm {
+        /// 模式 `}` 与 `=>` 之间的 match guard(归一化后)。**必须为空**。
+        guard: String,
+        /// `=>` 之后到顶层 `,` 之前的分支体(归一化后)。
+        body: String,
+    }
+
+    /// 取 `handle_run_event` 的函数体(并去掉注释,避免注释里的 `=>`/`,`/名字干扰定位)。
+    fn handle_run_event_body(source: &str) -> Result<String, String> {
+        source
+            .split("fn handle_run_event(")
+            .nth(1)
+            .map(strip_comments)
+            .ok_or_else(|| {
+                "lib.rs 应当有 handle_run_event(app_handle, event) 作为事件处理入口".to_string()
+            })
+    }
+
+    /// 校验 `lib.rs` 里 `RunEvent::Reopen` arm 的形状:guard 段必须为空、分支体必须落在白名单内。
+    ///
+    /// 两个检查缺一不可:只查分支体挡不住 match guard(guard 让 arm 在某些取值下不匹配),
+    /// 只查 guard 挡不住「arm 体被 `if` 包裹」。
+    fn check_reopen_arm(source: &str) -> Result<ReopenArm, String> {
+        let body = handle_run_event_body(source)?;
+        if !body.contains("tauri::RunEvent::Reopen {") {
+            return Err(
+                "事件处理必须分派 RunEvent::Reopen(Dock 点击/LaunchServices 重新激活)".to_string(),
+            );
+        }
+        let arm = parse_reopen_arm(&body)?;
+        if !arm.guard.is_empty() {
+            let guard = &arm.guard;
+            return Err(format!(
+                "Reopen arm 不得带 match guard(guard 位于模式 `}}` 与 `=>` 之间,带条件时\
+                 某些取值下 arm 不匹配,会直接落到 `_ => {{}}` 而不恢复主窗口),实际 guard 是 `{guard}`"
+            ));
+        }
+        if !ALLOWED_REOPEN_ARMS.contains(&arm.body.as_str()) {
+            let shape = &arm.body;
+            return Err(format!(
+                "Reopen arm 的分支体必须是已知的合法形状之一(不得包裹 if/取反/别名/固定值等门控,\
+                 那会让「弹窗开着 + 主窗口隐藏 + 点 Dock」依旧无响应),归一化后实际是 `{shape}`"
+            ));
+        }
+        Ok(arm)
+    }
+
+    /// 从源码里取出 `RunEvent::Reopen` arm 的 guard 段与分支体(**未做校验**)。
+    fn parse_reopen_arm(body: &str) -> Result<ReopenArm, String> {
+        // 注释里可能就有 `=>`、`,` 或 `RunEvent::Reopen {`,先整体去掉再定位。
+        let code = strip_comments(body);
+        let start = code
+            .find("tauri::RunEvent::Reopen {")
+            .ok_or_else(|| "未能定位 lib.rs 的 Reopen arm".to_string())?;
+        // 越过模式里 `Reopen { … }` 这一层花括号,得到模式的结尾(guard 段的起点)。
+        let pattern_end =
+            pattern_end(&code, start).ok_or_else(|| "Reopen arm 的模式花括号不配对".to_string())?;
+        let arrow = code[pattern_end..]
+            .find("=>")
+            .map(|offset| pattern_end + offset)
+            .ok_or_else(|| "Reopen arm 的模式之后找不到 `=>`".to_string())?;
+        // guard 段:模式 `}` 到 `=>` 之间的文本。没有 guard 时这里只有空白 → 归一化成空串。
+        let guard = canonical_arm_expr(&code[pattern_end..arrow]);
+        // 分支体:从 `=>` 之后到顶层 `,`(或把分支闭合掉的顶层括号)为止。
+        let expr_start = arrow + "=>".len();
+        let expr_end = arm_body_end(&code, expr_start)
+            .ok_or_else(|| "Reopen arm 的分支体之后找不到顶层 `,`".to_string())?;
+        let body = canonical_arm_expr(&code[expr_start..expr_end]);
+        Ok(ReopenArm { guard, body })
+    }
+
+    /// 模式的结尾:从 `Reopen {` 的 `{` 起花括号配对,返回配对 `}` 之后的字节下标。
+    fn pattern_end(body: &str, start: usize) -> Option<usize> {
+        let mut depth = 0usize;
+        for (offset, ch) in body[start..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(start + offset + ch.len_utf8());
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// 分支体的结尾:花括号/圆括号/方括号都配对,顶层遇到 `,` 或把外层闭合掉的括号即止。
+    fn arm_body_end(body: &str, expr_start: usize) -> Option<usize> {
+        let mut depth = 0i32;
+        for (offset, ch) in body[expr_start..].char_indices() {
+            match ch {
+                '{' | '(' | '[' => depth += 1,
+                '}' | ')' | ']' => {
+                    if depth == 0 {
+                        // 分支体直接把外层 match/块闭合了(缺 `,`),就地截止。
+                        return Some(expr_start + offset);
+                    }
+                    depth -= 1;
+                }
+                ',' if depth == 0 => return Some(expr_start + offset),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// 把 arm 里的一段表达式归一化成可与白名单比对的形态:
+    /// 去注释 → 去全部空白 → 去掉紧贴闭括号的尾逗号 → 剥掉多余的括号/单表达式块外壳。
+    fn canonical_arm_expr(raw: &str) -> String {
+        let squeezed: String = strip_comments(raw).split_whitespace().collect();
+        strip_redundant_wrappers(&squeezed)
+    }
+
+    /// 反复剥掉「整段就是一个括号组」的外壳,于是 `(f(a, b))`、`{ f(a, b) }`、
+    /// `f(a, b,)` 都与 `f(a,b)` 等价。
+    ///
+    /// 只在**能确定**外壳是冗余时才剥:块外壳内部必须是一条表达式(没有顶层 `;`),
+    /// 否则像 `{ let gate = ..; if gate { … } else { … } }` 这种门控写法会被归一化掉。
+    fn strip_redundant_wrappers(expr: &str) -> String {
+        let mut current = drop_trailing_commas(expr);
+        while let Some(inner) = sole_group_inner(&current) {
+            current = drop_trailing_commas(&inner);
+        }
+        current
+    }
+
+    /// 若整段恰好由一对圆/方/花括号包裹,返回括号内的内容。
+    fn sole_group_inner(expr: &str) -> Option<String> {
+        let first = expr.chars().next()?;
+        let closer = match first {
+            '(' => ')',
+            '[' => ']',
+            '{' => '}',
+            _ => return None,
+        };
+        let mut depth = 0i32;
+        let mut closing = None;
+        for (offset, ch) in expr.char_indices() {
+            if ch == first {
+                depth += 1;
+            } else if ch == closer {
+                depth -= 1;
+                if depth == 0 {
+                    closing = Some(offset);
+                    break;
+                }
+            }
+        }
+        let closing = closing?;
+        if closing + closer.len_utf8() != expr.len() {
+            // 闭合括号不是最后一个字符 → 后面还有别的东西,不是一整段外壳。
+            return None;
+        }
+        let inner = &expr[first.len_utf8()..closing];
+        if first == '{' && has_top_level_semicolon(inner) {
+            // 块里有多条语句:不是可剥的表达式外壳。
+            return None;
+        }
+        Some(inner.to_string())
+    }
+
+    /// 内层是否有顶层 `;`(即是否为多语句块,而不是单表达式)。
+    fn has_top_level_semicolon(inner: &str) -> bool {
+        let mut depth = 0i32;
+        for ch in inner.chars() {
+            match ch {
+                '{' | '(' | '[' => depth += 1,
+                '}' | ')' | ']' => depth -= 1,
+                ';' if depth == 0 => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// 去掉紧贴闭括号的尾逗号(Rust 里 `f(a,)` 与 `f(a)` 语义相同)。
+    fn drop_trailing_commas(expr: &str) -> String {
+        let mut out = String::with_capacity(expr.len());
+        let mut chars = expr.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == ','
+                && chars
+                    .peek()
+                    .is_some_and(|next| matches!(*next, ')' | ']' | '}'))
+            {
+                continue;
+            }
+            out.push(ch);
+        }
+        out
+    }
+
+    /// 去掉 `//` 行注释与 `/* */` 块注释(块注释可嵌套,与 Rust 一致)。
+    ///
+    /// 只服务于「arm 长什么样」的判断:处理的是源码片段,不涉及字符串字面量
+    /// (合法形状里没有字符串,一旦出现就说明不是白名单形状,不影响判红)。
+    fn strip_comments(src: &str) -> String {
+        let mut out = String::with_capacity(src.len());
+        let mut chars = src.char_indices().peekable();
+        let mut block_depth = 0usize;
+        while let Some((idx, ch)) = chars.next() {
+            if block_depth > 0 {
+                if ch == '/' && src[idx..].starts_with("/*") {
+                    block_depth += 1;
+                    chars.next();
+                } else if ch == '*' && src[idx..].starts_with("*/") {
+                    block_depth -= 1;
+                    chars.next();
+                }
+                continue;
+            }
+            if ch == '/' && src[idx..].starts_with("//") {
+                for (_, c) in chars.by_ref() {
+                    if c == '\n' {
+                        break;
+                    }
+                }
+                // 行注释的换行本身仍作空白分隔,避免把两行代码粘成一个 token。
+                out.push('\n');
+                continue;
+            }
+            if ch == '/' && src[idx..].starts_with("/*") {
+                block_depth = 1;
+                chars.next();
+                continue;
+            }
+            out.push(ch);
+        }
+        out
+    }
+
+    // ---- 解析器自证用例(TZD-202) ----
+    //
+    // 下面三条用例把**合成源码**喂给上面同一套解析/校验逻辑,证明它真的会报红/判绿,
+    // 而不是像 TZD-201 那版那样「守卫自己错了却 17 项全绿」。
+
+    /// 只含一个 Reopen arm 的 `handle_run_event` 骨架,`{arm}` 由用例填入待测形态。
+    fn synthetic_handle_run_event(arm: &str) -> String {
+        format!(
+            "fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {{\n\
+             match event {{\n\
+             {arm}\n\
+             tauri::RunEvent::Exit => {{}}\n\
+             _ => {{ let _ = app_handle; }}\n\
+             }}\n\
+             }}\n"
+        )
+    }
+
+    /// 自证①:带 match guard 的 arm 必须被拒;并证明「只靠分支体白名单」必然漏网。
+    ///
+    /// 这条正对着 TZD-202 负债一:guard 在 `}` 与 `=>` 之间,分支体与白名单逐字相同,
+    /// 旧解析器于是判绿。断言两件事——①分支体确实等于白名单项(说明单看它一定漏网);
+    /// ②完整校验必须报红且错误信息点名 guard。
+    #[test]
+    fn reopen_arm_parser_rejects_match_guard() {
+        let guarded = synthetic_handle_run_event(
+            "tauri::RunEvent::Reopen { has_visible_windows, .. } \
+             if !has_visible_windows => tray::handle_macos_reopen(app_handle, has_visible_windows),",
+        );
+        let parsed = parse_reopen_arm(&guarded).expect("带 guard 的 arm 仍能解析出分支体");
+        let whitelisted = ALLOWED_REOPEN_ARMS[0];
+        assert_eq!(
+            parsed.body, whitelisted,
+            "guard 形态的分支体与白名单逐字相同——只查分支体必然漏网"
+        );
+        let guard = &parsed.guard;
+        assert_eq!(guard, "if!has_visible_windows", "guard 段必须被单独取出");
+        let err = check_reopen_arm(&guarded).expect_err("带 guard 的 Reopen arm 必须被拒绝");
+        assert!(
+            err.contains("guard"),
+            "报错要指明是 guard 段的问题,否则后来人不知道该查哪一层: {err}"
+        );
+    }
+
+    /// 自证②:语义不变的格式改动必须判绿(正是 rustfmt 会产出的形态)。
+    ///
+    /// 这 5 种是 TZD-202 负债二的实测复现形态:逐字比对时前 5 种会红而代码完全正确,
+    /// 现实触发路径是「该行只剩 4 字符余量,函数一改名 `cargo fmt` 就拆行」。
+    /// 后 2 种是旧版本就判绿的形态,一并钉住防止回退。
+    #[test]
+    fn reopen_arm_parser_accepts_harmless_formatting() {
+        let cases: [&str; 7] = [
+            // ① rustfmt 在行变长后自动拆成多行实参(触发路径本身)
+            "tauri::RunEvent::Reopen {\n            has_visible_windows,\n            ..\n        } \
+             => tray::handle_macos_reopen(\n            app_handle,\n            has_visible_windows,\n        ),",
+            // ② 多余括号包裹
+            "tauri::RunEvent::Reopen { has_visible_windows, .. } => \
+             (tray::handle_macos_reopen(app_handle, has_visible_windows)),",
+            // ③ arm 体加块
+            "tauri::RunEvent::Reopen { has_visible_windows, .. } => \
+             { tray::handle_macos_reopen(app_handle, has_visible_windows) },",
+            // ④ 块内插注释
+            "tauri::RunEvent::Reopen { has_visible_windows, .. } => {\n            // 恢复并聚焦主窗口\n            tray::handle_macos_reopen(app_handle, has_visible_windows)\n        },",
+            // ⑤ 行内块注释
+            "tauri::RunEvent::Reopen { has_visible_windows, .. } => \
+             /* 恢复并聚焦主窗口 */ tray::handle_macos_reopen(app_handle, has_visible_windows),",
+            // ⑥ `}` 与 `=>` 拆行(旧版本就已判绿)
+            "tauri::RunEvent::Reopen { has_visible_windows, .. }\n            => tray::handle_macos_reopen(app_handle, has_visible_windows),",
+            // ⑦ 尾部行注释(旧版本就已判绿)
+            "tauri::RunEvent::Reopen { has_visible_windows, .. } => \
+             tray::handle_macos_reopen(app_handle, has_visible_windows), // Dock 点击恢复",
+        ];
+        for arm in cases {
+            let source = synthetic_handle_run_event(arm);
+            let checked = check_reopen_arm(&source).unwrap_or_else(|err| {
+                panic!("语义不变的格式改动必须判绿,实际报红: {err}\n--- 待测 arm ---\n{arm}")
+            });
+            assert!(checked.guard.is_empty(), "guard 段应为空,实际是 `{}`", checked.guard);
+            assert_eq!(
+                checked.body, ALLOWED_REOPEN_ARMS[0],
+                "归一化后应还原成白名单项,实际是 `{}`",
+                checked.body
+            );
+        }
+    }
+
+    /// 自证③:包裹式门控与固定值写法必须判红(白名单这一层自身的报红能力)。
+    ///
+    /// 真实 `lib.rs` 上的五种形态已由接线钉覆盖,这里再加合成用例,保证白名单
+    /// 不是「只在真实源码上恰好成立」,而是自己能报红。
+    #[test]
+    fn reopen_arm_parser_rejects_wrapped_gate() {
+        let cases: [&str; 4] = [
+            "tauri::RunEvent::Reopen { has_visible_windows, .. } => {\n            if has_visible_windows { } else { tray::handle_macos_reopen(app_handle, has_visible_windows) }\n        },",
+            "tauri::RunEvent::Reopen { has_visible_windows, .. } => \
+             if !has_visible_windows { tray::handle_macos_reopen(app_handle, has_visible_windows) },",
+            "tauri::RunEvent::Reopen { has_visible_windows, .. } => \
+             tray::handle_macos_reopen(app_handle, false),",
+            "tauri::RunEvent::Reopen { has_visible_windows, .. } => {},",
+        ];
+        for arm in cases {
+            let source = synthetic_handle_run_event(arm);
+            let err = check_reopen_arm(&source)
+                .expect_err("门控/固定值/空分支写法必须判红");
+            assert!(
+                err.contains("分支体"),
+                "报错要指明分支体不合格: {err}\n--- 待测 arm ---\n{arm}"
+            );
+        }
     }
 }

@@ -15,6 +15,7 @@ import {
   RotateCw,
   Squirrel,
   Trash2,
+  Wrench,
 } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,7 +38,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cmd } from "@/lib/tauri";
-import { groupToolchains } from "@/lib/toolchain";
+import { groupToolchains, toolchainBadge } from "@/lib/toolchain";
 import type {
   ToolchainKind,
   ToolchainOp,
@@ -61,6 +62,7 @@ const { t } = useI18n(),
     go: markRaw(Squirrel),
     git: markRaw(GitBranch),
     powershell: markRaw(FileTerminal),
+    apple: markRaw(Wrench),
   },
   groups = computed(() =>
     groupToolchains(items.value).map((group) => ({ ...group, icon: GROUP_ICONS[group.kind] })),
@@ -81,7 +83,32 @@ function displayName(tool: ToolchainStatus): string {
   if (tool.id === "pwsh") {
     return "PowerShell 7";
   }
+  if (tool.id === "xcode") {
+    return "Xcode / CLT";
+  }
+  if (tool.id === "brew") {
+    return "Homebrew";
+  }
   return tool.id === "vp" ? "vp (Vite+)" : tool.id;
+}
+
+/**
+ * 工具行的状态提示文案(仅 hint 存在时有值)。
+ *
+ * xcode 的四种状态必须能区分开:只有 CLT / 完整 Xcode / 都没装(要给
+ * `xcode-select --install` 指引),另外「路径写了但目录不在」单独一类。不做成
+ * 「未检测到」一句话——那正是用户看不出该做什么的地方。
+ *
+ * git 复用同一组 hint(后端 `git_stub_hint` 判定:Apple 自带的 `/usr/bin/git` 在
+ * CLT / Xcode 不可用时只是个桩),所以在这里补一层主语「git 为什么不可用」。
+ * 词条仍是同一份 `xcodeHints`,不新造第二份文案。
+ */
+function hintText(tool: ToolchainStatus): string | null {
+  if (!tool.hint) {
+    return null;
+  }
+  const text = t(`settings.devEnv.tools.xcodeHints.${tool.hint}`);
+  return tool.id === "git" ? t("settings.devEnv.tools.gitUnavailable", { hint: text }) : text;
 }
 
 async function scan() {
@@ -317,18 +344,30 @@ onMounted(() => {
           class="rounded-lg border"
           :class="!tool.found && 'border-dashed'"
         >
-          <div class="flex items-center gap-3 px-3 py-2.5">
+          <div class="flex flex-wrap items-center gap-3 px-3 py-2.5">
             <span
               class="w-24 shrink-0 font-mono text-sm font-medium"
               :class="!tool.found && 'text-muted-foreground'"
             >
               {{ displayName(tool) }}
             </span>
-            <Badge v-if="tool.version" variant="secondary" class="font-mono">
+            <!--
+              badge 四态由 `lib/toolchain.ts` 的 toolchainBadge 判定(有单测):
+              「不可用」与「未检测到」必须分开 —— 前者是「文件在但跑不了」
+              (macOS 未装 CLT 时的 /usr/bin/git),后者是「真的不在 PATH 上」。
+            -->
+            <Badge v-if="toolchainBadge(tool) === 'version'" variant="secondary" class="font-mono">
               {{ tool.version }}
             </Badge>
-            <Badge v-else-if="tool.found" variant="outline">
+            <Badge v-else-if="toolchainBadge(tool) === 'installed'" variant="outline">
               {{ t("settings.devEnv.tools.installedNoVersion") }}
+            </Badge>
+            <Badge
+              v-else-if="toolchainBadge(tool) === 'unusable'"
+              variant="outline"
+              class="text-amber-600 dark:text-amber-400"
+            >
+              {{ t("settings.devEnv.tools.unusable") }}
             </Badge>
             <Badge v-else variant="outline" class="text-muted-foreground">
               {{ t("settings.devEnv.tools.notFound") }}
@@ -362,6 +401,32 @@ onMounted(() => {
               class="hidden shrink-0 text-xs text-muted-foreground sm:inline"
             >
               {{ t("settings.devEnv.tools.managedByRustup") }}
+            </span>
+            <!--
+              xcode:三种状态要能区分,并给出该做什么(而不是一句「未检测到」)。
+              布局约束(真机排版验收的返修点):hint 是本行唯一的「可读文本 + 用户唯一能
+              照做的动作」,既不能像版本号那样被省略号截断(`truncate` 会吃掉
+              `xcode-select --install` 这条指令),也不能撑破卡片边框(行容器 overflow:
+              visible,溢出会画到边框外)。做法:
+              - 行容器 `flex-wrap`:空间不足时 hint 折到下一行,而不是挤出边框;
+              - `basis-full`:hint **无条件独占一整行**(不走 `sm:` 断点回退成行内)。
+                理由不是「某档会溢出」(实测两版都不裁不溢),而是**余量的稳定性**:
+                带 `sm:basis-auto` 时,≥640px 视口(hint 100%–150% 那几档)走单行,
+                余量随文案长度在 16.7–128.7px 之间波动;窄视口(175%/200%)才被迫
+                折行、余量 13px。去掉断点后所有档位统一 basis-full,余量恒为 13px,
+                最小余量从「部分档位」变成「每一档」,不再取决于断点落在哪一档,
+                也不再受真实字体/DPI 度量差异影响;
+              - `min-w-0` 是让 flex item 能缩到小于内容宽度的前提(默认 `min-width:auto`
+                会卡在 min-content,长句就永远只能溢出);
+              - `break-words` + `leading-snug`:折行时按词断开,长标识符也断得开。
+              下面的 `flex-1` 空档仍在 hint 之后,宽裕时把按钮组推到行尾。
+            -->
+            <span
+              v-if="hintText(tool)"
+              class="min-w-0 basis-full text-xs leading-snug break-words"
+              :class="tool.found ? 'text-muted-foreground' : 'text-amber-600 dark:text-amber-400'"
+            >
+              {{ hintText(tool) }}
             </span>
             <span class="min-w-0 flex-1"></span>
             <div class="flex shrink-0 items-center gap-1.5">

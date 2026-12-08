@@ -161,7 +161,7 @@ export default {
     account_token_invalid:
       "Token is invalid or expired. Please go to Settings → Accounts to update the token.",
     gh_cli_not_found:
-      "GitHub CLI (gh) not found. Install gh or make sure it is at /opt/homebrew/bin or /usr/local/bin",
+      "GitHub CLI (gh) not found. Install gh or make sure its install directory is on PATH",
     gh_cli_spawn_failed: "Failed to start gh",
     gh_cli_not_logged_in:
       "gh was found but is not logged in (or its token expired). Run gh auth login in a terminal",
@@ -1826,10 +1826,13 @@ export default {
       installOnline: "Install online",
       installTitle: "Install JDK online",
       vendorLabel: "Distribution",
+      vendorUnavailable: "(unavailable on this platform)",
       versionLabel: "Version",
       versionLoading: "Loading versions...",
       versionEmpty: "No versions available",
       installTargetHint: "Downloads the archive and extracts it into ~/.jdks",
+      rosettaJdkHint:
+        "Running under Rosetta, so the x86_64 JDK is downloaded (the architecture must match the runtime). Performance is reduced; installing the native arm64 app is recommended.",
       installBtn: "Install",
       installing: "Installing...",
       downloading: "Downloading",
@@ -1853,9 +1856,12 @@ export default {
           go: "Go",
           git: "Git",
           powershell: "PowerShell",
+          apple: "Apple (Xcode / Homebrew)",
         },
         notFound: "Not found",
         installedNoVersion: "Installed",
+        unusable: "Unavailable",
+        gitUnavailable: "Command Line Tools unavailable, so git cannot run — {hint}",
         jdkNone: "Not configured",
         jdkNoDefault: "No default JDK set; Spring Boot runs fall back to the system PATH",
         jdkLabel: "JDKs:",
@@ -1873,6 +1879,13 @@ export default {
         nodeVersionsLabel: "Node versions:",
         pythonVersionsLabel: "Python versions:",
         sdksLabel: "SDKs:",
+        xcodeHints: {
+          xcode_full: "Full Xcode installed",
+          command_line_tools_only: "Command Line Tools only (no full Xcode)",
+          xcode_missing: "Not installed. Run xcode-select --install in a terminal",
+          xcode_developer_dir_stale:
+            "Developer dir points at a missing path; reinstall Command Line Tools",
+        },
         installVersionPlaceholder: "e.g. 22, 3.12 or lts",
         installVersionBtn: "Install version",
         addVersion: "Add version",
@@ -1934,6 +1947,19 @@ export default {
       gitbash: "Git Bash",
       gitbashHint:
         "Bash shipped with Git for Windows, for bash-style commands; falls back to cmd when Git is not found",
+      // macOS terminal app selection (group C, item #5). A separate section rather
+      // than part of the shell options above: shell = which shell, this = which
+      // terminal app; two different dimensions.
+      macApp: "System terminal app",
+      macAppHint:
+        "Terminal app used when opening a project in a system terminal; undetected options fall back to Terminal",
+      macPermissionHint:
+        "The first use shows a macOS prompt asking whether this app may control the terminal; allow it once. This build is ad-hoc signed, so macOS asks again after every update. That is expected behaviour.",
+      macWarpHint:
+        "Warp exposes no usable scripting interface; selecting it only opens the project directory without running a command",
+      macGhosttyHint:
+        "Ghostty exposes no usable scripting interface; selecting it only opens the project directory without running a command",
+      macUnavailable: "Not detected; falls back to Terminal when selected",
     },
     autostart: {
       launchAtLogin: "Launch at login",
@@ -1958,6 +1984,22 @@ export default {
     about: {
       title: "About",
       description: "A local dev project manager",
+      productVersion: "OS version",
+      buildVersion: "Build",
+      machine: "Kernel arch",
+      arch: "arch reports",
+      /** Under Rosetta `arch` prints i386 (its own behaviour); say so, so it isn't read as a bug */
+      archRosettaNote:
+        "Under Rosetta `arch` prints i386 by its own behaviour; the process still runs x86_64. The kernel arch row is the reliable one.",
+      /** Non-Rosetta mismatch (Intel Macs also print i386): it is the command's legacy value */
+      archLegacyNote:
+        "`arch` printing i386 is its legacy BSD value — every x86_64 process does this, Rosetta or not. Trust the kernel arch row.",
+      /**
+       * Rosetta hint only shown when running translated: actionable (reinstall the
+       * native package), not just "performance is slower".
+       */
+      rosettaWarning:
+        "This process is running under Rosetta (kernel reports {machine}, not native arm64). Everything, including JDK installs, uses the x86_64 build and runs noticeably slower. Install an Apple Silicon (arm64) build of RepoMeow to get native performance.",
     },
     ai: {
       title: "AI integration",
@@ -2127,14 +2169,12 @@ export default {
         'When enabled, a logged-in `gh` CLI appears as an account in the "Add Project → Account Repositories" dropdown.',
       ghUnknown: "gh status not probed yet",
       ghRefresh: "Probe again",
-      ghPath: "gh path",
       ghLogin: "Signed-in account",
-      ghNameMissing: "(not set)",
       ghOrganizations: "Organizations",
       ghOrganizationsEmpty: "(no organizations)",
       ghNotInstalled: "gh is not installed",
       ghNotInstalledHint:
-        "gh was not found at /opt/homebrew/bin, /usr/local/bin, /usr/bin or on PATH. Install with: brew install gh",
+        "gh was not found in the usual install locations or on PATH. Check the paths shown below, or run gh --version to verify",
       ghLoggedOutHint:
         "gh is installed but not logged in. Run gh auth login in a terminal, then click Probe again",
       ghFailedHint: "gh call failed. Check the output of `gh api user` in a terminal",

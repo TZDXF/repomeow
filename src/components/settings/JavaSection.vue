@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
@@ -25,15 +25,31 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { javaMajorVersion } from "@/lib/jdk";
+import { shouldWarnRosettaJdk } from "@/lib/sysinfo";
 import { cmd } from "@/lib/tauri";
-import { JDK_VENDORS, useJdkInstallStore } from "@/stores/jdk-install";
+import { jdkVendorsFor, useJdkInstallStore } from "@/stores/jdk-install";
+import { isMacOS } from "@/lib/platform";
 import { useSettingsStore } from "@/stores/settings";
-import type { JdkCandidate, JdkConfig, JdkVendor, RemoteJdkRelease } from "@/types";
+import type { JdkCandidate, JdkConfig, JdkVendor, RemoteJdkRelease, SystemInfo } from "@/types";
 
 const { t } = useI18n(),
   store = useSettingsStore(),
   /** 行徽标与路径展示跟随默认 JDK(项目未单独选择时生效的那个) */
   defaultJdk = computed(() => store.jdkList.find((j) => j.id === store.defaultJdkId)),
+  /**
+   * 当前平台可用的安装源。macOS 上把 OpenJDK RI 标为不可用并禁用选中 ——
+   * 后端在那些平台直接 Err,列表里置灰比「选了才报错」诚实。
+   */
+  installVendors = computed(() => jdkVendorsFor(isMacOS())),
+  /**
+   * 「当前在 Rosetta 下」的提示:只在确证被翻译时出现。
+   *
+   * 后端按**运行期架构**选包,Rosetta 下仍然是 x86_64(架构必须匹配运行环境),
+   * 所以这里不是「换个包」而是一句后果说明——不提示的话用户只会觉得 JDK 慢。
+   * 系统信息仅 macOS 拉取;取不到(非 macOS / 失败)时 `rosettaJdkWarning` 恒 false。
+   */
+  systemInfo = ref<SystemInfo | null>(null),
+  rosettaJdkWarning = computed(() => shouldWarnRosettaJdk(systemInfo.value, isMacOS())),
   detecting = ref(false),
   dialogOpen = ref(false),
   formPath = ref(""),
@@ -186,6 +202,21 @@ watch(
     }
   },
 );
+
+/**
+ * 拉一次系统信息判定 Rosetta(仅 macOS)。失败即静默:提示是加分项,
+ * 拿不到就不提示,绝不让安装对话框因此报错。
+ */
+onMounted(async () => {
+  if (!isMacOS()) {
+    return;
+  }
+  try {
+    systemInfo.value = await cmd<SystemInfo>("get_system_info");
+  } catch {
+    systemInfo.value = null;
+  }
+});
 
 function fmtMB(bytes: number): string {
   return `${(bytes / 1048576).toFixed(1)} MB`;
@@ -382,8 +413,16 @@ function startInstall() {
             </SelectTrigger>
             <SelectContent>
               <SelectGroup>
-                <SelectItem v-for="v in JDK_VENDORS" :key="v.value" :value="v.value">
+                <SelectItem
+                  v-for="v in installVendors"
+                  :key="v.value"
+                  :value="v.value"
+                  :disabled="!v.available"
+                >
                   {{ v.label }}
+                  <span v-if="!v.available" class="text-muted-foreground">
+                    {{ t("settings.devEnv.vendorUnavailable") }}
+                  </span>
                 </SelectItem>
               </SelectGroup>
             </SelectContent>
@@ -412,6 +451,10 @@ function startInstall() {
         </div>
         <p class="text-xs text-muted-foreground">
           {{ t("settings.devEnv.installTargetHint") }}
+        </p>
+        <!-- Rosetta 提示:后端按运行期架构选包,翻译下拿到的仍是 x86_64 版 -->
+        <p v-if="rosettaJdkWarning" class="text-xs text-amber-600 dark:text-amber-500">
+          {{ t("settings.devEnv.rosettaJdkHint") }}
         </p>
         <div v-if="installStore.installing && installStore.progress" class="flex flex-col gap-1.5">
           <div class="flex justify-between text-xs text-muted-foreground">

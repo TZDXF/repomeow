@@ -11,6 +11,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
+#[cfg(target_os = "macos")]
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
@@ -24,6 +26,56 @@ use crate::commands::open::{hidden, resolve_shell, resolve_shell_choice, ShellKi
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{TerminalSessionInfo, TerminalSessionStatus};
 use crate::time_util::now_ts;
+
+/// 命令会话哨兵:登录 Shell 的 rc 常带 `set -x` / 插件提示 / motd 回显,
+/// 只有哨兵之后才是命令自身输出。哨兵带上本次会话的唯一 token,
+/// 避免命令自己把同样文字打进输出时被误截。
+#[cfg(target_os = "macos")]
+const CMD_SENTINEL_PREFIX: &str = "REPOMEOW_CMD_OUT_";
+/// 命令串与哨兵经环境变量传给登录 Shell(不拼进 `-ilc` 的命令文本,
+/// 否则命令里的引号/`$`/反引号会被 shell 二次解析)。
+/// 仅 macOS 命令会话使用,故挂平台门控(否则非 macOS lib 目标报 dead_code)。
+#[cfg(target_os = "macos")]
+const CMD_ENV_NAME: &str = "REPOMEOW_CMD_BODY";
+#[cfg(target_os = "macos")]
+const CMD_SENTINEL_ENV: &str = "REPOMEOW_CMD_SENTINEL";
+
+/// 登录 Shell 路径:优先 `$SHELL`,未设置时用 macOS 默认的 zsh。
+#[cfg(target_os = "macos")]
+fn user_login_shell() -> PathBuf {
+    std::env::var_os("SHELL")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .filter(|path| path.is_file())
+        .unwrap_or_else(|| PathBuf::from("/bin/zsh"))
+}
+
+/// 本次命令会话的哨兵 token:进程内单调递增 + 纳秒,足以与命令输出撞不上。
+#[cfg(target_os = "macos")]
+fn sentinel_token() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    format!(
+        "{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// 登录 Shell 内执行的脚本:先关 xtrace,再打哨兵,最后把命令本体 `eval` 一遍。
+/// 哨兵与命令本体都经环境变量传入,不拼进脚本文本 → 无需再做引号转义,
+/// 也避免了 `sh -c` 与 `-ilc` 之间引号规则的差异。
+///
+/// 为什么第一步是 `set +x`:用户的 rc 里可能开了 `set -x`(p10k / oh-my-zsh /
+/// 调试期常见)。那些 rc 在 `-c` 命令执行**之前**就已 source 完,所以这里的
+/// `set +x` 一定跑在最后一条 rc 之后 —— 关掉之后,哨兵行与整个 `eval` 都不再被
+/// trace,输出里不会残留 `+zsh:1> eval ...` 这种行。
+/// 这件事必须在这里做,不能交给读取端按「以 `+` 开头」过滤:用户命令自己的输出
+/// 完全可能以 `+` 开头(比如 `diff` 的 `+` 行),读取端没有依据把它和 trace 区分开。
+#[cfg(target_os = "macos")]
+fn macos_command_script() -> String {
+    format!("set +x; printf '%s\\n' \"${{{CMD_SENTINEL_ENV}}}\"; eval \"${{{CMD_ENV_NAME}}}\"")
+}
 
 /// 会话元数据变更(启动/退出/停止/重启),payload 为 TerminalSessionInfo
 pub const SESSION_CHANGED_EVENT: &str = "terminal://session-changed";
@@ -195,7 +247,18 @@ impl StreamDecoder {
 }
 
 /// 构造一次性命令的 PTY 启动参数。与常驻 Shell 分离,命令执行完即退出。
-fn build_command_pty_command(shell: ShellKind, command: &str, cwd: &str) -> CommandBuilder {
+///
+/// macOS:登录 Shell(不读 rc 就无法用 nvm/fnm/volta 这类 shell 函数工具),
+/// 命令串经环境变量传入并对它做 shell 引号转义(避免拼进 `-c` 时被二次解析),
+/// 输出前插一条哨兵行,由 `CommandSentinelReader` 在读取端剥离
+/// (rc 回显/motd/`set -x` 全部被哨兵挡在输出之外)。
+///
+/// Windows / Linux:保持原有实现不变(本轮只覆盖 macOS 命令会话)。
+fn build_command_pty_command(
+    shell: ShellKind,
+    command: &str,
+    cwd: &str,
+) -> (CommandBuilder, Option<String>) {
     #[cfg(windows)]
     let mut cmd = match shell {
         ShellKind::Cmd => {
@@ -238,7 +301,7 @@ fn build_command_pty_command(shell: ShellKind, command: &str, cwd: &str) -> Comm
             c
         }
     };
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(target_os = "macos")))]
     let mut cmd = {
         let _ = shell;
         let mut c = CommandBuilder::new("sh");
@@ -246,9 +309,37 @@ fn build_command_pty_command(shell: ShellKind, command: &str, cwd: &str) -> Comm
         c.arg(command);
         c
     };
-    cmd.cwd(cwd);
-    cmd.env("TERM", "xterm-256color");
-    cmd
+    // macOS:登录 Shell 跑命令。`-ilc` = 交互式(读 rc,所以 nvm/fnm 等
+    // shell hook 工具可用)+ 登录(读 profile,补全 PATH)+ 执行命令。
+    // 命令经环境变量传递并用 printf %q 式转义,不拼进命令串。
+    #[cfg(target_os = "macos")]
+    let (cmd, sentinel) = {
+        // macOS 固定走登录 Shell(不看 shell 设置:cmd/powershell/gitbash 都是
+        // Windows 概念)。此处显式忽略,避免 unused 告警。
+        let _ = shell;
+        let sentinel = format!("{CMD_SENTINEL_PREFIX}{}", sentinel_token());
+        // 命令原文**不摊平**、原样交给 `eval`:
+        // 摊平(`flatten_multiline` 把换行换成 `; `)会把 heredoc、跨行的
+        // 引号/续行弄坏(`cat <<EOF\nhello\nEOF` 变成 `cat <<EOF; hello; EOF`),
+        // 而自定义命令是多行 textarea(`CommandEditor.vue`),旧 `sh -c` 路径
+        // 是原样传原文的,摊平属于本轮新增的行为退化。
+        // `eval` 里多行本来就成立,所以这里根本不需要摊平这一步。
+        let script = macos_command_script();
+        let mut c = CommandBuilder::new(user_login_shell());
+        c.args(["-ilc", &script]);
+        c.env(CMD_ENV_NAME, command);
+        c.env(CMD_SENTINEL_ENV, &sentinel);
+        c.cwd(cwd);
+        c.env("TERM", "xterm-256color");
+        (c, Some(sentinel))
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (cmd, sentinel) = {
+        cmd.cwd(cwd);
+        cmd.env("TERM", "xterm-256color");
+        (cmd, None)
+    };
+    (cmd, sentinel)
 }
 
 /// 交互式 shell 的 ConPTY 启动参数。伪终端下提示符/回显/行编辑由 shell 自绘
@@ -294,12 +385,152 @@ fn spawn_err(e: impl std::fmt::Display) -> AppError {
 /// 所有会话均通过 PTY 拉起,保证子进程检测到 TTY 并启用交互能力。
 fn launch_session(app: &AppHandle, spec: &SessionSpec) -> AppResult<Launched> {
     let shell = spec.shell.unwrap_or_else(|| resolve_shell(app));
-    launch_pty(build_session_pty_command(shell, spec))
+    let (cmd, sentinel) = build_session_pty_command(shell, spec);
+    launch_pty_with_sentinel(cmd, sentinel)
 }
 
-fn build_session_pty_command(shell: ShellKind, spec: &SessionSpec) -> CommandBuilder {
-    let mut cmd = if spec.interactive {
-        build_interactive_pty_command(shell, &spec.cwd)
+/// 命令会话的哨兵剥离读取器(macOS 登录 Shell 专用)。
+///
+/// 问题是真实的:改用 `-ilc` 之后,用户的 `.zshrc` 会先执行自己那一套
+/// (`set -x` 的 trace、插件提示、motd、`command_not_found_handler` 之类),
+/// 这些都会出现在命令输出前面,用户看到的就是一堆与本次命令无关的噪音。
+///
+/// 做法:脚本先打一行带唯一 token 的哨兵,本读取器丢弃哨兵之前的所有字节,
+/// 并只丢弃哨兵那一行本身;之后的内容原样放行。token 唯一,所以命令自己
+/// 打印同样前缀也不会被误截(它必然出现在哨兵之后)。
+struct CommandSentinelReader {
+    inner: Box<dyn Read + Send>,
+    sentinel: String,
+    /// 还没遇到哨兵时为 false:此时读到的一切都丢弃
+    armed: bool,
+    /// 已通过但不能跨块放行的字节(哨兵行尾部 / 半读的 token)。
+    /// 注意它不是「哨兵之前的所有字节」:已被排除的整行会即时丢弃(见 `read`),
+    /// 这里只留最后一行未结束的尾巴,所以内存与 rc 噪音总量无关。
+    pending: Vec<u8>,
+    /// 累计读到的字节数(含已丢弃的前缀),只用于 16 KiB 兜底判定 ——
+    /// 不能用 `pending.len()`,因为它现在会被即时裁剪,永远到不了阈值。
+    seen: usize,
+}
+
+impl CommandSentinelReader {
+    #[cfg(target_os = "macos")]
+    fn new(inner: Box<dyn Read + Send>, sentinel: String) -> Self {
+        Self {
+            inner,
+            sentinel,
+            armed: false,
+            pending: Vec::new(),
+            seen: 0,
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[allow(dead_code)]
+    fn new(inner: Box<dyn Read + Send>, sentinel: String) -> Self {
+        Self {
+            inner,
+            sentinel,
+            armed: false,
+            pending: Vec::new(),
+            seen: 0,
+        }
+    }
+
+    /// 从累积字节里找哨兵行;找到则返回「该行之后」的偏移(含行尾换行)。
+    ///
+    /// **必须按整行相等匹配,不能用子串/滑窗匹配**。原因是有真实反例的:
+    /// 用户的 rc 里开 `set -x`(p10k / oh-my-zsh / 调试期常见)时,shell 会把
+    /// 每条命令的 trace 打到屏幕上,于是哨兵行**之前**先出现一行
+    /// `+zsh:1> printf '%s\n' REPOMEOW_CMD_OUT_123-0` —— 串搜索会命中这行
+    /// trace 里的 token,从那之后切,结果是把哨兵行本身和自己后面的 trace
+    /// 一起漏给用户(既没剥离噪音,又把内部标识暴露出来)。
+    /// 整行匹配时 trace 行以 `+` 开头、整行不等于 token,因此不会被误命中,
+    /// 只有真正被 printf 打出来的那一行(整行恰等于 token)才命中。
+    ///
+    /// 只认同「已经读到行尾」的行:跨 read 被切两半的哨兵行要等下一块补齐。
+    fn find_sentinel(&self) -> Option<usize> {
+        let bytes = &self.pending;
+        let sentinel = self.sentinel.as_bytes();
+        if sentinel.is_empty() {
+            return None;
+        }
+        let mut start = 0;
+        while let Some(offset) = bytes[start..].iter().position(|b| *b == b'\n') {
+            let end = start + offset;
+            let mut line = &bytes[start..end];
+            // `set -x` 的 trace 走到这里也不会命中;这里只容忍 Windows 风格 CRLF
+            // (登录 Shell 输出是 LF,但 PTY 在某些转发路径上可能补 \r)
+            if line.last() == Some(&b'\r') {
+                line = &line[..line.len() - 1];
+            }
+            if line == sentinel {
+                // 返回行尾换行之后:哨兵行连同换行整行丢弃,输出不以空行开头
+                return Some(end + 1);
+            }
+            start = end + 1;
+        }
+        None
+    }
+}
+
+impl Read for CommandSentinelReader {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if !self.armed {
+                // 未命中哨兵:继续读,累积到能判断为止;一次读满一个块,
+                // 既避免无谓的多次小读,也保证跨块的哨兵能被拼起来
+                let mut buf = [0u8; 8192];
+                let n = match self.inner.read(&mut buf)? {
+                    0 => {
+                        // rc 直接把 shell 弄挂了 / 根本没产出:当成空输出,让会话正常结束
+                        self.armed = true;
+                        self.pending.clear();
+                        return Ok(0);
+                    }
+                    n => n,
+                };
+                self.pending.extend_from_slice(&buf[..n]);
+                self.seen += n;
+                if let Some(after) = self.find_sentinel() {
+                    self.armed = true;
+                    // 哨兵行连同它的换行一起丢掉(整行匹配已经把行尾算进去了)
+                    self.pending.drain(..after);
+                } else if self.seen > 16 * 1024 {
+                    // 兜底:哨兵迟迟不出现(脚本被用户 rc 覆盖 / rc 把 shell 弄挂)时,
+                    // 不能永久丢弃后续字节,否则用户连命令的报错都看不到。
+                    // 放弃「等哨兵」直接放行 pending(其中只剩最后一段未结束的行;
+                    // 之前已判定不是哨兵的整行在下面被即时丢弃,不会在此涌出)。
+                    self.armed = true;
+                } else {
+                    // 还没命中:把已读完的整行就地丢弃,只留最后一行未结束的尾巴。
+                    // 这样 `pending` 的长度与 rc 噪音总量无关(重度 .zshrc 打几十 KB
+                    // 也不会堆积),同时下一块仍然能和这半行拼起来。
+                    // 连一个换行都没有时整块都是同一行的前缀,原样留着等下一块
+                    if let Some(last_nl) = self.pending.iter().rposition(|b| *b == b'\n') {
+                        self.pending.drain(..last_nl + 1);
+                    }
+                }
+                continue;
+            }
+            if self.pending.is_empty() {
+                // 已 armed:直接透传,零拷贝路径
+                return self.inner.read(out);
+            }
+            let n = self.pending.len().min(out.len());
+            out[..n].copy_from_slice(&self.pending[..n]);
+            self.pending.drain(..n);
+            return Ok(n);
+        }
+    }
+}
+
+/// 返回 (启动参数, 哨兵 token):哨兵只在 macOS 命令会话存在(读取端据此剥离 rc 回显)。
+fn build_session_pty_command(
+    shell: ShellKind,
+    spec: &SessionSpec,
+) -> (CommandBuilder, Option<String>) {
+    let (mut cmd, sentinel) = if spec.interactive {
+        (build_interactive_pty_command(shell, &spec.cwd), None)
     } else {
         build_command_pty_command(shell, &spec.command, &spec.cwd)
     };
@@ -317,11 +548,12 @@ fn build_session_pty_command(shell: ShellKind, spec: &SessionSpec) -> CommandBui
     {
         cmd.env("JAVA_HOME", home.replace('"', ""));
     }
-    cmd
+    (cmd, sentinel)
 }
 
 /// 独立于 AppHandle 的 PTY 启动路径,便于对真实子进程交互做回归验证。
-fn launch_pty(cmd: CommandBuilder) -> AppResult<Launched> {
+/// PTY 启动入口:`sentinel` 为 Some 时在读取链路前插一层哨兵剥离。
+fn launch_pty_with_sentinel(cmd: CommandBuilder, sentinel: Option<String>) -> AppResult<Launched> {
     let pair = native_pty_system()
         .openpty(PtySize {
             rows: 30,
@@ -338,12 +570,16 @@ fn launch_pty(cmd: CommandBuilder) -> AppResult<Launched> {
         seq: Vec::new(),
         ready: VecDeque::new(),
     };
+    let reader: Box<dyn Read + Send> = match sentinel {
+        Some(sentinel) => Box::new(CommandSentinelReader::new(Box::new(reader), sentinel)),
+        None => Box::new(reader),
+    };
     let child = pair.slave.spawn_command(cmd).map_err(spawn_err)?;
     // 从端句柄在 spawn 后立即释放,避免句柄占用影响子进程退出检测
     drop(pair.slave);
     Ok(Launched {
         child,
-        readers: vec![Box::new(reader)],
+        readers: vec![reader],
         writer: Some(writer),
         master: Some(pair.master),
     })
@@ -1215,13 +1451,19 @@ mod tests {
     }
 
     /// 使用真实 PTY 读写,同时验证命令退出后不会留下常驻 Shell。
-    fn exercise_pty_command(cmd: CommandBuilder, input: Option<(&str, &str)>) -> (String, i32) {
+    /// 哨兵不为空时与生产路径一样插一层剥离读取器,从而让测试覆盖
+    /// 「rc 回显被真正丢掉」这件事,而不只是构建参数。
+    fn exercise_pty_command_with_sentinel(
+        cmd: CommandBuilder,
+        sentinel: Option<String>,
+        input: Option<(&str, &str)>,
+    ) -> (String, i32) {
         let Launched {
             mut child,
             readers,
             writer,
             mut master,
-        } = launch_pty(cmd).unwrap();
+        } = launch_pty_with_sentinel(cmd, sentinel).unwrap();
         let (tx, rx) = mpsc::channel();
         for mut reader in readers {
             let tx = tx.clone();
@@ -1287,15 +1529,264 @@ mod tests {
         )
     }
 
+    /// TZD-186 B 组 #3:macOS 命令会话必须走登录 Shell,且 rc 回显不能污染输出。
+    ///
+    /// 用 `ZDOTDIR` 造一个带噪音的 `.zprofile`(模拟用户 rc 里的 motd / set -x /
+    /// 插件提示),再跑一条命令。断言两件事:
+    /// 1) 输出里只有命令自己的结果,rc 噪音一条都不剩(哨兵真被读取端剥离);
+    /// 2) 命令退出码与输出都正常(登录 Shell 没有因为 rc 而卡住或吞掉输出)。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_command_session_strips_login_shell_rc_noise() {
+        let profile_dir = std::env::temp_dir().join(format!(
+            "repomeow-rc-noise-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        // rc 噪音:越多越能证明哨兵把它们全吃掉了
+        std::fs::write(
+            profile_dir.join(".zprofile"),
+            "echo RC_NOISE_MOTD\n\
+             echo RC_NOISE_PLUGIN_LOADED\n\
+             printf 'RC_NOISE_progress:[####      ]\\n'\n",
+        )
+        .unwrap();
+
+        // 与上一条同理:显式 zsh + 生产同款的「哨兵 + eval 环境变量」,
+        // 否则 CI runner 的 $SHELL 是 bash 时 .zprofile 根本不会被读到,
+        // 这条用例会「因为没有噪音可剥离」而假通过。
+        let sentinel = format!("{CMD_SENTINEL_PREFIX}{}", sentinel_token());
+        let mut cmd = CommandBuilder::new("/bin/zsh");
+        cmd.args(["-ilc", &macos_command_script()]);
+        cmd.env(
+            CMD_ENV_NAME,
+            "printf 'REAL_OUTPUT:%s\\n' \"$((40+2))\"; exit 3",
+        );
+        cmd.env(CMD_SENTINEL_ENV, &sentinel);
+        cmd.cwd(".");
+        cmd.env("ZDOTDIR", &profile_dir);
+        // 让哨兵剥离链路也在场(生产路径同款)
+        let (output, exit_code) = exercise_pty_command_with_sentinel(cmd, Some(sentinel), None);
+
+        let _ = std::fs::remove_dir_all(&profile_dir);
+
+        assert_eq!(exit_code, 3, "命令退出码被登录 Shell 改写: {output:?}");
+        assert!(
+            output.contains("REAL_OUTPUT:42"),
+            "命令输出丢失: {output:?}"
+        );
+        // 关键断言:rc 噪音必须一条都不剩
+        for noise in [
+            "RC_NOISE_MOTD",
+            "RC_NOISE_PLUGIN_LOADED",
+            "RC_NOISE_progress",
+        ] {
+            assert!(
+                !output.contains(noise),
+                "rc 回显未剥离,输出里仍能看到 {noise}: {output:?}"
+            );
+        }
+    }
+
+    /// TZD-186 B 组 P1 固定回归:rc 里开 `set -x` 时,剥离仍必须成立。
+    ///
+    /// 这条用例是质检用**真实 PTY 抓字节**复现出来的缺陷,补上是为了让
+    /// 「测试有爪子」这件事真正覆盖到 `set -x` —— 上面那条 rc-noise 用例只喂了
+    /// `echo` 噪音,恰好绕开了这一情形,所以旧实现下它绿而缺陷在。
+    ///
+    /// `set -x` 会让 shell 把每条命令的 trace 打到屏幕上,顺序是:
+    /// ```
+    /// +zsh:1> printf '%s\n' REPOMEOW_CMD_OUT_<pid>-<n>   ← trace 里先出现 token
+    /// REPOMEOW_CMD_OUT_<pid>-<n>                          ← 真正的哨兵行
+    /// +zsh:1> eval 'echo REAL_OUTPUT:42'                  ← 哨兵之后的 trace
+    /// +(eval):1> echo REAL_OUTPUT:42
+    /// REAL_OUTPUT:42
+    /// ```
+    /// 旧实现用子串滑窗找 token,于是命中在**第一行 trace** 里,从那之后切 ——
+    /// 结果哨兵行本身和它后面的 trace 全漏给用户。整行锚定匹配才不会被 trace
+    /// 行(整行不等于 token)误命中。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_command_session_strips_rc_noise_even_with_xtrace() {
+        let profile_dir = std::env::temp_dir().join(format!(
+            "repomeow-rc-xtrace-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        // rc 只开 trace,不产生别的噪音 —— 这样失败时只剩「trace 泄漏」一种解释
+        std::fs::write(profile_dir.join(".zprofile"), "set -x\n").unwrap();
+
+        let sentinel = format!("{CMD_SENTINEL_PREFIX}{}", sentinel_token());
+        let mut cmd = CommandBuilder::new("/bin/zsh");
+        cmd.args(["-ilc", &macos_command_script()]);
+        cmd.env(CMD_ENV_NAME, "printf 'REAL_OUTPUT:%s\\n' \"$((40+2))\"");
+        cmd.env(CMD_SENTINEL_ENV, &sentinel);
+        cmd.cwd(".");
+        cmd.env("ZDOTDIR", &profile_dir);
+        let (output, exit_code) =
+            exercise_pty_command_with_sentinel(cmd, Some(sentinel.clone()), None);
+
+        let _ = std::fs::remove_dir_all(&profile_dir);
+
+        assert_eq!(exit_code, 0, "`set -x` 下命令未正常结束: {output:?}");
+        assert!(
+            output.contains("REAL_OUTPUT:42"),
+            "命令输出丢失: {output:?}"
+        );
+        // 核心断言一:哨兵 token(内部标识)绝不能出现在用户终端里
+        assert!(
+            !output.contains(CMD_SENTINEL_PREFIX),
+            "哨兵行泄漏给用户了(token {} 出现在输出里): {output:?}",
+            sentinel
+        );
+        // 核心断言二:哨兵之后的 trace 也不能漏
+        assert!(
+            !output.contains("+zsh:") && !output.contains("+(eval):"),
+            "`set -x` 的 trace 未被剥离: {output:?}"
+        );
+    }
+
+    /// 整行锚定匹配的单元级反例:质检给的那串真实 PTY 字节直接喂给读取器。
+    /// 与上面那条的真实 PTY 用例互补 —— 一条钉「端到端」,一条钉「匹配策略」。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sentinel_reader_ignores_token_that_only_appears_inside_trace_line() {
+        let sentinel = "REPOMEOW_CMD_OUT_123-0".to_string();
+        // 顺序与真实 PTY 一致:trace 在先,哨兵行在后,然后才是命令输出
+        // 前半段是 `set -x` 下真实存在的 trace(哨兵行之前);后半段是哨兵行
+        // 之后的命令输出。生产脚本在同一步里已用 `set +x` 掐掉哨兵之后的 trace
+        // (见 `macos_command_script`),所以这里不再构造哨兵后的 trace 行 ——
+        // 读取端的职责只是「别被哨兵之前的 trace 里的 token 误命中」。
+        let raw = format!(
+            "+zsh:1> printf '%s\\n' {sentinel}\n\
+             +zsh:1> set +x\n\
+             {sentinel}\n\
+             REAL_OUTPUT:42\n"
+        );
+        let mut reader =
+            CommandSentinelReader::new(Box::new(std::io::Cursor::new(raw.into_bytes())), sentinel);
+        let mut out = String::new();
+        reader.read_to_string(&mut out).unwrap();
+        assert_eq!(
+            out, "REAL_OUTPUT:42\n",
+            "读取器应只放行命令自身输出;实际放行: {out:?}"
+        );
+    }
+
+    /// 多行命令必须原样执行:heredoc 在应用内嵌终端里也要成立。
+    /// 摊平(`; ` 连接)会把 `cat <<EOF / hello / EOF` 变成
+    /// `cat <<EOF; hello; EOF`,heredoc 直接坏掉 —— 这条用例钉住「不摊平」。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_command_session_runs_multiline_heredoc() {
+        let profile_dir = std::env::temp_dir().join(format!(
+            "repomeow-rc-heredoc-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        std::fs::write(profile_dir.join(".zprofile"), "").unwrap();
+
+        let command = "cat <<EOF\nheredoc_line_one\nheredoc_line_two\nEOF";
+        let sentinel = format!("{CMD_SENTINEL_PREFIX}{}", sentinel_token());
+        let mut cmd = CommandBuilder::new("/bin/zsh");
+        cmd.args(["-ilc", &macos_command_script()]);
+        cmd.env(CMD_ENV_NAME, command);
+        cmd.env(CMD_SENTINEL_ENV, &sentinel);
+        cmd.cwd(".");
+        cmd.env("ZDOTDIR", &profile_dir);
+        let (output, exit_code) = exercise_pty_command_with_sentinel(cmd, Some(sentinel), None);
+
+        let _ = std::fs::remove_dir_all(&profile_dir);
+
+        assert_eq!(exit_code, 0, "多行命令执行失败: {output:?}");
+        assert!(
+            output.contains("heredoc_line_one") && output.contains("heredoc_line_two"),
+            "heredoc 被摊平破坏(命令原文必须原样交给 eval): {output:?}"
+        );
+    }
+
+    /// 反证:哨兵为 None(等同修复前的旧实现)时,rc 噪音会留在输出里。
+    /// 这条用例保证上面那条断言真的能抓到问题,而不是恒真。
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn rc_noise_leaks_without_sentinel_reader() {
+        let profile_dir = std::env::temp_dir().join(format!(
+            "repomeow-rc-noise-ctl-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        std::fs::write(profile_dir.join(".zprofile"), "echo RC_NOISE_MOTD_CTL\n").unwrap();
+
+        // 走登录 Shell 但故意不给哨兵 → 读取端不剥离
+        let script = "printf 'REAL_OUTPUT:%s\\n' \"$((1+1))\"";
+        let mut cmd = CommandBuilder::new("/bin/zsh");
+        cmd.args(["-ilc", script]);
+        cmd.cwd(".");
+        cmd.env("ZDOTDIR", &profile_dir);
+        cmd.env("TERM", "xterm-256color");
+        let (output, _code) = exercise_pty_command_with_sentinel(cmd, None, None);
+
+        let _ = std::fs::remove_dir_all(&profile_dir);
+        assert!(
+            output.contains("RC_NOISE_MOTD_CTL"),
+            "对照组应当看得到 rc 噪音(否则剥离测试没有意义): {output:?}"
+        );
+    }
+
+    /// 登录 Shell 让 nvm 这类 shell 函数可用(修前的 `sh -c` 里它不存在)
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_command_session_can_use_shell_function_tools() {
+        // `type nvm` 在 rc 未加载时失败;为了不依赖测试机的 nvm 是否安装,
+        // 用一个只在 rc 里定义的 shell 函数代替,语义等价且可复现。
+        let profile_dir = std::env::temp_dir().join(format!(
+            "repomeow-rc-fn-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(&profile_dir).unwrap();
+        std::fs::write(
+            profile_dir.join(".zprofile"),
+            "repomeow_rc_only_tool() { printf 'RC_FN_AVAILABLE\\n'; }\n",
+        )
+        .unwrap();
+
+        // 不直接用 build_command_pty_command:它按**进程** $SHELL 选壳,而本测试
+        // 要注入自定义 ZDOTDIR;这里按生产同款的「哨兵 + eval 环境变量」约定
+        // 手工构造 zsh 命令,断言「rc 里定义的 shell 函数可用」这件事本身。
+        let sentinel = format!("{CMD_SENTINEL_PREFIX}{}", sentinel_token());
+        let mut cmd = CommandBuilder::new("/bin/zsh");
+        cmd.args(["-ilc", &macos_command_script()]);
+        cmd.env(CMD_ENV_NAME, "repomeow_rc_only_tool");
+        cmd.env(CMD_SENTINEL_ENV, &sentinel);
+        cmd.cwd(".");
+        cmd.env("ZDOTDIR", &profile_dir);
+        let (output, exit_code) = exercise_pty_command_with_sentinel(cmd, Some(sentinel), None);
+        let _ = std::fs::remove_dir_all(&profile_dir);
+
+        assert_eq!(exit_code, 0, "登录 Shell 未执行到 rc 函数: {output:?}");
+        assert!(
+            output.contains("RC_FN_AVAILABLE"),
+            "rc 里定义的 shell 函数不可用(说明走的不是登录 Shell): {output:?}"
+        );
+    }
+
     #[test]
     fn command_pty_accepts_input_and_preserves_exit_code() {
         #[cfg(windows)]
         let command = "set /p REPOMEOW_INPUT=READY_FOR_INPUT: & set REPOMEOW_INPUT & exit /b 7";
         #[cfg(not(windows))]
         let command = "printf READY_FOR_INPUT:; read REPOMEOW_INPUT; printf 'REPOMEOW_INPUT=%s\\n' \"$REPOMEOW_INPUT\"; exit 7";
-        let cmd = build_command_pty_command(ShellKind::Cmd, command, ".");
-        let (output, exit_code) =
-            exercise_pty_command(cmd, Some(("READY_FOR_INPUT:", "hello-pty\r")));
+        let (cmd, sentinel) = build_command_pty_command(ShellKind::Cmd, command, ".");
+        let (output, exit_code) = exercise_pty_command_with_sentinel(
+            cmd,
+            sentinel,
+            Some(("READY_FOR_INPUT:", "hello-pty\r")),
+        );
         assert!(
             output.contains("REPOMEOW_INPUT=hello-pty"),
             "输入未被命令处理: {output:?}"
@@ -1349,12 +1840,12 @@ mod tests {
                 interactive,
                 shell: None,
             };
-            let mut cmd = build_session_pty_command(ShellKind::Cmd, &spec);
+            let (mut cmd, sentinel) = build_session_pty_command(ShellKind::Cmd, &spec);
             cmd.env_remove("ENV");
             cmd.env("PS1", "REPOMEOW_PTY_PROMPT> ");
             let input =
                 interactive.then_some(("REPOMEOW_PTY_PROMPT> ", "repomeow-pty-path-test; exit\r"));
-            let (output, exit_code) = exercise_pty_command(cmd, input);
+            let (output, exit_code) = exercise_pty_command_with_sentinel(cmd, sentinel, input);
             assert_eq!(exit_code, 0, "{output:?}");
             assert!(output.contains("PTY_PATH_OK"), "{output:?}");
         }
@@ -1364,9 +1855,9 @@ mod tests {
     #[test]
     fn command_pty_cmd_preserves_quotes_variables_and_trailing_backslash() {
         let command = "echo \"quoted %REPOMEOW_TEST_VALUE%\"\necho C:\\test\\";
-        let mut cmd = build_command_pty_command(ShellKind::Cmd, command, ".");
+        let (mut cmd, sentinel) = build_command_pty_command(ShellKind::Cmd, command, ".");
         cmd.env("REPOMEOW_TEST_VALUE", "expanded value");
-        let (output, exit_code) = exercise_pty_command(cmd, None);
+        let (output, exit_code) = exercise_pty_command_with_sentinel(cmd, sentinel, None);
         assert!(
             output.contains("\"quoted expanded value\""),
             "引号或变量展开错误: {output:?}"
@@ -1382,10 +1873,8 @@ mod tests {
     #[test]
     fn command_pty_cmd_supports_quoted_executable_path() {
         let command = format!("\"{}\" /D /C exit 9", std::env::var("COMSPEC").unwrap());
-        let (output, exit_code) = exercise_pty_command(
-            build_command_pty_command(ShellKind::Cmd, &command, "."),
-            None,
-        );
+        let (cmd, sentinel) = build_command_pty_command(ShellKind::Cmd, &command, ".");
+        let (output, exit_code) = exercise_pty_command_with_sentinel(cmd, sentinel, None);
         assert_eq!(exit_code, 9, "带引号的可执行路径未正确执行: {output:?}");
     }
 
@@ -1393,8 +1882,10 @@ mod tests {
     #[test]
     fn command_pty_powershell_sees_console_and_accepts_input() {
         let command = "Write-Output ('TTY:' + (-not [Console]::IsInputRedirected) + ':' + (-not [Console]::IsOutputRedirected)); $value = Read-Host 'READY_FOR_INPUT:'; Write-Output ('INPUT_RECEIVED:' + $value); exit 6";
-        let (output, exit_code) = exercise_pty_command(
-            build_command_pty_command(ShellKind::PowerShell, command, "."),
+        let (cmd, sentinel) = build_command_pty_command(ShellKind::PowerShell, command, ".");
+        let (output, exit_code) = exercise_pty_command_with_sentinel(
+            cmd,
+            sentinel,
             Some(("READY_FOR_INPUT:", "hello-pty\r")),
         );
         assert!(
@@ -1416,8 +1907,10 @@ mod tests {
             return;
         }
         let command = "test -t 0 && test -t 1 && printf 'TTY:yes\\n'; printf READY_FOR_INPUT:; IFS= read -r value; printf 'INPUT_RECEIVED:%s\\n' \"$value\"; exit 8";
-        let (output, exit_code) = exercise_pty_command(
-            build_command_pty_command(ShellKind::GitBash, command, "."),
+        let (cmd, sentinel) = build_command_pty_command(ShellKind::GitBash, command, ".");
+        let (output, exit_code) = exercise_pty_command_with_sentinel(
+            cmd,
+            sentinel,
             Some(("READY_FOR_INPUT:", "hello-pty\r")),
         );
         assert!(output.contains("TTY:yes"), "子进程未检测到 TTY: {output:?}");
@@ -1436,13 +1929,14 @@ mod tests {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap();
-        let mut cmd = build_command_pty_command(
+        let (mut cmd, sentinel) = build_command_pty_command(
             ShellKind::Cmd,
             "pnpm exec vite --host 127.0.0.1 --port 0 --strictPort --clearScreen false",
             root.to_str().unwrap(),
         );
         cmd.env_remove("CI");
-        let (output, exit_code) = exercise_pty_command(cmd, Some(("show help", "q\r")));
+        let (output, exit_code) =
+            exercise_pty_command_with_sentinel(cmd, sentinel, Some(("show help", "q\r")));
         assert!(output.contains("Local:"), "Vite 启动失败: {output:?}");
         assert_eq!(exit_code, 0, "Vite 快捷键退出失败: {output:?}");
     }

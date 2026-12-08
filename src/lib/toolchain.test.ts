@@ -1,13 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { groupToolchains, TOOLCHAIN_KIND_ORDER } from "./toolchain";
-import type { ToolchainKind, ToolchainStatus } from "@/types";
+import { groupToolchains, toolchainBadge, TOOLCHAIN_KIND_ORDER } from "./toolchain";
+import type { ToolchainHint, ToolchainKind, ToolchainStatus } from "@/types";
 
-function tool(id: string, kind: ToolchainKind, found = true): ToolchainStatus {
+function tool(
+  id: string,
+  kind: ToolchainKind,
+  found = true,
+  version: string | null = found ? "1.0.0" : null,
+  hint: ToolchainHint | null = null,
+): ToolchainStatus {
   return {
     id,
     kind,
     found,
-    version: found ? "1.0.0" : null,
+    version,
+    hint,
     path: null,
     source: null,
     versions: [],
@@ -55,9 +62,71 @@ describe("groupToolchains", () => {
     expect(groupToolchains([unknown])).toEqual([]);
   });
 
+  it("apple 分组的工具能被分组并排在末尾", () => {
+    // TZD-186 A 组:xcode 检测项属新 kind「apple」,与既有 7 个 kind 同一套分组规则
+    const xcode = tool("xcode", "apple", false);
+    expect(groupToolchains([tool("node", "node"), xcode]).map((g) => g.kind)).toEqual([
+      "node",
+      "apple",
+    ]);
+    expect(TOOLCHAIN_KIND_ORDER.indexOf("apple")).toBe(TOOLCHAIN_KIND_ORDER.length - 1);
+  });
+
   it("分组顺序常量与后端 ToolchainKind 取值一一对应", () => {
     expect(new Set(TOOLCHAIN_KIND_ORDER).size).toBe(TOOLCHAIN_KIND_ORDER.length);
     const groups = groupToolchains(TOOLCHAIN_KIND_ORDER.map((kind) => tool(kind, kind)));
     expect(groups.map((group) => group.kind)).toEqual([...TOOLCHAIN_KIND_ORDER]);
+  });
+});
+
+// TZD-188:macOS 未装命令行工具时,Apple 自带的 /usr/bin/git 是个桩(执行才弹安装
+// 对话框)。它既不能说「已安装」(git 写操作全失败),也不能只说「未检测到」
+// (文件确实在 /usr/bin)。badge 因此有独立的「不可用」第三态。
+describe("toolchainBadge", () => {
+  it("已找到时按版本号区分「已安装」", () => {
+    expect(toolchainBadge(tool("git", "git", true))).toBe("version");
+    expect(toolchainBadge(tool("git", "git", true, null))).toBe("installed");
+  });
+
+  it("未找到且带 hint 的非 xcode 工具标为「不可用」", () => {
+    // 后端 git_stub_hint 把 found 置 false 后挂上的就是这份 hint
+    expect(toolchainBadge(tool("git", "git", false, null, "xcode_missing"))).toBe("unusable");
+    expect(toolchainBadge(tool("git", "git", false, null, "xcode_developer_dir_stale"))).toBe(
+      "unusable",
+    );
+  });
+
+  it("xcode 行自身的「都没装」仍是「未检测到」而非「不可用」", () => {
+    // 那行没有「文件在」这层含义,hint 只是动作指引;改名会动到已验收的排版
+    expect(toolchainBadge(tool("xcode", "apple", false, null, "xcode_missing"))).toBe("notFound");
+  });
+
+  it("未找到且无 hint 时是「未检测到」", () => {
+    expect(toolchainBadge(tool("go", "go", false))).toBe("notFound");
+    // 已安装但版本解析不出来的工具不该被误判成不可用
+    expect(toolchainBadge(tool("rustup", "rust", true, null))).toBe("installed");
+  });
+});
+
+// TZD-195:#7 brew 复用 apple kind(不新增 kind),因此必须确认它与 xcode 同组共存,
+// 而不是被当作未知 kind 丢弃 —— 这正是「复用 Apple 省掉四处同步」的前提假设。
+describe("groupToolchains: brew 复用 apple kind", () => {
+  it("brew 与 xcode 落在同一个 apple 分组,按后端顺序排列", () => {
+    // 后端 TOOLS 注册表的顺序是 ... xcode, brew(brew 排在 xcode 之后)
+    const groups = groupToolchains([
+      tool("node", "node"),
+      tool("xcode", "apple", false),
+      tool("brew", "apple"),
+    ]);
+    expect(groups.map((group) => group.kind)).toEqual(["node", "apple"]);
+    expect(groups[1].tools.map((item) => item.id)).toEqual(["xcode", "brew"]);
+  });
+
+  it("brew 未检出时仍保留在 apple 分组里(展示「未检测到」)", () => {
+    // 与 macOS 上 dotnet/pwsh 的裁剪规则不同:brew 未安装也要显示一行,
+    // 否则用户看不出「这台机器到底装没装 brew」
+    const groups = groupToolchains([tool("brew", "apple", false)]);
+    expect(groups.map((group) => group.kind)).toEqual(["apple"]);
+    expect(groups[0].tools[0].found).toBe(false);
   });
 });

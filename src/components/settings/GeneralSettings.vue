@@ -11,12 +11,22 @@ import WorktreeSettings from "@/components/settings/WorktreeSettings.vue";
 import TraySettings from "@/components/settings/TraySettings.vue";
 import AutostartSettings from "@/components/settings/AutostartSettings.vue";
 import DeveloperSettings from "@/components/settings/DeveloperSettings.vue";
-import { getTerminalCapabilities, type TerminalCapabilities } from "@/lib/terminal";
+import {
+  getMacTerminalCapabilities,
+  getTerminalCapabilities,
+  type MacTerminalCapabilities,
+  type TerminalCapabilities,
+} from "@/lib/terminal";
 
 const terminalCapabilities = ref<TerminalCapabilities | null>(null);
+/** macOS 终端应用探测;非 macOS 上后端恒返 false,那一节不渲染 */
+const macTerminalCapabilities = ref<MacTerminalCapabilities | null>(null);
 
 onMounted(async () => {
-  terminalCapabilities.value = await getTerminalCapabilities();
+  [terminalCapabilities.value, macTerminalCapabilities.value] = await Promise.all([
+    getTerminalCapabilities(),
+    getMacTerminalCapabilities(),
+  ]);
 });
 </script>
 
@@ -28,7 +38,10 @@ onMounted(async () => {
     <Separator />
     <OpenWithSettings />
     <Separator />
-    <TerminalSettings :availability="terminalCapabilities" />
+    <TerminalSettings
+      :availability="terminalCapabilities"
+      :mac-availability="macTerminalCapabilities"
+    />
     <Separator />
     <WorktreeSettings />
     <Separator />
