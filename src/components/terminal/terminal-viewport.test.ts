@@ -61,8 +61,13 @@ describe("终端右侧白条回归守卫(TZD-209)", () => {
     expect(lastDeclaration(styleCss, ".xterm-viewport", "background-color")).toBe("transparent");
   });
 
-  it("overview ruler 画布不参与绘制", () => {
-    expect(lastDeclaration(styleCss, ".xterm-decoration-overview-ruler", "display")).toBe("none");
+  it("overview ruler 画布不参与绘制,且优先级高于 xterm 的内联 display", () => {
+    // xterm 在 Buffers.activateNormalBuffer() 的 onBufferActivate 回调里给这块画布写内联
+    // `style.display = 'block'`(进出全屏 TUI 一次就写一回),内联样式压过 scoped 样式表,
+    // 所以这条规则必须是 !important;否则「第二绘制面不画」的防线只在首次 alt buffer 前有效。
+    expect(lastDeclaration(styleCss, ".xterm-decoration-overview-ruler", "display")).toBe(
+      "none !important",
+    );
   });
 
   it("内边距仍留在 .xterm 内、自绘滚动条仍被主题化", () => {

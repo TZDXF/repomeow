@@ -235,9 +235,12 @@ onBeforeUnmount(() => {
 /* overview ruler 在本应用只借 width 给自绘滚动条定宽(见 terminal-theme.ts),
    从不注册装饰;它的画布恰好是「10px 宽 + 屏幕高度 + 贴右边缘」——与本次
    白条的形状完全一致(也是 TZD-144 那条白线的成因)。既然不使用就直接不画,
-   免得任何引擎的透明画布/清屏差异再把这块区域画实。 */
+   免得任何引擎的透明画布/清屏差异再把这块区域画实。
+   必须带 !important:xterm 在 Buffers.activateNormalBuffer() 的 onBufferActivate 回调里
+   给画布写内联 `style.display = 'block'`,内联样式压过 scoped 样式表 —— 用户进/出
+   全屏 TUI(vim/less/top, DECSET/DECRST 1049)一次,ruler 就会复活并回到右缘上。 */
 :deep(.xterm-decoration-overview-ruler) {
-  display: none;
+  display: none !important;
 }
 
 /* xterm 6 使用自绘滚动条;透明边框保留点击区域,视觉滑块与应用滚动条一致。 */
