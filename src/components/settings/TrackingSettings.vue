@@ -2,11 +2,12 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
-import { Search } from "@lucide/vue";
+import { ChevronDown, Search } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import { Switch } from "@/components/ui/switch";
+import NotifyChannelSettings from "@/components/settings/NotifyChannelSettings.vue";
 import { cmd } from "@/lib/tauri";
 import { matchesTrackingProject } from "@/lib/tracking";
 import { useProjectsStore } from "@/stores/projects";
@@ -83,6 +84,47 @@ function wikiToggleTitle(): string {
   return t("settings.tracking.wikiToggleHint");
 }
 
+// ── 项目级更新通知(与「是否拉取/是否更新」互不影响) ───────────────────────
+
+/** 两个通知开关各自维护置灰集合,不阻塞拉取/更新开关 */
+const gitNotifyPendingIds = ref<Set<number>>(new Set()),
+  wikiNotifyPendingIds = ref<Set<number>>(new Set());
+
+async function toggleGitNotify(project: Project, enabled: boolean) {
+  if (gitNotifyPendingIds.value.has(project.id)) {
+    return;
+  }
+  gitNotifyPendingIds.value.add(project.id);
+  try {
+    await store.setNotifyGitUpdate(project.id, enabled);
+    project.notify_git_update = enabled;
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : String(e));
+  } finally {
+    gitNotifyPendingIds.value.delete(project.id);
+  }
+}
+
+async function toggleWikiNotify(project: Project, enabled: boolean) {
+  if (wikiNotifyPendingIds.value.has(project.id)) {
+    return;
+  }
+  wikiNotifyPendingIds.value.add(project.id);
+  try {
+    await store.setNotifyWikiUpdate(project.id, enabled);
+    project.notify_wiki_update = enabled;
+  } catch (e) {
+    toast.error(e instanceof Error ? e.message : String(e));
+  } finally {
+    wikiNotifyPendingIds.value.delete(project.id);
+  }
+}
+
+// ── 通知渠道管理(与「追踪更新」推送直接相关,在本页提供同一份管理界面) ──────
+
+/** 默认收起:渠道管理是低频操作,展开时按需挂载以避免无谓的后端查询 */
+const channelsOpen = ref(false);
+
 // ── Wiki 自动增量更新(跟踪联动) ──────────────────────────────────────────
 
 async function toggleWikiAutoUpdate(enabled: boolean) {
@@ -117,6 +159,31 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
       />
     </div>
 
+    <!-- 通知渠道管理:推送能否到达取决于渠道配置,与追踪更新同属一页 -->
+    <div class="mt-3 shrink-0 rounded-md border">
+      <button
+        type="button"
+        class="flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left"
+        :aria-expanded="channelsOpen"
+        @click="channelsOpen = !channelsOpen"
+      >
+        <div class="min-w-0 flex-1">
+          <p class="text-sm font-medium">{{ t("settings.tracking.notifyChannelsTitle") }}</p>
+          <p class="mt-0.5 text-xs text-muted-foreground">
+            {{ t("settings.tracking.notifyChannelsHint") }}
+          </p>
+        </div>
+        <ChevronDown
+          class="h-4 w-4 shrink-0 text-muted-foreground transition-transform"
+          :class="channelsOpen ? 'rotate-180' : ''"
+        />
+      </button>
+      <!-- 按需挂载:未展开不发请求;固定高度让内部滚动区有可用视口 -->
+      <div v-if="channelsOpen" class="h-[45vh] min-h-[18rem] max-h-[26rem] border-t px-3 py-2">
+        <NotifyChannelSettings />
+      </div>
+    </div>
+
     <div class="relative mt-4 w-80 max-w-full">
       <Search
         class="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
@@ -145,6 +212,18 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
             </th>
             <th class="w-24 px-3 py-2 text-center font-medium">
               {{ t("settings.tracking.columns.tracking") }}
+            </th>
+            <th
+              class="w-24 px-3 py-2 text-center font-medium"
+              :title="t('settings.tracking.columns.notifyGitHint')"
+            >
+              {{ t("settings.tracking.columns.notifyGit") }}
+            </th>
+            <th
+              class="w-24 px-3 py-2 text-center font-medium"
+              :title="t('settings.tracking.columns.notifyWikiHint')"
+            >
+              {{ t("settings.tracking.columns.notifyWiki") }}
             </th>
           </tr>
         </thead>
@@ -196,9 +275,29 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
                 />
               </div>
             </td>
+            <td class="px-3 py-2">
+              <div class="flex justify-center">
+                <Switch
+                  :model-value="p.notify_git_update"
+                  :disabled="gitNotifyPendingIds.has(p.id)"
+                  :title="t('settings.tracking.notifyGitHint')"
+                  @update:model-value="toggleGitNotify(p, $event)"
+                />
+              </div>
+            </td>
+            <td class="px-3 py-2">
+              <div class="flex justify-center">
+                <Switch
+                  :model-value="p.notify_wiki_update"
+                  :disabled="wikiNotifyPendingIds.has(p.id)"
+                  :title="t('settings.tracking.notifyWikiHint')"
+                  @update:model-value="toggleWikiNotify(p, $event)"
+                />
+              </div>
+            </td>
           </tr>
           <tr v-if="!filteredProjects.length">
-            <td colspan="3" class="py-8 text-center text-xs text-muted-foreground">
+            <td colspan="5" class="py-8 text-center text-xs text-muted-foreground">
               {{
                 allProjects.length ? t("settings.tracking.noMatch") : t("settings.tracking.empty")
               }}

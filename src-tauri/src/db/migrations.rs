@@ -16,10 +16,11 @@ const MIGRATION_011: &str = include_str!("../../migrations/011_system_schedules.
 const MIGRATION_012: &str = include_str!("../../migrations/012_chat_history.sql");
 const MIGRATION_013: &str = include_str!("../../migrations/013_notify_channels.sql");
 const MIGRATION_014: &str = include_str!("../../migrations/014_notify_channel_options.sql");
+const MIGRATION_016: &str = include_str!("../../migrations/016_project_notify.sql");
 
 /// 当前 schema 版本(= 最新迁移编号)。测试与「老库升级」断言引用这个常量,
 /// 新增迁移时只需改这里与下面的迁移块,不用逐个改测试里的裸数字。
-pub const LATEST_VERSION: i64 = 15;
+pub const LATEST_VERSION: i64 = 16;
 
 /// 015 曾在开发期短暂编号为 014,已应用该中间态的数据库会停在
 /// `user_version=14`,但报告作者列已经存在。已发布的迁移文件不能改写,
@@ -119,8 +120,12 @@ pub fn run(conn: &Connection) -> AppResult<()> {
         conn.execute_batch(MIGRATION_014)?;
         conn.pragma_update(None, "user_version", 14)?;
     }
-    if version < LATEST_VERSION {
+    if version < 15 {
         migrate_report_authors(conn)?;
+        conn.pragma_update(None, "user_version", 15)?;
+    }
+    if version < LATEST_VERSION {
+        conn.execute_batch(MIGRATION_016)?;
         conn.pragma_update(None, "user_version", LATEST_VERSION)?;
     }
     Ok(())

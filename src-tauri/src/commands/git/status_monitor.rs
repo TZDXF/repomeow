@@ -382,6 +382,8 @@ pub(super) struct GitCheckTarget {
     path: String,
     auto_pull: bool,
     wiki_auto_update: bool,
+    /// 项目级「代码更新通知」开关:关闭时只推进 HEAD 基线,不推送通知
+    notify_git_update: bool,
 }
 
 /// 路径 → 上次已发布的 HEAD。用于发现应用外部 Git 操作造成的 HEAD 变化。
@@ -429,6 +431,7 @@ pub(super) fn load_check_targets(
             path: crate::path_util::clean_str(&path),
             auto_pull: false,
             wiki_auto_update: false,
+            notify_git_update: false,
         }]);
     }
 
@@ -436,11 +439,11 @@ pub(super) fn load_check_targets(
     let conn = db.0.lock().unwrap();
     let (sql, project_id) = match scope {
         GitCheckScope::All => (
-            "SELECT id, name, path, auto_pull, wiki_auto_update FROM projects WHERE archived_at IS NULL",
+            "SELECT id, name, path, auto_pull, wiki_auto_update, notify_git_update FROM projects WHERE archived_at IS NULL",
             None,
         ),
         GitCheckScope::Project { project_id } => (
-            "SELECT id, name, path, auto_pull, wiki_auto_update FROM projects WHERE archived_at IS NULL AND id = ?1",
+            "SELECT id, name, path, auto_pull, wiki_auto_update, notify_git_update FROM projects WHERE archived_at IS NULL AND id = ?1",
             Some(project_id),
         ),
         GitCheckScope::Path { .. } => unreachable!(),
@@ -453,6 +456,7 @@ pub(super) fn load_check_targets(
             path: row.get(2)?,
             auto_pull: row.get(3)?,
             wiki_auto_update: row.get(4)?,
+            notify_git_update: row.get(5)?,
         })
     };
     let targets = if let Some(id) = project_id {
@@ -490,6 +494,7 @@ pub(crate) fn plan_baseline_realign(first_observation: bool, baseline_stale: boo
 /// 一次 Git 事件里代码更新通知的接线(纯函数,便于钉住「参数真的传对了」)。
 ///
 /// - `allow_push`:本次是否允许推送(只有「跟踪更新在后台快进拉取成功」才为 true)
+/// - `notify_enabled`:项目的「代码更新通知」开关;关闭时同一份参数降级为只推进基线
 /// - `has_project` / `has_head`:未登记项目(临时 worktree 的 path 范围)与无 HEAD 不派发
 ///
 /// 返回 `None` 表示不派发;返回 `Some(allow_push)` 表示调用
@@ -498,13 +503,16 @@ pub(crate) fn plan_baseline_realign(first_observation: bool, baseline_stale: boo
 pub(crate) fn plan_git_update_notice(
     head_changed: bool,
     allow_push: bool,
+    notify_enabled: bool,
     has_project: bool,
     has_head: bool,
 ) -> Option<bool> {
     if !head_changed || !has_project || !has_head {
         return None;
     }
-    Some(allow_push)
+    // 项目关了「代码更新通知」时降级为只推进基线:不能直接返回 None,
+    // 否则这段区间会留到用户重开通知时被一次性推出去。
+    Some(allow_push && notify_enabled)
 }
 
 /// 通知只针对已登记项目:未登记路径(临时 worktree 的 path 范围)不建基线也不推送。
@@ -559,6 +567,7 @@ pub(super) fn emit_project_changed(
         if let Some(allow_push) = plan_git_update_notice(
             head_changed,
             auto_pulled,
+            target.notify_git_update,
             target.name.is_some(),
             head_sha.is_some(),
         ) {
@@ -579,7 +588,7 @@ pub(super) fn target_for_path(app: &AppHandle, path: &str) -> GitCheckTarget {
     let db = app.state::<Db>();
     let conn = db.0.lock().unwrap();
     conn.query_row(
-        "SELECT id, name, path, auto_pull, wiki_auto_update FROM projects WHERE archived_at IS NULL AND path = ?1",
+        "SELECT id, name, path, auto_pull, wiki_auto_update, notify_git_update FROM projects WHERE archived_at IS NULL AND path = ?1",
         [&clean],
         |row| {
             Ok(GitCheckTarget {
@@ -588,6 +597,7 @@ pub(super) fn target_for_path(app: &AppHandle, path: &str) -> GitCheckTarget {
                 path: row.get(2)?,
                 auto_pull: row.get(3)?,
                 wiki_auto_update: row.get(4)?,
+                notify_git_update: row.get(5)?,
             })
         },
     )
@@ -597,6 +607,7 @@ pub(super) fn target_for_path(app: &AppHandle, path: &str) -> GitCheckTarget {
         path: clean,
         auto_pull: false,
         wiki_auto_update: false,
+        notify_git_update: false,
     })
 }
 

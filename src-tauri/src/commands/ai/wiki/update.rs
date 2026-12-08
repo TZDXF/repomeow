@@ -15,8 +15,9 @@ pub async fn ai_update_wiki(
     let run = RegisteredRun::new(request.run_id.clone());
     let data_dir = crate::app_data_dir(&app)?;
     // 通知只在「后台自动更新真的改了页面」时发:手动更新是用户自己的操作,
-    // CLI/headless(`cli_update_wiki`)也不推
-    let notify = request.automatic;
+    // CLI/headless(`cli_update_wiki`)也不推;项目关了自己的「Wiki 更新通知」同样不推
+    let notify = request.automatic
+        && crate::commands::notify::project_wiki_notify_enabled(&db, &request.project_path);
     let project_path = request.project_path.clone();
     let result = update_wiki_at(&data_dir, &db, request, &run.id, &run.token, &|event| {
         let _ = on_event.send(event);

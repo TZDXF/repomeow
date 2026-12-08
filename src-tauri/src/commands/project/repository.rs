@@ -15,11 +15,13 @@ struct ProjectRow {
     favorited_at: Option<i64>,
     auto_pull: bool,
     wiki_auto_update: bool,
+    notify_git_update: bool,
+    notify_wiki_update: bool,
     created_at: i64,
     updated_at: i64,
 }
 
-const PROJECT_COLS: &str = "id, path, name, description, archived_at, favorited_at, auto_pull, wiki_auto_update, created_at, updated_at";
+const PROJECT_COLS: &str = "id, path, name, description, archived_at, favorited_at, auto_pull, wiki_auto_update, notify_git_update, notify_wiki_update, created_at, updated_at";
 
 fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow> {
     Ok(ProjectRow {
@@ -31,8 +33,10 @@ fn map_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow> {
         favorited_at: r.get(5)?,
         auto_pull: r.get(6)?,
         wiki_auto_update: r.get(7)?,
-        created_at: r.get(8)?,
-        updated_at: r.get(9)?,
+        notify_git_update: r.get(8)?,
+        notify_wiki_update: r.get(9)?,
+        created_at: r.get(10)?,
+        updated_at: r.get(11)?,
     })
 }
 
@@ -68,6 +72,8 @@ fn project_from_row(row: ProjectRow, tags: Vec<Tag>) -> Project {
         favorited_at: row.favorited_at,
         auto_pull: row.auto_pull,
         wiki_auto_update: row.wiki_auto_update,
+        notify_git_update: row.notify_git_update,
+        notify_wiki_update: row.notify_wiki_update,
         created_at: row.created_at,
         updated_at: row.updated_at,
     }
@@ -318,6 +324,26 @@ pub fn set_auto_pull(conn: &Connection, id: i64, enabled: bool) -> AppResult<()>
 pub fn set_wiki_auto_update(conn: &Connection, id: i64, enabled: bool) -> AppResult<()> {
     let changed = conn.execute(
         "UPDATE projects SET wiki_auto_update = ?1 WHERE id = ?2",
+        params![enabled, id],
+    )?;
+    ensure_project_changed(changed, id)
+}
+
+/// 设置/取消项目级「代码更新通知」:只决定跟踪更新拉取到的更新是否推送,
+/// 不影响 auto_pull 是否拉取
+pub fn set_notify_git_update(conn: &Connection, id: i64, enabled: bool) -> AppResult<()> {
+    let changed = conn.execute(
+        "UPDATE projects SET notify_git_update = ?1 WHERE id = ?2",
+        params![enabled, id],
+    )?;
+    ensure_project_changed(changed, id)
+}
+
+/// 设置/取消项目级「Wiki 更新通知」:只决定自动更新完成是否推送,
+/// 不影响 wiki_auto_update 是否更新
+pub fn set_notify_wiki_update(conn: &Connection, id: i64, enabled: bool) -> AppResult<()> {
+    let changed = conn.execute(
+        "UPDATE projects SET notify_wiki_update = ?1 WHERE id = ?2",
         params![enabled, id],
     )?;
     ensure_project_changed(changed, id)

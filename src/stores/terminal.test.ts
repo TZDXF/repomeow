@@ -46,6 +46,8 @@ const project: Project = {
     favorited_at: null,
     auto_pull: false,
     wiki_auto_update: false,
+    notify_git_update: true,
+    notify_wiki_update: true,
     created_at: 0,
     updated_at: 0,
   },

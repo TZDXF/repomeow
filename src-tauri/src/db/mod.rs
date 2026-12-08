@@ -155,6 +155,32 @@ mod tests {
     }
 
     #[test]
+    fn migration_016_adds_project_notify_flags_default_on() {
+        // 存量项目行:升级后默认仍推送(不因新列而被静默掉通知)
+        let conn = legacy_conn_at_version_13();
+        conn.execute(
+            "INSERT INTO projects (path, name, description, created_at, updated_at)
+             VALUES ('/repo/demo', 'demo', '', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        migrations::run(&conn).expect("存量库应升级到包含通知开关的版本");
+        assert!(has_column(&conn, "projects", "notify_git_update"));
+        assert!(has_column(&conn, "projects", "notify_wiki_update"));
+        let (git_notify, wiki_notify): (bool, bool) = conn
+            .query_row(
+                "SELECT notify_git_update, notify_wiki_update FROM projects WHERE name = 'demo'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(git_notify, "存量项目的代码更新通知应为默认开启");
+        assert!(wiki_notify, "存量项目的 Wiki 更新通知应为默认开启");
+        migrations::run(&conn).expect("升级后再次启动仍应幂等");
+    }
+
+    #[test]
     fn migration_015_repairs_complete_interim_v14_state() {
         // 开发期 015 曾编号为 014:列已经全部写完,但版本停在 14。
         let conn = legacy_conn_at_version_13();

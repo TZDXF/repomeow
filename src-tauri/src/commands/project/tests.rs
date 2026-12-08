@@ -94,6 +94,40 @@ fn set_wiki_auto_update_toggles_flag() {
 }
 
 #[test]
+fn set_notify_flags_toggle_independently() {
+    let conn = test_conn();
+    let dir = std::env::temp_dir().to_string_lossy().to_string();
+    let p = add(&conn, &dir, "demo", "").unwrap();
+    // 升级老库后默认为「通知」:有渠道订阅就照旧推送
+    assert!(p.notify_git_update);
+    assert!(p.notify_wiki_update);
+
+    set_notify_git_update(&conn, p.id, false).unwrap();
+    assert!(!get(&conn, p.id).unwrap().notify_git_update);
+    // 两个通知开关与拉取/更新开关完全独立
+    assert!(get(&conn, p.id).unwrap().notify_wiki_update);
+    assert!(!get(&conn, p.id).unwrap().auto_pull);
+    assert!(!get(&conn, p.id).unwrap().wiki_auto_update);
+
+    set_notify_wiki_update(&conn, p.id, false).unwrap();
+    assert!(!get(&conn, p.id).unwrap().notify_wiki_update);
+    assert!(!get(&conn, p.id).unwrap().notify_git_update);
+
+    set_notify_git_update(&conn, p.id, true).unwrap();
+    set_notify_wiki_update(&conn, p.id, true).unwrap();
+    let restored = get(&conn, p.id).unwrap();
+    assert!(restored.notify_git_update);
+    assert!(restored.notify_wiki_update);
+
+    assert!(
+        matches!(set_notify_git_update(&conn, 9999, true), Err(ref e) if e.is_code(crate::error::ErrorCode::ProjectNotFound))
+    );
+    assert!(
+        matches!(set_notify_wiki_update(&conn, 9999, true), Err(ref e) if e.is_code(crate::error::ErrorCode::ProjectNotFound))
+    );
+}
+
+#[test]
 fn unarchive_restores_to_list() {
     let conn = test_conn();
     let dir = std::env::temp_dir().to_string_lossy().to_string();

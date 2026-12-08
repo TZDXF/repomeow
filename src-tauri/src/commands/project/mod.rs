@@ -17,7 +17,9 @@ pub(crate) use repository::{
 };
 
 #[cfg(test)]
-pub use repository::{load_tags, update_path};
+pub use repository::{
+    load_tags, set_notify_git_update, set_notify_wiki_update, update_path,
+};
 
 #[cfg(test)]
 mod tests;

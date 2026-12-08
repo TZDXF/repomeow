@@ -23,6 +23,10 @@ export interface Project {
   auto_pull: boolean;
   /** Wiki 自动增量更新(项目级):本地 HEAD 变化且 relevantFiles 命中时自动增量更新 */
   wiki_auto_update: boolean;
+  /** 项目级「代码更新通知」:跟踪更新拉取到的更新是否推送到通知渠道 */
+  notify_git_update: boolean;
+  /** 项目级「Wiki 更新通知」:Wiki 自动增量更新完成是否推送到通知渠道 */
+  notify_wiki_update: boolean;
   created_at: number;
   updated_at: number;
 }
