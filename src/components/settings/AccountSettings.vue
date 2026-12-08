@@ -34,7 +34,7 @@ const { t } = useI18n(),
   settingsStore = useSettingsStore(),
   accounts = ref<GitAccount[]>([]),
   loading = ref(false),
-  // gh 识别状态:启用 gh 时展示「是否找到 / 版本 / 登录账号 / 组织归属」,
+  // gh 识别状态:启用 gh 时展示「是否找到 / 登录账号 / 组织归属」,
   // 并把未安装、未登录、调用失败分别讲清楚,便于成员确认 gh 是否真被识别
   ghStatus = ref<GhCliStatus | null>(null),
   ghLoading = ref(false),
@@ -210,7 +210,7 @@ onCliDataChanged(["account"], reload);
       <Switch v-model="enableGhCli" />
     </div>
 
-    <!-- 启用 gh 时的识别结果:路径 / 版本 / 登录账号 / 组织归属,失败时给出可读原因 -->
+    <!-- 启用 gh 时的识别结果:登录账号 / 组织归属,失败时给出可读原因 -->
     <div
       v-if="enableGhCli"
       class="mt-2 rounded-lg border px-3 py-2.5 text-sm"
@@ -238,24 +238,9 @@ onCliDataChanged(["account"], reload);
       <template v-else>
         <!-- 可用:显示登录账号与组织归属,让成员确认 gh 真被识别 -->
         <div v-if="ghStatus && ghStatus.state === 'available'" class="mt-1.5 flex flex-col gap-1">
-          <p class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-            <template v-if="ghStatus.ghPath">
-              <span>{{ t("settings.accounts.ghPath") }}: {{ ghStatus.ghPath }}</span>
-              <template v-if="ghStatus.version">
-                <span>·</span>
-                <span>{{ ghStatus.version }}</span>
-              </template>
-            </template>
-          </p>
           <p class="text-xs text-muted-foreground">
             <span>{{ t("settings.accounts.ghLogin") }}: </span>
             <span class="font-medium text-foreground">@{{ ghStatus.login }}</span>
-            <template v-if="ghStatus.name">
-              <span> ({{ ghStatus.name }}) </span>
-            </template>
-            <template v-else>
-              <span> {{ t("settings.accounts.ghNameMissing") }} </span>
-            </template>
           </p>
           <p class="flex flex-wrap items-start gap-1 text-xs text-muted-foreground">
             <span>{{ t("settings.accounts.ghOrganizations") }}: </span>
