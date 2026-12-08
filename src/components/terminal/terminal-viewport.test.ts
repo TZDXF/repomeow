@@ -1,19 +1,24 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-// 回归守卫(TZD-209):macOS(WKWebView)下终端右侧白条。
+// 回归守卫(TZD-209):macOS(WKWebView)下终端右侧白条 / 薄荷小岛主题下右缘竖条。
 //
-// node 环境渲染不出原生滚动条,所以这里锁住「白条得以出现的那几个结构性前提」:
+// node 环境渲染不出原生滚动条,所以这里锁住「竖条得以出现的那几个结构性前提」:
 // 1) .xterm-viewport 不能再带原生滚动条槽位 —— xterm 6 的滚动由自绘
 //    ScrollableElement 承担,这个原生视口的 scrollHeight === clientHeight(没有可滚量),
-//    overflow:scroll 只是给系统留了一条永远画不出内容的空轨道;Chromium/WebView2 上
-//    它被全局 ::-webkit-scrollbar 主题化成透明轨道(不可见),但 WKWebView 不实现
-//    ::-webkit-scrollbar,系统按 NSWindow 外观(与应用内亮/暗主题无关)把这条空轨道
-//    画成浅色,于是深色终端右侧出现贯穿整个终端高度的白条。
+//    overflow:scroll 只是给系统留一条永远画不出内容的空轨道。而它恰好落在 .xterm 的右内边距里
+//    (视口 right:0 绝对定位盖住了内边距),所以任何主题都会在那里显示一条竖条:
+//    Chromium/WebView2 上被全局 ::-webkit-scrollbar 主题化成透明轨道(看不见),
+//    WKWebView 只认 ::-webkit-scrollbar 的几何(width),轨道/滑块由系统按 NSWindow 外观绘制
+//    (与应用内亮/暗主题无关),于是浅色外观是近白轨道、深色外观是带 vibrancy 的棕色轨道 ——
+//    这就是「薄荷小岛」奶油底/深棕底上那条很明显的竖条(默认浅色主题里同一个槽位也在,
+//    只是白底上看不出来)。
 // 2) overview ruler 画布不画 —— 它的几何正好是「10px 宽 + 屏幕高度 + 贴右边缘」,
-//    与白条形状一致(也是 TZD-144 那条白线的成因),本应用只借它的 width 给自绘滚动条定宽。
-// 3) 反过来别把该留的东西删掉:.xterm 的内边距仍由 FitAddon 扣除、自绘滚动条仍被主题化,
-//    否则白条会换成「末行溢出」或「滚动条不可见」的回退。
+//    与竖条形状一致(也是 TZD-144 那条白线的成因),本应用只借它的 width 给自绘滚动条定宽。
+// 3) 终端 chrome 除了自绘滑块外不得有任何不透明绘制面 —— 右缘那条 8px 内边距里只要有人
+//    画底色/描边/阴影,就会借任意主题变成一条竖条。
+// 4) 反过来别把该留的东西删掉:.xterm 的内边距仍由 FitAddon 扣除、自绘滚动条仍被主题化,
+//    否则竖条会换成「末行溢出」或「滚动条不可见」的回退。
 const terminalView = readFileSync(new URL("./TerminalView.vue", import.meta.url), "utf8");
 
 /** 取出 <style scoped> 块并去掉注释(注释里也有冒号与分号,不剥会把注文当声明) */
@@ -50,15 +55,19 @@ function lastDeclaration(css: string, selector: string, property: string): strin
   return value;
 }
 
-describe("终端右侧白条回归守卫(TZD-209)", () => {
+describe("终端右缘竖条回归守卫(TZD-209)", () => {
   it("原生视口不再保留系统滚动条槽位,底色保持透明", () => {
     const overflow = lastDeclaration(styleCss, ".xterm-viewport", "overflow");
     const overflowY = lastDeclaration(styleCss, ".xterm-viewport", "overflow-y");
-    // hidden 才是「不显示也不占位」;scroll / auto 都会让系统在 macOS 上画出空轨道
+    // hidden 才是「不显示也不占位」;scroll / auto 都会让系统在 macOS 上画出轨道
     expect(overflow).toBe("hidden");
     expect(overflowY).not.toBe("scroll");
     expect(overflowY).not.toBe("auto");
     expect(lastDeclaration(styleCss, ".xterm-viewport", "background-color")).toBe("transparent");
+    // 第二道防线:即使 overflow 被改回 scroll/auto,也不留槽、不画轨道
+    expect(lastDeclaration(styleCss, ".xterm-viewport", "scrollbar-width")).toBe("none");
+    expect(lastDeclaration(styleCss, ".xterm-viewport::-webkit-scrollbar", "width")).toBe("0");
+    expect(lastDeclaration(styleCss, ".xterm-viewport::-webkit-scrollbar", "height")).toBe("0");
   });
 
   it("overview ruler 画布不参与绘制,且优先级高于 xterm 的内联 display", () => {
@@ -68,6 +77,53 @@ describe("终端右侧白条回归守卫(TZD-209)", () => {
     expect(lastDeclaration(styleCss, ".xterm-decoration-overview-ruler", "display")).toBe(
       "none !important",
     );
+  });
+
+  // 右缘竖条的共性根源是「终端 chrome 上有第二个绘制面」:自绘滑块之外,任何不透明底色 /
+  // 描边 / 阴影 / 外轮廓都会落在右内边距或屏幕边缘,在不同主题下显成一条竖条
+  // (薄荷小岛只是底色调对比最明显的那一个)。
+  it("终端 chrome 除自绘滑块外不得有不透明绘制面", () => {
+    const offenders: string[] = [];
+    for (const { groups } of styleCss.matchAll(/(?<selector>[^{}]+)\{(?<body>[^{}]*)\}/g)) {
+      const selectors = groups!.selector!.split(",").map((part) => part.trim());
+      const declarationList = groups!
+        .body!.split(";")
+        .map((declaration) => declaration.trim())
+        .filter(Boolean)
+        .map((declaration) => {
+          const colon = declaration.indexOf(":");
+          return {
+            name: declaration.slice(0, colon).trim(),
+            value: declaration.slice(colon + 1).trim(),
+          };
+        });
+      for (const selector of selectors) {
+        const target = selector.replace(/^:deep\(\s*(?<inner>.*?)\s*\)$/, "$<inner>");
+        if (!target.includes(".xterm") || target.includes(".slider")) {
+          continue;
+        }
+        for (const { name, value } of declarationList) {
+          const isBackground = /^background(?<level>-color)?$/.test(name);
+          const isBorder =
+            /^border(?<side>-(?<lane>top|right|bottom|left|width|style|color))?$/.test(name);
+          const isPaint = isBackground || isBorder || /^(?<paint>box-shadow|outline)$/.test(name);
+          if (!isPaint) {
+            continue;
+          }
+          const harmless =
+            ["transparent", "none", "0", "0px"].includes(value) ||
+            (isBorder && /^(?<clean>0|solid transparent|none)/.test(value));
+          if (!harmless) {
+            offenders.push(`${target} { ${name}: ${value} }`);
+          }
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
+    // 自绘滑块是终端唯一允许的“有色块”,它的胶囊几何必须仍在(存上方用例覆盖圆角/裁剪)
+    expect(
+      lastDeclaration(styleCss, ".xterm-scrollable-element > .scrollbar > .slider", "border"),
+    ).toBe("2px solid transparent");
   });
 
   it("内边距仍留在 .xterm 内、自绘滚动条仍被主题化", () => {

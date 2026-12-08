@@ -224,12 +224,23 @@ onBeforeUnmount(() => {
   background-color: transparent;
   /* 终端的滚动全部由 xterm 自绘的 ScrollableElement 承担(见下方 slider 样式),
      这个原生视口只是测量/裁剪容器,从没有人滚它。xterm.css 默认给它
-     overflow-y: scroll,于是原生滚动条槽位一直存在 —— 只是 Chromium/WebView2
-     上被全局 ::-webkit-scrollbar 主题化成透明轨道(看不见),而 macOS 的 WKWebView
-     不实现 ::-webkit-scrollbar,系统按 NSWindow 外观(与应用内亮/暗主题无关)
-     画这条空轨道,深色终端右侧就出现贯穿整个终端高度的白条。
+     overflow-y: scroll,于是原生滚动条槽位一直存在 —— 而它恰好落在 .xterm 的右内边距里
+     (视口是 right: 0 绝对定位,盖住了内边距),所以任何主题下都会在那里显示一条竖条:
+     ‣ Chromium/WebView2 上被全局 ::-webkit-scrollbar 主题化成透明轨道,看不见;
+     ‣ macOS 的 WKWebView 对 ::-webkit-scrollbar 只认几何(width),轨道/滑块由系统按
+       NSWindow 外观(与应用内亮/暗主题无关)绘制 —— 浅色外观是近白轨道 + 235 边线,
+       深色外观是带 vibrancy 的棕色轨道,在「薄荷小岛」的奶油底/深棕底上尤其明显
+       (同一个槽位在默认浅色主题里也在,只是白底上看不出来)。
      改成 hidden:原生滚动条既不显示也不占位,滚动能力由自绘滚动条保留。 */
   overflow: hidden;
+  /* 再压一道:即便将来有人把上面的 overflow 改回 scroll/auto(比如为了测量),
+     这两条也让原生槽位既不留宽也不画轨道,避免同一个竖条借任何主题回归。 */
+  scrollbar-width: none;
+}
+
+:deep(.xterm-viewport::-webkit-scrollbar) {
+  width: 0;
+  height: 0;
 }
 
 /* overview ruler 在本应用只借 width 给自绘滚动条定宽(见 terminal-theme.ts),
