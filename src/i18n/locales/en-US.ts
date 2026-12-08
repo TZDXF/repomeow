@@ -630,6 +630,17 @@ export default {
       viewOverview: "Run",
       viewAi: "AI",
     },
+    notify: {
+      title: "Update notifications",
+      description: "Choose whether this project's changes are pushed to notification channels",
+      partiallyOff: "Some update notifications are off",
+      gitLabel: "Code update notification",
+      gitHint: "Push when update tracking pulls in new commits",
+      wikiLabel: "Wiki update notification",
+      wikiHint: "Push when an automatic wiki incremental update finishes",
+      channelHint:
+        'These switches only control pushing; they do not affect auto-pull or automatic wiki updates. Configure channels under "Settings → Notification channels".',
+    },
   },
   git: {
     unshallow: {
@@ -2657,7 +2668,16 @@ export default {
         tags: "Tags",
         wiki: "Wiki update",
         tracking: "Tracking",
+        notifyGit: "Code notify",
+        notifyGitHint: "Whether tracking pulls that bring new commits are pushed",
+        notifyWiki: "Wiki notify",
+        notifyWikiHint: "Whether finished automatic wiki updates are pushed",
       },
+      notifyGitHint: "Toggle code update notifications for this project",
+      notifyWikiHint: "Toggle wiki update notifications for this project",
+      notifyChannelsTitle: "Notification channels",
+      notifyChannelsHint:
+        "Manage push channels (WeCom / DingTalk / Feishu / Telegram …) and what they subscribe to; without a channel the switches above push nowhere",
       noMatch: "No matching projects",
       empty: "No projects registered",
     },

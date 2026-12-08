@@ -36,6 +36,8 @@ function project(): Project {
     favorited_at: null,
     auto_pull: false,
     wiki_auto_update: true,
+    notify_git_update: true,
+    notify_wiki_update: true,
     created_at: 1,
     updated_at: 1,
   };
@@ -69,6 +71,8 @@ function makeProject(id: number, name: string): Project {
     favorited_at: null,
     auto_pull: false,
     wiki_auto_update: false,
+    notify_git_update: true,
+    notify_wiki_update: true,
     created_at: 0,
     updated_at: 0,
   };

@@ -595,6 +595,17 @@ export default {
       viewOverview: "执行",
       viewAi: "AI",
     },
+    notify: {
+      title: "更新通知",
+      description: "控制该项目的变化是否推送到通知渠道",
+      partiallyOff: "更新通知有部分已关闭",
+      gitLabel: "代码更新通知",
+      gitHint: "跟踪更新拉取到新提交时推送",
+      wikiLabel: "Wiki 更新通知",
+      wikiHint: "Wiki 自动增量更新完成时推送",
+      channelHint:
+        "这两个开关只决定推送,不影响是否自动拉取或自动更新 Wiki;渠道本身在「设置 → 通知渠道」配置。",
+    },
   },
   git: {
     unshallow: {
@@ -2532,7 +2543,16 @@ export default {
         tags: "标签",
         wiki: "Wiki 更新",
         tracking: "追踪更新",
+        notifyGit: "代码通知",
+        notifyGitHint: "该项目跟踪更新拉取到新提交时是否推送通知",
+        notifyWiki: "Wiki 通知",
+        notifyWikiHint: "该项目 Wiki 自动增量更新完成时是否推送通知",
       },
+      notifyGitHint: "开启/关闭该项目的代码更新通知",
+      notifyWikiHint: "开启/关闭该项目的 Wiki 更新通知",
+      notifyChannelsTitle: "通知渠道",
+      notifyChannelsHint:
+        "管理推送渠道(企业微信/钉钉/飞书/Telegram 等)与订阅内容;不配置渠道时上面的开关不会被推送出去",
       noMatch: "没有匹配的项目",
       empty: "没有已登记的项目",
     },

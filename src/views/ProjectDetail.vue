@@ -31,6 +31,7 @@ import DockerCompose from "@/components/project/DockerCompose.vue";
 import AiAssetsView from "@/components/project/AiAssetsView.vue";
 import SpringBootCard from "@/components/java/SpringBootCard.vue";
 import RelocateProjectDialog from "@/components/project/RelocateProjectDialog.vue";
+import ProjectNotifySettings from "@/components/project/ProjectNotifySettings.vue";
 import CustomCommands from "@/components/scripts/CustomCommands.vue";
 import PackageScripts from "@/components/scripts/PackageScripts.vue";
 import TagPicker from "@/components/tags/TagPicker.vue";
@@ -373,6 +374,8 @@ async function saveDesc() {
                   </Button>
                 </div>
                 <OpenWithMenu v-if="project.path_exists" :project="worktreeProject ?? project" />
+                <!-- 通知开关是项目级配置(与当前工作目录无关),放在项目头部作为固定入口 -->
+                <ProjectNotifySettings v-if="project.path_exists" :project="project" />
               </div>
             </div>
 

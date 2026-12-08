@@ -319,6 +319,12 @@ pub struct Project {
     /// Wiki 自动增量更新(项目级):本地 HEAD 变化且 relevantFiles 命中时自动增量更新;
     /// 本地 HEAD 变化后按前端全局/项目级策略触发,与 auto_pull 相互独立
     pub wiki_auto_update: bool,
+    /// 项目级「代码更新通知」:跟踪更新拉取到的更新是否推送到通知渠道
+    /// (不影响是否拉取,与 auto_pull 相互独立)
+    pub notify_git_update: bool,
+    /// 项目级「Wiki 更新通知」:Wiki 自动增量更新完成是否推送到通知渠道
+    /// (不影响是否更新,与 wiki_auto_update 相互独立)
+    pub notify_wiki_update: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }

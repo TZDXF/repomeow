@@ -2128,23 +2128,51 @@ fn write_path_never_allows_push() {
             true,
             crate::commands::git::WRITE_PATH_ALLOW_PUSH,
             true,
+            true,
             true
         ),
         Some(false)
     );
     // 未登记项目(临时 worktree)、无 HEAD、HEAD 未变:一律不派发
     assert_eq!(
-        crate::commands::git::plan_git_update_notice(false, true, true, true),
+        crate::commands::git::plan_git_update_notice(false, true, true, true, true),
         None
     );
     assert_eq!(
-        crate::commands::git::plan_git_update_notice(true, true, false, true),
+        crate::commands::git::plan_git_update_notice(true, true, true, false, true),
         None
     );
     assert_eq!(
-        crate::commands::git::plan_git_update_notice(true, true, true, false),
+        crate::commands::git::plan_git_update_notice(true, true, true, true, false),
         None
     );
+    // 项目关了「代码更新通知」:仍派发但降级为只推进基线,不能返回 None
+    // (否则这段区间会留到重开通知时被一次性推出去)
+    assert_eq!(
+        crate::commands::git::plan_git_update_notice(true, true, false, true, true),
+        Some(false)
+    );
+}
+
+/// 项目级「Wiki 更新通知」开关:存量项目默认推送,关掉后不再派发;
+/// 未登记项目(CLI/临时路径)沿用既有行为(照旧推送)。
+#[test]
+fn wiki_notify_respects_project_flag() {
+    let conn = test_conn();
+    let dir = std::env::temp_dir().to_string_lossy().to_string();
+    let p = crate::commands::project::add(&conn, &dir, "demo", "").unwrap();
+    assert!(p.notify_wiki_update, "存量项目升级后默认推送");
+    let id = p.id;
+    let db = crate::db::Db(std::sync::Mutex::new(conn));
+
+    assert!(project_wiki_notify_enabled(&db, &dir));
+    {
+        let guard = db.0.lock().unwrap();
+        crate::commands::project::set_notify_wiki_update(&guard, id, false).unwrap();
+    }
+    assert!(!project_wiki_notify_enabled(&db, &dir));
+    // 未登记路径:不因为查不到开关就静默掉通知
+    assert!(project_wiki_notify_enabled(&db, "/no/such/project"));
 }
 
 /// AC4 去重规则:只在真投出去时记录版本号(否则用户后开订阅就收不到当前版本)

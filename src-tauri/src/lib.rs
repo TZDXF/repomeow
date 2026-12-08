@@ -206,6 +206,8 @@ pub fn run() {
             commands::project::set_project_favorite,
             commands::project::set_project_auto_pull,
             commands::project::set_project_wiki_auto_update,
+            commands::project::set_project_notify_git_update,
+            commands::project::set_project_notify_wiki_update,
             commands::project::delete_project,
             commands::git::check_git_status,
             commands::git::list_git_remotes,

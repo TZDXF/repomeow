@@ -3,7 +3,8 @@ use tauri::{AppHandle, Emitter, State};
 use super::move_dir::{apply_move, move_folder, prepare_move};
 use super::repository::{
     add, archive, get, get_by_path, list, list_archived, remove, set_auto_pull, set_favorite,
-    set_wiki_auto_update, unarchive, update, update_path,
+    set_notify_git_update, set_notify_wiki_update, set_wiki_auto_update, unarchive, update,
+    update_path,
 };
 use crate::db::Db;
 use crate::error::AppResult;
@@ -136,6 +137,24 @@ pub fn set_project_auto_pull(db: State<'_, Db>, id: i64, enabled: bool) -> AppRe
 pub fn set_project_wiki_auto_update(db: State<'_, Db>, id: i64, enabled: bool) -> AppResult<()> {
     let conn = db.0.lock().unwrap();
     set_wiki_auto_update(&conn, id, enabled)
+}
+
+/// 项目级「代码更新通知」开关(与 auto_pull 相互独立)
+#[tauri::command]
+pub fn set_project_notify_git_update(db: State<'_, Db>, id: i64, enabled: bool) -> AppResult<()> {
+    let conn = db.0.lock().unwrap();
+    set_notify_git_update(&conn, id, enabled)
+}
+
+/// 项目级「Wiki 更新通知」开关(与 wiki_auto_update 相互独立)
+#[tauri::command]
+pub fn set_project_notify_wiki_update(
+    db: State<'_, Db>,
+    id: i64,
+    enabled: bool,
+) -> AppResult<()> {
+    let conn = db.0.lock().unwrap();
+    set_notify_wiki_update(&conn, id, enabled)
 }
 
 #[tauri::command]

@@ -369,6 +369,24 @@ export const useProjectsStore = defineStore("projects", () => {
     }
   }
 
+  /** 设置/取消项目级「代码更新通知」:只影响是否推送,不影响跟踪更新是否拉取 */
+  async function setNotifyGitUpdate(id: number, enabled: boolean) {
+    await cmd("set_project_notify_git_update", { id, enabled });
+    const p = projects.value.find((x) => x.id === id);
+    if (p) {
+      p.notify_git_update = enabled;
+    }
+  }
+
+  /** 设置/取消项目级「Wiki 更新通知」:只影响是否推送,不影响是否自动更新 */
+  async function setNotifyWikiUpdate(id: number, enabled: boolean) {
+    await cmd("set_project_notify_wiki_update", { id, enabled });
+    const p = projects.value.find((x) => x.id === id);
+    if (p) {
+      p.notify_wiki_update = enabled;
+    }
+  }
+
   /** 拉取已归档项目列表(设置页归档管理用) */
   async function fetchArchivedProjects() {
     archivedProjects.value = await cmd<Project[]>("list_archived_projects");
@@ -609,6 +627,8 @@ export const useProjectsStore = defineStore("projects", () => {
     setFavorite,
     setAutoPull,
     setWikiAutoUpdate,
+    setNotifyGitUpdate,
+    setNotifyWikiUpdate,
     fetchArchivedProjects,
     unarchiveProject,
     deleteProject,
