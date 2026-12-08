@@ -222,6 +222,22 @@ onBeforeUnmount(() => {
 /* xterm 6 的原生滚动视口仍带默认黑底,独立于 theme.background 的透明设置。 */
 :deep(.xterm-viewport) {
   background-color: transparent;
+  /* 终端的滚动全部由 xterm 自绘的 ScrollableElement 承担(见下方 slider 样式),
+     这个原生视口只是测量/裁剪容器,从没有人滚它。xterm.css 默认给它
+     overflow-y: scroll,于是原生滚动条槽位一直存在 —— 只是 Chromium/WebView2
+     上被全局 ::-webkit-scrollbar 主题化成透明轨道(看不见),而 macOS 的 WKWebView
+     不实现 ::-webkit-scrollbar,系统按 NSWindow 外观(与应用内亮/暗主题无关)
+     画这条空轨道,深色终端右侧就出现贯穿整个终端高度的白条。
+     改成 hidden:原生滚动条既不显示也不占位,滚动能力由自绘滚动条保留。 */
+  overflow: hidden;
+}
+
+/* overview ruler 在本应用只借 width 给自绘滚动条定宽(见 terminal-theme.ts),
+   从不注册装饰;它的画布恰好是「10px 宽 + 屏幕高度 + 贴右边缘」——与本次
+   白条的形状完全一致(也是 TZD-144 那条白线的成因)。既然不使用就直接不画,
+   免得任何引擎的透明画布/清屏差异再把这块区域画实。 */
+:deep(.xterm-decoration-overview-ruler) {
+  display: none;
 }
 
 /* xterm 6 使用自绘滚动条;透明边框保留点击区域,视觉滑块与应用滚动条一致。 */
