@@ -26,6 +26,11 @@ dist-ssr
 plans
 .playwright-cli
 
+# 本地测试凭据(飞书 webhook / 签名密钥等),只留模板 .env.test.example
+.env
+.env.test
+.env.test.local
+
 docs/
 
 # scripts/release/*.mjs and scripts/release/README.md are tracked (release pipeline).

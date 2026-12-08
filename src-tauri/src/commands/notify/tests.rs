@@ -2289,3 +2289,75 @@ fn get_channel_returns_none_for_unknown_id() {
     let conn = test_conn();
     assert!(get_channel(&conn, "nope").unwrap().is_none());
 }
+
+// ── 真实 webhook 连通测试(默认跳过,需凭据) ───────────────────────────────
+
+/// 读取仓库根 `.env.test` / `.env.test.local` 里的 KEY=VALUE(仅这两个键),
+/// 已存在的环境变量优先。让 `cargo test ... --ignored` 不必先手动 export。
+fn load_live_credentials() -> (String, String) {
+    let mut webhook = std::env::var(LIVE_WEBHOOK_ENV).unwrap_or_default();
+    let mut secret = std::env::var(LIVE_SECRET_ENV).unwrap_or_default();
+    // env!("CARGO_MANIFEST_DIR") = <repo>/src-tauri
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .map(std::path::Path::to_path_buf)
+        .unwrap_or_default();
+    for name in [".env.test.local", ".env.test"] {
+        let Ok(text) = std::fs::read_to_string(root.join(name)) else {
+            continue;
+        };
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let value = value.trim().trim_matches(['"', '\'']).to_string();
+            match key.trim() {
+                LIVE_WEBHOOK_ENV if webhook.is_empty() => webhook = value,
+                LIVE_SECRET_ENV if secret.is_empty() => secret = value,
+                _ => {}
+            }
+        }
+    }
+    (webhook.trim().to_string(), secret.trim().to_string())
+}
+
+/// 真发一条测试卡片到飞书群。默认 `#[ignore]`,避免无凭据的 `cargo test` 触网:
+///
+/// ```text
+/// cd src-tauri
+/// cargo test --locked --lib commands::notify::tests::live_feishu_send \
+///   -- --ignored --nocapture
+/// ```
+///
+/// 凭据从 `REPOMEOW_FEISHU_WEBHOOK` / `REPOMEOW_FEISHU_SECRET` 或仓库根 `.env.test`
+/// (模板 `.env.test.example`)读取;未配置时用例直接 panic 并说明原因。
+#[tokio::test]
+#[ignore = "需要真实飞书 webhook 凭据,见 .env.test.example"]
+async fn live_feishu_send() {
+    let (webhook, secret) = load_live_credentials();
+    assert!(
+        !webhook.is_empty(),
+        "缺少 {LIVE_WEBHOOK_ENV}:在仓库根建 .env.test(参考 .env.test.example)或导出环境变量"
+    );
+    let channel = NotifyChannel {
+        id: "live".into(),
+        name: "live".into(),
+        kind: KIND_FEISHU.into(),
+        webhook_url: webhook,
+        secret,
+        enabled: true,
+        events: vec![EVENT_TEST.to_string()],
+    };
+    let message = test_message("zh-CN", "[live] 真实 webhook 连通测试");
+    let result = send_message(&channel, &message).await;
+    // 失败时 detail 已由 scrub 脱敏,可安全打印
+    assert!(result.ok, "真实投递失败: {:?}", result);
+    println!("live feishu send ok: {:?}", result);
+}
+
+const LIVE_WEBHOOK_ENV: &str = "REPOMEOW_FEISHU_WEBHOOK";
+const LIVE_SECRET_ENV: &str = "REPOMEOW_FEISHU_SECRET";
