@@ -227,10 +227,12 @@ onBeforeUnmount(() => {
      overflow-y: scroll,于是原生滚动条槽位一直存在 —— 而它恰好落在 .xterm 的右内边距里
      (视口是 right: 0 绝对定位,盖住了内边距),所以任何主题下都会在那里显示一条竖条:
      ‣ Chromium/WebView2 上被全局 ::-webkit-scrollbar 主题化成透明轨道,看不见;
-     ‣ macOS 的 WKWebView 对 ::-webkit-scrollbar 只认几何(width),轨道/滑块由系统按
-       NSWindow 外观(与应用内亮/暗主题无关)绘制 —— 浅色外观是近白轨道 + 235 边线,
-       深色外观是带 vibrancy 的棕色轨道,在「薄荷小岛」的奶油底/深棕底上尤其明显
-       (同一个槽位在默认浅色主题里也在,只是白底上看不出来)。
+     ‣ macOS 的 WKWebView 对 ::-webkit-scrollbar 只认几何(width),轨道由系统绘制且外观
+       跟随页面 color-scheme(即应用亮/暗主题:`:root` 为 light、`.dark` 为 dark)——
+       亮色下是近白轨道 + 235 边线,暗色下是带 vibrancy 的棕调轨道(用户截图实测 island 亮
+       `250,250,250` / 暗 `55,50,41`),且不取 `--scrollbar-thumb` 这些皮肤令牌,
+       所以在「薄荷小岛」的奶油底/深棕底上尤其明显(同一个槽位在默认浅色主题里也在,
+       只是白底上看不出来)。
      改成 hidden:原生滚动条既不显示也不占位,滚动能力由自绘滚动条保留。 */
   overflow: hidden;
   /* 再压一道:即便将来有人把上面的 overflow 改回 scroll/auto(比如为了测量),

@@ -9,8 +9,9 @@ import { describe, expect, it } from "vitest";
 //    overflow:scroll 只是给系统留一条永远画不出内容的空轨道。而它恰好落在 .xterm 的右内边距里
 //    (视口 right:0 绝对定位盖住了内边距),所以任何主题都会在那里显示一条竖条:
 //    Chromium/WebView2 上被全局 ::-webkit-scrollbar 主题化成透明轨道(看不见),
-//    WKWebView 只认 ::-webkit-scrollbar 的几何(width),轨道/滑块由系统按 NSWindow 外观绘制
-//    (与应用内亮/暗主题无关),于是浅色外观是近白轨道、深色外观是带 vibrancy 的棕色轨道 ——
+//    WKWebView 只认 ::-webkit-scrollbar 的几何(width),轨道由系统绘制且外观跟随页面的
+//    color-scheme(即应用亮/暗主题:`:root` 为 light、`.dark` 为 dark),亮色下是近白轨道、
+//    暗色下是带 vibrancy 的棕调轨道,且不取主题的 --scrollbar-thumb 令牌 ——
 //    这就是「薄荷小岛」奶油底/深棕底上那条很明显的竖条(默认浅色主题里同一个槽位也在,
 //    只是白底上看不出来)。
 // 2) overview ruler 画布不画 —— 它的几何正好是「10px 宽 + 屏幕高度 + 贴右边缘」,
