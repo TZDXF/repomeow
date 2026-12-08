@@ -2346,9 +2346,10 @@ async fn live_feishu_send() {
     let channel = NotifyChannel {
         id: "live".into(),
         name: "live".into(),
-        kind: KIND_FEISHU.into(),
+        kind: ChannelKind::Feishu.as_str().to_string(),
         webhook_url: webhook,
         secret,
+        options: HashMap::new(),
         enabled: true,
         events: vec![EVENT_TEST.to_string()],
     };
