@@ -89,6 +89,17 @@ mod tests {
         false
     }
 
+    /// 停在「014/015 已全部应用、016 未应用」的库(真实 v15)
+    fn conn_at_version_15() -> Connection {
+        let conn = legacy_conn_at_version_13();
+        conn.execute_batch(include_str!("../../migrations/014_notify_channel_options.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../../migrations/015_report_authors.sql"))
+            .unwrap();
+        conn.pragma_update(None, "user_version", 15).unwrap();
+        conn
+    }
+
     fn assert_report_author_columns(conn: &Connection) {
         for (table, column) in [
             ("report_history", "authors"),
@@ -157,7 +168,7 @@ mod tests {
     #[test]
     fn migration_016_adds_project_notify_flags_default_on() {
         // 存量项目行:升级后默认仍推送(不因新列而被静默掉通知)
-        let conn = legacy_conn_at_version_13();
+        let conn = conn_at_version_15();
         conn.execute(
             "INSERT INTO projects (path, name, description, created_at, updated_at)
              VALUES ('/repo/demo', 'demo', '', 1, 1)",
@@ -177,6 +188,47 @@ mod tests {
             .unwrap();
         assert!(git_notify, "存量项目的代码更新通知应为默认开启");
         assert!(wiki_notify, "存量项目的 Wiki 更新通知应为默认开启");
+        migrations::run(&conn).expect("升级后再次启动仍应幂等");
+    }
+
+    #[test]
+    fn migration_016_recovers_from_interrupted_add_column() {
+        // 两条 ADD COLUMN 之间中断:首列已落库,版本仍停在 15。
+        // 整段 execute_batch 重跑会因 notify_git_update 已存在而报错,
+        // 按列补齐必须只补缺的那一列并正常升到最新版本。
+        let conn = conn_at_version_15();
+        conn.execute_batch(
+            "ALTER TABLE projects ADD COLUMN notify_git_update INTEGER NOT NULL DEFAULT 1",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 15).unwrap();
+
+        migrations::run(&conn).expect("半完成 016 应补齐缺失列而不是重复 ADD COLUMN");
+        assert!(has_column(&conn, "projects", "notify_git_update"));
+        assert!(has_column(&conn, "projects", "notify_wiki_update"));
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            migrations::LATEST_VERSION
+        );
+        migrations::run(&conn).expect("补齐后再启动仍应幂等");
+    }
+
+    #[test]
+    fn migration_016_tolerates_complete_columns_at_v15() {
+        // 第二列也写完但版本号没来得及更新(或库被旧版本回退):两列都在,
+        // 重跑不得因「duplicate column name」panic。
+        let conn = conn_at_version_15();
+        conn.execute_batch(
+            "ALTER TABLE projects ADD COLUMN notify_git_update INTEGER NOT NULL DEFAULT 1;
+             ALTER TABLE projects ADD COLUMN notify_wiki_update INTEGER NOT NULL DEFAULT 1;",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 15).unwrap();
+
+        migrations::run(&conn).expect("两列已存在时重跑应无冲突地升级到最新版本");
+        assert!(has_column(&conn, "projects", "notify_git_update"));
+        assert!(has_column(&conn, "projects", "notify_wiki_update"));
         migrations::run(&conn).expect("升级后再次启动仍应幂等");
     }
 

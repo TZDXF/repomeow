@@ -16,7 +16,6 @@ const MIGRATION_011: &str = include_str!("../../migrations/011_system_schedules.
 const MIGRATION_012: &str = include_str!("../../migrations/012_chat_history.sql");
 const MIGRATION_013: &str = include_str!("../../migrations/013_notify_channels.sql");
 const MIGRATION_014: &str = include_str!("../../migrations/014_notify_channel_options.sql");
-const MIGRATION_016: &str = include_str!("../../migrations/016_project_notify.sql");
 
 /// 当前 schema 版本(= 最新迁移编号)。测试与「老库升级」断言引用这个常量,
 /// 新增迁移时只需改这里与下面的迁移块,不用逐个改测试里的裸数字。
@@ -57,6 +56,19 @@ fn migrate_report_authors(conn: &Connection) -> AppResult<()> {
         ),
     ] {
         ensure_column(conn, table, column, definition)?;
+    }
+    Ok(())
+}
+
+/// 016 还没随任何 Release 发出去,但仍按 015 的口径用 `ensure_column` 应用:
+/// 两条 `ADD COLUMN` 之间崩溃会留下「首列已存在、版本仍停在 15」的库,
+/// 整段 `execute_batch` 重跑会因首列 dup 而启动失败。
+fn migrate_project_notify(conn: &Connection) -> AppResult<()> {
+    for (column, definition) in [
+        ("notify_git_update", "INTEGER NOT NULL DEFAULT 1"),
+        ("notify_wiki_update", "INTEGER NOT NULL DEFAULT 1"),
+    ] {
+        ensure_column(conn, "projects", column, definition)?;
     }
     Ok(())
 }
@@ -125,7 +137,7 @@ pub fn run(conn: &Connection) -> AppResult<()> {
         conn.pragma_update(None, "user_version", 15)?;
     }
     if version < LATEST_VERSION {
-        conn.execute_batch(MIGRATION_016)?;
+        migrate_project_notify(conn)?;
         conn.pragma_update(None, "user_version", LATEST_VERSION)?;
     }
     Ok(())

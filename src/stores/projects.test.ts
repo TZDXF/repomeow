@@ -195,6 +195,67 @@ describe("projects store 全量索引", () => {
   });
 });
 
+/** 回归:项目级通知开关的 store 入口只改目标字段,不碰拉取/自动更新开关 */
+describe("projects store 项目通知开关", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    cmdMock.mockReset();
+  });
+
+  async function storeWithProject(id: number) {
+    const store = useProjectsStore();
+    cmdMock.mockResolvedValueOnce([makeProject(id, "repo-notify")]);
+    await store.fetchProjects();
+    return store;
+  }
+
+  it("setNotifyGitUpdate 调对应命令且只改 notify_git_update", async () => {
+    const store = await storeWithProject(7);
+
+    await store.setNotifyGitUpdate(7, false);
+    expect(cmdMock).toHaveBeenCalledWith("set_project_notify_git_update", {
+      id: 7,
+      enabled: false,
+    });
+    const updated = store.getProjectById(7);
+    expect(updated?.notify_git_update).toBe(false);
+    // 与拉取/自动更新/另一种通知互相独立
+    expect(updated?.auto_pull).toBe(false);
+    expect(updated?.wiki_auto_update).toBe(false);
+    expect(updated?.notify_wiki_update).toBe(true);
+
+    await store.setNotifyGitUpdate(7, true);
+    expect(cmdMock).toHaveBeenLastCalledWith("set_project_notify_git_update", {
+      id: 7,
+      enabled: true,
+    });
+    expect(store.getProjectById(7)?.notify_git_update).toBe(true);
+  });
+
+  it("setNotifyWikiUpdate 调对应命令且只改 notify_wiki_update", async () => {
+    const store = await storeWithProject(8);
+
+    await store.setNotifyWikiUpdate(8, false);
+    expect(cmdMock).toHaveBeenCalledWith("set_project_notify_wiki_update", {
+      id: 8,
+      enabled: false,
+    });
+    const updated = store.getProjectById(8);
+    expect(updated?.notify_wiki_update).toBe(false);
+    expect(updated?.notify_git_update).toBe(true);
+    expect(updated?.auto_pull).toBe(false);
+    expect(updated?.wiki_auto_update).toBe(false);
+  });
+
+  it("命令失败时不改本地状态", async () => {
+    const store = await storeWithProject(9);
+
+    cmdMock.mockRejectedValueOnce(new Error("db down"));
+    await expect(store.setNotifyWikiUpdate(9, false)).rejects.toThrow("db down");
+    expect(store.getProjectById(9)?.notify_wiki_update).toBe(true);
+  });
+});
+
 /** 回归:所有 Git 检查入口共享 15s 路径记录,大仓库不会被聚焦/进页重复扫描 */
 describe("projects store Git 检查协调", () => {
   beforeEach(() => {

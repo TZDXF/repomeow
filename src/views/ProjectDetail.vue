@@ -374,8 +374,8 @@ async function saveDesc() {
                   </Button>
                 </div>
                 <OpenWithMenu v-if="project.path_exists" :project="worktreeProject ?? project" />
-                <!-- 通知开关是项目级配置(与当前工作目录无关),放在项目头部作为固定入口 -->
-                <ProjectNotifySettings v-if="project.path_exists" :project="project" />
+                <!-- 项目级配置,与工作目录是否存在无关:路径失效(目录被移走)时也要能改通知开关 -->
+                <ProjectNotifySettings :project="project" />
               </div>
             </div>
 
