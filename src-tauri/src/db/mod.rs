@@ -255,6 +255,98 @@ mod tests {
         migrations::run(&conn).expect("升级后再次启动仍应幂等");
     }
 
+    /// 停在「015 曾编号为 014」的中间态:user_version = 14、报告作者列已写入,
+    /// 但已发布的 `014_notify_channel_options` 从未执行(notify_channels 缺 options 列)。
+    /// 真实用户库就是这个状态(见 TZD-224)。
+    fn conn_at_interim_v14_without_notify_options() -> Connection {
+        let conn = legacy_conn_at_version_13();
+        conn.execute_batch(
+            "ALTER TABLE report_history ADD COLUMN authors TEXT NOT NULL DEFAULT '';
+             ALTER TABLE report_history ADD COLUMN split_by_author INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE report_schedules ADD COLUMN authors TEXT NOT NULL DEFAULT '';
+             ALTER TABLE report_schedules ADD COLUMN split_by_author INTEGER NOT NULL DEFAULT 0;",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 14).unwrap();
+        conn
+    }
+
+    #[test]
+    fn migration_014_repairs_interim_v14_without_notify_options() {
+        // 根因:中间态 014(报告作者)把版本号推到 14 后,`if version < 14` 分支再也
+        // 不会执行,014_notify_channel_options 永久被跳过 ⇒ 读取渠道列表时
+        // list_channels 的 SELECT 里 options 列不存在,设置页报「通知渠道加载失败」。
+        let conn = conn_at_interim_v14_without_notify_options();
+        assert!(!has_column(&conn, "notify_channels", "options"));
+        conn.execute(
+            "INSERT INTO notify_channels (id, name, kind, webhook_url, secret, enabled, events,
+                 created_at, updated_at)
+             VALUES ('c1', 'demo', 'feishu', 'https://open.feishu.cn/open-apis/bot/v2/hook/abc', '', 1, '[]', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        migrations::run(&conn).expect("缺 options 列的库应被补齐而不是继续跳过 014");
+
+        assert!(has_column(&conn, "notify_channels", "options"));
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            migrations::LATEST_VERSION
+        );
+        // 命令层回归:修复后 list_channels 必须能读到存量渠道(空 options)
+        let channels = crate::commands::notify::list_channels(&conn).expect("渠道列表应可读取");
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0].0.id, "c1");
+        assert!(channels[0].0.options.is_empty());
+        migrations::run(&conn).expect("补齐后再启动仍应幂等");
+    }
+
+    #[test]
+    fn migration_014_repairs_v15_reported_by_tzd224() {
+        // 真实上报库的状态:中间态之后又被 v0.2.28 推到 15(报告作者迁移),
+        // options 依旧缺失 —— 只看版本号会认为「14 早就执行过」。
+        let conn = conn_at_interim_v14_without_notify_options();
+        conn.pragma_update(None, "user_version", 15).unwrap();
+
+        migrations::run(&conn).expect("v15 且缺 options 列的库应被补齐");
+
+        assert!(has_column(&conn, "notify_channels", "options"));
+        assert!(has_column(&conn, "projects", "notify_git_update"));
+        assert!(has_column(&conn, "projects", "notify_wiki_update"));
+        assert_report_author_columns(&conn);
+        crate::commands::notify::list_channels(&conn).expect("渠道列表应可读取");
+        migrations::run(&conn).expect("补齐后再启动仍应幂等");
+    }
+
+    #[test]
+    fn migration_013_recreates_missing_notify_tables_at_v15() {
+        // 版本号被外部推到 15、而通知表整体缺失的库:启动不能因此失败,
+        // 013 全是 IF NOT EXISTS,重跑安全;建表后 options 列也要补上。
+        let conn = legacy_conn_at_version_13();
+        conn.execute_batch(
+            "DROP TABLE notify_channels; DROP TABLE notify_log; DROP TABLE notify_state;",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 15).unwrap();
+
+        migrations::run(&conn).expect("缺表的库应被补建而不是启动失败");
+
+        for table in ["notify_channels", "notify_log", "notify_state"] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "表 {table} 应被补建");
+        }
+        assert!(has_column(&conn, "notify_channels", "options"));
+        crate::commands::notify::list_channels(&conn).expect("渠道列表应可读取");
+        migrations::run(&conn).expect("补齐后再启动仍应幂等");
+    }
+
     #[test]
     fn migration_015_completes_partial_interim_v14_state() {
         // 迁移中途崩溃也可能只留下部分列;缺的列要继续补齐,已有的列不能重复添加。

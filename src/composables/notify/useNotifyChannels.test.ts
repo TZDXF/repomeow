@@ -1,0 +1,105 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useNotifyChannels } from "./useNotifyChannels";
+import type { NotifyChannel, NotifyLogItem } from "@/types";
+
+/**
+ * 通知渠道数据层(TZD-224 回归)。
+ * 重点是「加载失败」这一条:后端报错时必须把原始错误带进 toast,
+ * 否则用户只看到一句「通知渠道加载失败」,无法区分是迁移缺列还是 IPC 失败。
+ */
+const mocks = vi.hoisted(() => ({
+  cmd: vi.fn(),
+  toastError: vi.fn(),
+  toastSuccess: vi.fn(),
+}));
+
+vi.mock("@/lib/tauri", () => ({ cmd: mocks.cmd }));
+vi.mock("vue-sonner", () => ({
+  toast: { error: mocks.toastError, success: mocks.toastSuccess },
+}));
+vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+
+function channel(): NotifyChannel {
+  return {
+    id: "c1",
+    name: "demo",
+    kind: "feishu",
+    webhookUrl: "https://open.feishu.cn/open-apis/bot/v2/hook/abc",
+    secretSet: false,
+    secretPreview: "",
+    options: {},
+    enabled: true,
+    events: ["git_update"],
+    createdAt: 1,
+    updatedAt: 1,
+  };
+}
+
+function log(): NotifyLogItem {
+  return {
+    id: 1,
+    channelId: "c1",
+    channelName: "demo",
+    event: "test",
+    ok: true,
+    httpStatus: 200,
+    detail: "success",
+    createdAt: 1,
+  };
+}
+
+describe("useNotifyChannels.load", () => {
+  beforeEach(() => {
+    mocks.cmd.mockReset();
+    mocks.toastError.mockReset();
+    mocks.toastSuccess.mockReset();
+  });
+
+  it("两个命令成功时填充渠道与投递记录，不弹错误", async () => {
+    mocks.cmd.mockImplementation((name: string) =>
+      name === "list_notify_channels" ? Promise.resolve([channel()]) : Promise.resolve([log()]),
+    );
+    const flow = useNotifyChannels();
+    await flow.load();
+    expect(flow.channels.value).toEqual([channel()]);
+    expect(flow.logs.value).toEqual([log()]);
+    expect(flow.loading.value).toBe(false);
+    expect(mocks.toastError).not.toHaveBeenCalled();
+  });
+
+  it("加载失败时把后端原始错误作为描述带出（缺列场景可定位）", async () => {
+    mocks.cmd.mockRejectedValue(new Error("no such column: options"));
+    const flow = useNotifyChannels();
+    await flow.load();
+    // 页面不再只是一句无信息文案
+    expect(mocks.toastError).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).toHaveBeenCalledWith("notifyChannel.loadFailed", {
+      description: "no such column: options",
+    });
+    // 失败不能留下半份数据，也不应卡在 loading
+    expect(flow.channels.value).toEqual([]);
+    expect(flow.logs.value).toEqual([]);
+    expect(flow.loading.value).toBe(false);
+  });
+
+  it("后发起的 load 覆盖先前结果（并发进入页面不显示过期列表）", async () => {
+    let resolveFirst: (value: NotifyChannel[]) => void = () => {};
+    mocks.cmd.mockImplementation((name: string) => {
+      if (name !== "list_notify_channels") {
+        return Promise.resolve([]);
+      }
+      return new Promise<NotifyChannel[]>((resolve) => {
+        resolveFirst = resolve;
+      });
+    });
+    const flow = useNotifyChannels();
+    const first = flow.load();
+    mocks.cmd.mockImplementation((name: string) =>
+      name === "list_notify_channels" ? Promise.resolve([channel()]) : Promise.resolve([log()]),
+    );
+    await flow.load();
+    resolveFirst([]);
+    await first;
+    expect(flow.channels.value).toEqual([channel()]);
+  });
+});
