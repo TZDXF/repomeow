@@ -131,6 +131,39 @@ describe("useLazyProjectFiles 增量刷新", () => {
     view.stop();
   });
 
+  it("根层 ignore 规则文件:refreshDescendants 让深层灰显口径跟上更新", async () => {
+    const view = await setup({
+      "": [entry("src", true)],
+      src: [entry("src/lib", true)],
+      "src/lib": [entry("src/lib/run.log")],
+    });
+    view.files.toggleFolder("src");
+    await flush();
+    view.files.toggleFolder("src/lib");
+    await flush();
+
+    // 根层 .gitignore 加了 *.log:根层条目没变,深层条目 ignored 翻转为 true
+    useListing({
+      "": [entry("src", true)],
+      src: [entry("src/lib", true)],
+      "src/lib": [entry("src/lib/run.log", false, true)],
+    });
+    view.files.refreshDirs(new Set(["", ".gitignore"]));
+    await flush();
+    // 只重列根层时深层条目仍是旧口径(未灰显)
+    const beforeLog = view.files.visibleRows.value.find(
+      (row) => row.fullPath === "src/lib/run.log",
+    );
+    expect(beforeLog?.dimmed).toBe(false);
+
+    // ignore 规则文件在根层:连带重列已缓存的下级目录后灰显跟上
+    view.files.refreshDescendants("");
+    await flush();
+    const log = view.files.visibleRows.value.find((row) => row.fullPath === "src/lib/run.log");
+    expect(log?.dimmed).toBe(true);
+    view.stop();
+  });
+
   it("重列失败保留现有缓存,不清空文件树", async () => {
     const view = await setup({
       "": [entry("src", true), entry("README.md")],

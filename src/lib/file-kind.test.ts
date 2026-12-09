@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isReadmeName } from "./file-kind";
+import { isIgnoreRulePath, isReadmeName } from "./file-kind";
 
 describe("isReadmeName", () => {
   it("识别常见大小写与扩展名变体", () => {
@@ -17,5 +17,21 @@ describe("isReadmeName", () => {
     expect(isReadmeName("readme-legacy.md")).toBe(false);
     expect(isReadmeName("myreadme.md")).toBe(false);
     expect(isReadmeName("CONTRIBUTING.md")).toBe(false);
+  });
+});
+
+describe("isIgnoreRulePath", () => {
+  it("识别任意层级的 .gitignore / .ignore", () => {
+    expect(isIgnoreRulePath(".gitignore")).toBe(true);
+    expect(isIgnoreRulePath(".ignore")).toBe(true);
+    expect(isIgnoreRulePath("pkg/sub/.gitignore")).toBe(true);
+    expect(isIgnoreRulePath("pkg/.ignore")).toBe(true);
+  });
+
+  it("同名变体与目录内普通文件不算规则文件", () => {
+    expect(isIgnoreRulePath(".gitignore.bak")).toBe(false);
+    expect(isIgnoreRulePath("gitignore")).toBe(false);
+    expect(isIgnoreRulePath("src/.gitignore/child")).toBe(false);
+    expect(isIgnoreRulePath("README.md")).toBe(false);
   });
 });

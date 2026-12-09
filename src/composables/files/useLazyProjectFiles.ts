@@ -215,6 +215,24 @@ export function useLazyProjectFiles({ rootPath, selected }: UseLazyProjectFilesO
       }
     }
   }
+
+  /**
+   * 重列 dir 下已缓存的下级目录(不含 dir 自身)。
+   * 用于根层 ignore 规则文件(.gitignore/.ignore)变化:祖先规则对全部后代的「是否被
+   * 排除」口径生效(dir_entries 的 ignore crate 默认开 parents),而 refreshDirs 对根层
+   * 只命中根层自身,深层灰显会停留在旧口径。调用方需已通过 refreshDirs 重列 dir 自身。
+   */
+  function refreshDescendants(dir: string) {
+    if (!rootPath.value) {
+      return;
+    }
+    for (const key of childrenMap.value.keys()) {
+      const hit = dir === "" ? key !== "" : key.startsWith(`${dir}/`);
+      if (hit) {
+        void relistDir(key);
+      }
+    }
+  }
   const visibleRows = computed(() => buildVisibleRows(childrenMap.value, expandedFolders.value)),
     rootEmpty = computed(
       () => childrenMap.value.has("") && childrenMap.value.get("")!.length === 0,
@@ -253,6 +271,7 @@ export function useLazyProjectFiles({ rootPath, selected }: UseLazyProjectFilesO
     listLoading,
     rootEmpty,
     refreshDirs,
+    refreshDescendants,
     revealPath,
     toggleFolder,
     visibleRows,
