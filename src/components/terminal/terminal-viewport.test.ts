@@ -1,7 +1,8 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
-// 回归守卫(TZD-209):macOS(WKWebView)下终端右侧白条 / 薄荷小岛主题下右缘竖条。
+// 回归守卫(TZD-209 / TZD-213):macOS(WKWebView)下终端右侧白条 / 薄荷小岛主题下右缘竖条,
+// 以及终端自绘滑块与应用其它滚动条的粗细不一致。
 //
 // node 环境渲染不出原生滚动条,所以这里锁住「竖条得以出现的那几个结构性前提」:
 // 1) .xterm-viewport 不能再带原生滚动条槽位 —— xterm 6 的滚动由自绘
@@ -29,7 +30,7 @@ const styleCss = (
 
 /**
  * 按 CSS 层叠取某选择器上「最后一条生效」的声明值(取不到返回 null)。
- * 组件里用 `:deep(sel)` 包裹,这里统一剥掉包装再比对;按块序扫描让后写覆盖前写,
+ * 组件里用 `:deep(sel)`(:global(sel))包裹,这里统一剥掉包装再比对;按块序扫描让后写覆盖前写,
  * 避免「只要有一块合规就绿」而实际生效的是后追加那条。
  */
 function lastDeclaration(css: string, selector: string, property: string): string | null {
@@ -37,7 +38,7 @@ function lastDeclaration(css: string, selector: string, property: string): strin
   for (const { groups } of css.matchAll(/(?<selector>[^{}]+)\{(?<body>[^{}]*)\}/g)) {
     const selectors = groups!
       .selector!.split(",")
-      .map((part) => part.trim().replace(/^:deep\(\s*(?<inner>.*?)\s*\)$/, "$<inner>"));
+      .map((part) => part.trim().replace(/^:(?:deep|global)\(\s*(?<inner>.*?)\s*\)$/, "$<inner>"));
     if (!selectors.includes(selector)) {
       continue;
     }
@@ -131,14 +132,7 @@ describe("终端右缘竖条回归守卫(TZD-209)", () => {
     // FitAddon 只扣除 .xterm 自身的内边距,挪到外层容器会让末行溢出可视区
     expect(lastDeclaration(styleCss, ".xterm", "padding")).toBe("0.5rem");
     expect(lastDeclaration(styleCss, ".xterm", "height")).toBe("100%");
-    // 原生滚动条不再可见后,终端唯一的滚动条就是这条自绘滑块,不能失去圆角/内缩胶囊样式
-    expect(
-      lastDeclaration(
-        styleCss,
-        ".xterm-scrollable-element > .scrollbar > .slider",
-        "background-clip",
-      ),
-    ).toBe("content-box");
+    // 原生滚动条不再可见后,终端唯一的滚动条就是这条自绘滑块,不能失去圆角
     expect(
       lastDeclaration(
         styleCss,
@@ -146,5 +140,35 @@ describe("终端右缘竖条回归守卫(TZD-209)", () => {
         "border-radius",
       ),
     ).toBe("9999px");
+  });
+
+  // TZD-213:滑块的颜色不在这份样式表里 —— xterm 自己往 `.xterm` 里注入 <style>
+  // (DOM 中在组件样式表之后)
+  //   `.xterm .xterm-scrollable-element > .scrollbar > .slider { background: <色> }`
+  // 而 `background` 简写会把 background-clip 重置回 border-box:基础态特异性 (0,4,0)
+  // 与本规则经 scoped 编译后相同、hover/active 态 (0,5,0) 还更高,顺序与特异性都救不了。
+  // 所以这条断言的考点不是「写了 content-box」而是「能活过层叠」——去掉 !important 时
+  // 产物里 getComputedStyle(slider).backgroundClip 实测为 border-box(滑块铺满 10px 盒、
+  // 只剩圆角,比全局 ::-webkit-scrollbar-thumb 的 6px 胶囊粗 4px)。
+  it("滑块裁剪带 !important,能压过 xterm 注入的 background 简写", () => {
+    expect(
+      lastDeclaration(
+        styleCss,
+        ".xterm-scrollable-element > .scrollbar > .slider",
+        "background-clip",
+      ),
+    ).toBe("content-box !important");
+  });
+
+  // pixel 皮肤的全局滚动条是有意做的 10px 方块(style.css 里 border:0 + 圆角 0 +
+  // clip border-box),终端滑块不跟着改就会成为该系统里唯一的 6px 胶囊。
+  it("pixel 皮肤下滑块跟全局一样是满宽方块", () => {
+    const pixelSlider =
+      '[data-theme="pixel"] .xterm .xterm-scrollable-element > .scrollbar > .slider';
+    expect(lastDeclaration(styleCss, pixelSlider, "border")).toBe("0");
+    expect(lastDeclaration(styleCss, pixelSlider, "border-radius")).toBe("0");
+    // 同样必须是 !important:基础规则的 content-box 也是 !important,
+    // 非 important 的 border-box 永远压不过它
+    expect(lastDeclaration(styleCss, pixelSlider, "background-clip")).toBe("border-box !important");
   });
 });

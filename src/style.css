@@ -396,6 +396,20 @@
     width: 10px;
     height: 10px;
   }
+  /* 关掉经典滚动条的箭头按钮:上面这套主题化样式只定了槽宽与滑块,没有定义 button 伪元素,
+     于是 Windows/WebView2 会在滑块两端照旧画出上下箭头(终端右缘最容易被看到,截图上
+     「滑块与箭头不在一条线」就是箭头列 + 内侧自绘滑块两条并排)。宽度/高度也一并归零,
+     让按钮既不显示也不占位,滑块回到轨道正中。
+     只在真的有按钮的渲染路径上生效:macOS 的覆盖式滚动条与 Firefox 本来就没有按钮;
+     而支持标准属性(`scrollbar-width`/`scrollbar-color`,Chromium ≥121)的版本以标准属性
+     优先、这一组 `::-webkit-scrollbar` 规则被忽略,标准细滚动条也不画按钮。
+     真正会画出箭头的是仍按自定义滚动条渲染的 WebView2/旧版本(TZD-209 真机截图里就是它),
+     以及将来谁把上面那组标准属性挪走时的回退。 */
+  ::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
   ::-webkit-scrollbar-track {
     background: transparent;
   }
