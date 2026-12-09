@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, type Component } from "vue";
+import { computed, nextTick, ref, type Component } from "vue";
 import { useI18n } from "vue-i18n";
 import { Bot, Boxes, Cable, DatabaseBackup, Store } from "@lucide/vue";
 import { resourceSettingsTabs, type ResourceSettingsTab } from "@/lib/settings-search";
@@ -22,6 +22,7 @@ const tabComponents: Record<ResourceTabId, { icon: Component; component: Compone
   },
   tabs = resourceSettingsTabs.map((id) => ({ id, ...tabComponents[id] })),
   activeTab = ref<ResourceTabId>("skills"),
+  tablistRef = ref<HTMLElement | null>(null),
   activeComponent = computed(
     () => tabs.find((tab) => tab.id === activeTab.value)?.component ?? ResourceSkillsTab,
   );
@@ -31,7 +32,8 @@ function selectTab(tab: ResourceTabId) {
 }
 defineExpose({ selectTab });
 
-/** 方向键在 Tab 间循环切换(简单 keyboard navigation) */
+/** 方向键在 Tab 间循环切换(简单 keyboard navigation);选中跟随焦点,
+    让键盘焦点环落在刚切到的页签上而不是留在原来那个 */
 function onTablistKeydown(event: KeyboardEvent) {
   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
     return;
@@ -40,8 +42,15 @@ function onTablistKeydown(event: KeyboardEvent) {
   if (index === -1) {
     return;
   }
-  const delta = event.key === "ArrowRight" ? 1 : -1;
-  activeTab.value = tabs[(index + delta + tabs.length) % tabs.length].id;
+  const delta = event.key === "ArrowRight" ? 1 : -1,
+    next = tabs[(index + delta + tabs.length) % tabs.length];
+  event.preventDefault();
+  activeTab.value = next.id;
+  void nextTick(() => {
+    tablistRef.value
+      ?.querySelector<HTMLElement>(`[data-setting="settings.resources.tabs.${next.id}"]`)
+      ?.focus();
+  });
 }
 </script>
 
@@ -53,6 +62,7 @@ function onTablistKeydown(event: KeyboardEvent) {
     </p>
 
     <div
+      ref="tablistRef"
       role="tablist"
       class="segmented-control mt-5 inline-flex items-center gap-1 rounded-lg border bg-muted/40 p-1"
       @keydown="onTablistKeydown"
