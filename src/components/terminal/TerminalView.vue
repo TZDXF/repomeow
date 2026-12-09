@@ -256,10 +256,31 @@ onBeforeUnmount(() => {
   display: none !important;
 }
 
-/* xterm 6 使用自绘滚动条;透明边框保留点击区域,视觉滑块与应用滚动条一致。 */
+/* xterm 6 使用自绘滚动条;透明边框保留点击区域,视觉滑块与应用其它滚动条完全同形 ——
+   10px 宽的盒(宽度由 overviewRuler.width 给,见 terminal-theme.ts)左右各挖掉 2px 透明
+   边框,剩下 6px 胶囊,和全局 `::-webkit-scrollbar-thumb`(style.css)同一套几何。
+   background-clip 必须带 !important:滑块的颜色不在这份样式表里,是 xterm 自己往 `.xterm`
+   元素注入 <style>(DOM 中位于组件样式表之后)写的
+   `.xterm .xterm-scrollable-element > .scrollbar > .slider { background: <色> }`,
+   而 `background` 简写会把 background-clip 重置回 border-box —— 基础态特异性 (0,4,0)
+   与这份经 scoped 编译的规则相同、hover/active 态 (0,5,0) 还更高,靠顺序或特异性都压不住
+   (实测 getComputedStyle(slider).backgroundClip 就是 border-box,滑块铺满 10px 盒只剩
+   圆角,比应用其它滚动条粗 4px)。
+   也不用给 hover/active 另写一遍:xterm 那两条同样用 `background` 简写,一条 !important
+   在三个状态下都继续生效。 */
 :deep(.xterm-scrollable-element > .scrollbar > .slider) {
   border: 2px solid transparent;
   border-radius: 9999px;
-  background-clip: content-box;
+  background-clip: content-box !important;
+}
+
+/* pixel 皮肤的全局滚动条是有意做成 10px 方块(style.css 里去掉圆角、边框与 content-box 裁剪),
+   自绘滑块跟上同一套几何,否则方块皮肤里它是唯一的 6px 胶囊,宽度与其它面板对不齐。
+   特异性 (0,5,0) 高于上面基础规则经 scoped 编译后的 (0,4,0),两条都是 !important 时
+   由特异性决定,所以这里能压过基础规则的 content-box。 */
+:global([data-theme="pixel"] .xterm .xterm-scrollable-element > .scrollbar > .slider) {
+  border: 0;
+  border-radius: 0;
+  background-clip: border-box !important;
 }
 </style>
