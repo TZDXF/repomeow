@@ -353,15 +353,28 @@ fn remove_wiki_dir_tolerates_readonly_files() {
     assert!(!dir.exists());
 }
 
+/// 「有 wiki」= 除生成配置(config.json / config.json.tmp)之外还有内容:
+/// 只在空态打开过生成配置的项目不算已生成(否则归档/删除确认会凭空多出清理选项)。
 #[test]
-fn has_wiki_requires_nonempty_dir() {
+fn has_wiki_ignores_config_only_dir() {
     let dir = temp_dir("has-wiki");
     fs::remove_dir_all(&dir).unwrap();
     assert!(!has_wiki_in(&dir), "目录不存在不算有 wiki");
     fs::create_dir_all(&dir).unwrap();
     assert!(!has_wiki_in(&dir), "空目录不算有 wiki");
+    // 空态点齿轮 / 点生成都会先落一份配置:仍不算已生成
+    save_config_in(&dir, WikiGenerationConfig::default()).unwrap();
+    assert!(!has_wiki_in(&dir), "只有 config.json 不算已生成");
+    // 配置写入中断的残留同样不算已生成
+    fs::write(dir.join("config.json.tmp"), "{}").unwrap();
+    assert!(!has_wiki_in(&dir), "只有配置临时文件不算已生成");
+    // 真正生成过(meta.json)算;中断留下 pages/ 也算(有待清理的数据)
     fs::write(dir.join(META_FILE), "{}").unwrap();
-    assert!(has_wiki_in(&dir));
+    assert!(has_wiki_in(&dir), "有 meta.json 算已生成");
+    fs::remove_file(dir.join(META_FILE)).unwrap();
+    fs::create_dir_all(dir.join(PAGES_DIR)).unwrap();
+    fs::write(dir.join(PAGES_DIR).join("a.md"), "x").unwrap();
+    assert!(has_wiki_in(&dir), "有 pages/ 数据算已生成");
     fs::remove_dir_all(&dir).ok();
 }
 

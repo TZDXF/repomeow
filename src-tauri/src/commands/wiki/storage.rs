@@ -119,11 +119,26 @@ pub(super) fn load_wiki_in(dir: &Path) -> Option<(WikiMeta, Vec<WikiPageData>)> 
     Some((meta, pages))
 }
 
+/// wiki 目录里是否存在「已生成 / 待清理」的 wiki 数据。
+///
+/// 判定口径:目录里除生成配置 `config.json`(及其写入中断残留的 `config.json.tmp`)
+/// 之外还有内容才算有 wiki——`meta.json` / `pages/` / 生成中断留下的临时文件都算。
+/// 只看「目录非空」会把「从未生成、仅在空态打开过生成配置」的项目也算成已生成,
+/// 归档/删除确认里就会凭空多出「同时清理 Wiki 文件夹」,还会白删一次目录。
 pub(crate) fn has_wiki_in(dir: &Path) -> bool {
-    dir.is_dir()
-        && fs::read_dir(dir)
-            .map(|mut entries| entries.next().is_some())
-            .unwrap_or(false)
+    if !dir.is_dir() {
+        return false;
+    }
+    fs::read_dir(dir)
+        .map(|entries| {
+            entries.filter_map(|entry| entry.ok()).any(|entry| {
+                let name = entry.file_name();
+                // 配置不是 wiki 内容:打开配置对话框会按需落一份 config.json
+                name != std::ffi::OsStr::new(CONFIG_FILE)
+                    && name != std::ffi::OsStr::new("config.json.tmp")
+            })
+        })
+        .unwrap_or(false)
 }
 
 pub(super) fn begin_wiki_in(dir: &Path) -> AppResult<()> {

@@ -6,8 +6,8 @@ use crate::commands::ai::{
     cli_generate_wiki, cli_update_wiki, GenerateWikiRequest, UpdateWikiRequest,
 };
 use crate::commands::wiki::{
-    has_wiki_in, load_config_in, load_wiki_at, remove_wiki_dir, save_config_in, wiki_dir_at,
-    wiki_dir_in, WikiGenerationConfig,
+    load_config_in, load_wiki_at, remove_wiki_dir, save_config_in, wiki_dir_at, wiki_dir_in,
+    WikiGenerationConfig,
 };
 
 use super::types::{
@@ -319,7 +319,9 @@ pub(super) fn delete_wiki_impl(
     data_root: Option<&Path>,
 ) -> Result<Value, ToolFailure> {
     let dir = wiki_dir_for(project_directory, data_root)?;
-    let existed = has_wiki_in(&dir);
+    // 删除结果按「目录是否存在并已被移除」报告,与 `has_wiki` 的「已生成数据」口径解耦:
+    // 只写过 config.json 的目录同样会被删到,报告 true 才不误导
+    let existed = dir.is_dir();
     remove_wiki_dir(&dir).map_err(|error| ToolFailure::from_app("删除 Wiki 失败", error))?;
     Ok(json!({
         "projectDirectory": clean_str(project_directory),
