@@ -81,6 +81,82 @@ function splitTopLevel(text: string): string[] {
   return out;
 }
 
+/**
+ * 选择器特异性,压成「id × 10^6 + class × 10^3 + element」的可比较数值。
+ * 只覆盖本仓库实际用到的形态(:root / .class / [attr] / 伪类),
+ * :is() / :not() / :has() 取参数中最高的一项累加,:where() 恒为 0。
+ * 用途见 TZD-223 回归守卫:同名冲突时靠数值比较抓「特异性被基础规则压掉」的 bug。
+ */
+function specificity(selector: string): number {
+  const scan = (text: string): number => {
+    let score = 0,
+      i = 0;
+    const readIdent = () => {
+      while (i < text.length && /[\w-]/.test(text[i]!)) {
+        i += 1;
+      }
+    };
+    while (i < text.length) {
+      const char = text[i]!;
+      if (char === "#") {
+        score += 1_000_000;
+        i += 1;
+        readIdent();
+      } else if (char === ".") {
+        score += 1000;
+        i += 1;
+        readIdent();
+      } else if (char === "[") {
+        score += 1000;
+        i += 1;
+        while (i < text.length && text[i] !== "]") {
+          i += 1;
+        }
+        i += 1;
+      } else if (char === ":") {
+        i += 1;
+        let name = "";
+        while (i < text.length && /[a-z]/.test(text[i]!)) {
+          name += text[i];
+          i += 1;
+        }
+        if (text[i] === "(") {
+          let depth = 1;
+          i += 1;
+          const start = i;
+          while (i < text.length && depth > 0) {
+            if (text[i] === "(") {
+              depth += 1;
+            } else if (text[i] === ")") {
+              depth -= 1;
+              if (depth === 0) {
+                break;
+              }
+            }
+            i += 1;
+          }
+          const inner = text.slice(start, i);
+          i += 1;
+          if (name === "where") {
+            continue;
+          }
+          if (name === "is" || name === "not" || name === "has") {
+            score += Math.max(0, ...splitTopLevel(inner).map((part) => scan(part)));
+          } else {
+            score += 1000;
+          }
+        } else {
+          score += 1000;
+        }
+      } else {
+        i += 1;
+      }
+    }
+    return score;
+  };
+  return scan(selector.replace(/>/g, " ").replace(/\s+/g, " ").trim());
+}
+
 /** OKLCH -> sRGB(0–255),CSS Color 4 的 OKLab 矩阵 */
 function oklchToRgb(lightness: number, chroma: number, hue: number): number[] {
   const a = chroma * Math.cos((hue * Math.PI) / 180),
@@ -358,7 +434,7 @@ describe("分段控件统一规则作用域与线索", () => {
     expect(scopedSelectors.length).toBeGreaterThan(0);
     for (const selector of scopedSelectors) {
       expect(selector, `规则缺少玻璃排除作用域: ${selector}`).toMatch(
-        /^(?::root:not\(:is\(\[data-theme="glassmorphism"\], \[data-theme="glass-pro"\]\)\)|\[data-theme="pixel"\])(?:\.dark)?\s*\.segmented-control/,
+        /^(?::root:not\(:is\(\[data-theme="glassmorphism"\], \[data-theme="glass-pro"\]\)\)|:root\[data-theme="pixel"\]:not\(:is\(\[data-theme="glassmorphism"\], \[data-theme="glass-pro"\]\)\))(?:\.dark)?\s*\.segmented-control/,
       );
     }
     // 玻璃的激活态令牌与规则保持原样(本文件不得声明 --tab-active-*)
@@ -407,24 +483,78 @@ describe("分段控件统一规则作用域与线索", () => {
     expect(hoverRule!.selector).toContain(":not(:disabled)");
   });
 
-  it("pixel 4a:选中项 = 卡片底 + 2px 硬边投影 + 加粗,暗色再叠 1px 内描边", () => {
-    const pixelRules = rules(ruleCss).filter(({ selector }) =>
-      selector.startsWith('[data-theme="pixel"]'),
+  it("pixel 4a:选中项 = 卡片底 + 2px 硬边投影 + 1px 内描边 + 加粗(亮/暗同形)", () => {
+    const pixelRules = rules(ruleCss).filter(
+      ({ selector }) =>
+        selector.includes('[data-theme="pixel"]') && selector.includes(".segmented-control"),
     );
-    expect(pixelRules.length, "缺少 pixel 专属规则").toBeGreaterThanOrEqual(3);
-    expect(normalized).toMatch(
-      /\[data-theme="pixel"\]\.dark .segmented-control > :is\(\[aria-pressed="true"\], \[aria-selected="true"\], \[data-active\]\) { box-shadow: 2px 2px 0 0 var\(--segmented-active-ring\), inset 0 0 0 1px var\(--segmented-active-ring\); }/,
+    const pick = (hover: boolean) => {
+      const rule = pixelRules.find(({ selector }) => selector.includes(":hover") === hover);
+      expect(rule, hover ? "缺少 pixel 选中项悬停规则" : "缺少 pixel 选中静态规则").toBeTruthy();
+      return rule!.body.replace(/\s+/g, " ");
+    };
+    const staticBody = pick(false),
+      hoverBody = pick(true);
+    for (const [label, flat] of [
+      ["静止", staticBody],
+      ["悬停", hoverBody],
+    ] as const) {
+      // TZD-223 回归点:亮色曾只拿到 1px 内环(缺 2px 硬投影)
+      expect(flat, `pixel 选中${label}态缺少 2px 硬投影 + 1px 内描边`).toContain(
+        "box-shadow: 2px 2px 0 0 var(--segmented-active-ring), inset 0 0 0 1px var(--segmented-active-ring);",
+      );
+      // 选中项的填充/文字仍由令牌驱动,不在 pixel 块里写死颜色
+      expect(flat, `pixel 选中${label}态不得写死颜色`).not.toMatch(/#[0-9a-f]{3,8}|rgb\(|oklch\(/i);
+    }
+    // 悬停投影必须与静止态逐字一致(不得退化为 1px 内环 + 3px 内高光)
+    expect(hoverBody.match(/box-shadow: [^;]+;/)?.[0]).toBe(
+      staticBody.match(/box-shadow: [^;]+;/)?.[0],
     );
     // 选中项悬停必须保持静止态偏移量,不能被 Pixel Perfect Drop 推着位移
-    for (const rule of pixelRules.filter(({ selector }) => selector.includes(":hover"))) {
-      const flat = rule.body.replace(/\s+/g, " ");
-      expect(flat).toMatch(/transform: none/);
-      expect(flat).toMatch(/box-shadow: 2px 2px 0 0 var\(--segmented-active-ring\)/);
-    }
-    // 选中项的填充/文字仍由令牌驱动,不在 pixel 块里写死颜色
-    for (const rule of pixelRules) {
-      expect(rule.body).not.toMatch(/#[0-9a-f]{3,8}|rgb\(|oklch\(/i);
-    }
+    expect(hoverBody).toContain("transform: none");
+  });
+
+  it("TZD-223:像素选中态的选择器特异性盖过基础规则与 Palette Swap", () => {
+    const base = rules(ruleCss).filter(
+      ({ selector }) =>
+        !selector.includes('[data-theme="pixel"]') && selector.includes('[aria-pressed="true"]'),
+    );
+    const baseStatic = base.find(({ selector }) => !selector.includes(":hover"));
+    const baseHover = base.find(({ selector }) => selector.includes(":hover"));
+    const pixelStatic = rules(ruleCss).find(
+      ({ selector }) =>
+        selector.includes('[data-theme="pixel"]') &&
+        selector.includes(".segmented-control") &&
+        !selector.includes(":hover"),
+    );
+    const pixelHover = rules(ruleCss).find(
+      ({ selector }) =>
+        selector.includes('[data-theme="pixel"]') &&
+        selector.includes(".segmented-control") &&
+        selector.includes(":hover"),
+    );
+    // Palette Swap 的幽灵/描边悬停:无层、位于 style.css 末尾,同特异性时会抢走 transform
+    const paletteSwap = rules(styleCss).find(
+      ({ selector, body }) =>
+        selector.includes('[data-theme="pixel"]') &&
+        selector.includes(":hover") &&
+        body.includes("#ffec27"),
+    );
+    expect(
+      baseStatic && baseHover && pixelStatic && pixelHover && paletteSwap,
+      "缺少参与比较的规则(基础选中/基础选中悬停/pixel 选中/pixel 选中悬停/Palette Swap)",
+    ).toBeTruthy();
+    const score = (rule: { selector: string }) => specificity(rule.selector);
+    // 基础选中规则是 (0,4,0)、基础选中悬停是 (0,6,0)、Palette Swap 是 (0,5,0)
+    expect(score(pixelStatic!), `pixel 选中静态 ${score(pixelStatic!)}`).toBeGreaterThan(
+      score(baseStatic!),
+    );
+    expect(score(pixelHover!), `pixel 选中悬停 ${score(pixelHover!)}`).toBeGreaterThan(
+      score(baseHover!),
+    );
+    expect(score(pixelHover!), `pixel 选中悬停 ${score(pixelHover!)}`).toBeGreaterThan(
+      score(paletteSwap!),
+    );
   });
 
   it("规则文件不含颜色字面量(描边环只取 --segmented-active-ring)", () => {
