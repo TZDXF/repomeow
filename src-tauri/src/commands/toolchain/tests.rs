@@ -22,9 +22,12 @@ use super::remote_latest::{
     dotnet_latest_sdk, evaluate, go_latest_from_dl, has_source, is_newer,
     node_latest_from_index, tag_for_test, resolve_location,
 };
+// `parse_brew_outdated` 只在 `not(windows)` 下编译(Windows 上 brew 通道恒为
+// NoChannel),导入必须跟它同门控,否则 Windows 的 lib-test 目标会 E0432。
+#[cfg(not(windows))]
+use super::update_check::parse_brew_outdated;
 use super::update_check::{
-    parse_brew_outdated, parse_rustup_check, parse_uv_self_update_dry_run,
-    parse_winget_list_row,
+    parse_rustup_check, parse_uv_self_update_dry_run, parse_winget_list_row,
 };
 use super::version::{
     extract_semver, natural_version_cmp, parse_dotnet_sdks, parse_gh_auth_status,
@@ -2027,6 +2030,7 @@ fn remote_source_table_covers_page_items_and_keeps_known_gaps() {
     }
 }
 
+#[cfg(not(windows))]
 #[test]
 fn brew_outdated_verbose_parses_current_to_latest() {
     use super::remote_latest::Verdict;

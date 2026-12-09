@@ -278,7 +278,15 @@ fn brew_check(args: &[&str]) -> Verdict {
     }
 }
 
-/// `brew outdated --verbose` 输出解析(纯函数,单测可钉住三种路径)
+/// `brew outdated --verbose` 输出解析(纯函数,单测可钉住三种路径)。
+///
+/// **门控必须与调用点一致**:本函数只被 `brew_check` 的 `#[cfg(not(windows))]`
+/// 分支调用(Windows 上 `brew_check` 恒回 `NoChannel`),所以这里也必须是
+/// `not(windows)` —— 否则 Windows 目标下它没有任何调用点,CI 的
+/// `clippy --all-targets -- -D warnings` 会以 dead_code 拒绝编译(实测 head
+/// 7b049146 的 CI 就是这样红的)。不要用 `#[allow(dead_code)]` 压掉:
+/// 那会把「单平台死代码」这类门控不对称问题一起藏起来。
+#[cfg(not(windows))]
 pub(super) fn parse_brew_outdated(output: &str, ok: bool) -> Verdict {
     for line in output.lines() {
         let line = line.trim();
