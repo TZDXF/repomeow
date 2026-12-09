@@ -2,7 +2,7 @@
 import { onCliDataChanged } from "@/lib/cli-sync";
 import { DropdownMenuContent, PopoverContent } from "@/components/common/project-floating-content";
 import Dialog from "@/components/common/ProjectDialog.vue";
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch, type Component } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -49,6 +49,15 @@ import { useProjectsStore } from "@/stores/projects";
 import { useSettingsStore } from "@/stores/settings";
 import { baseName, cleanPath, joinPath, splitDirName } from "@/lib/path";
 
+type AddMode = "local" | "clone" | "account";
+
+/** 顶部三个添加方式的页签数据:顺序即方向键的遍历顺序,id 同时用作页签/面板的 DOM id 后缀 */
+const MODES: readonly { id: AddMode; icon: Component; labelKey: string }[] = [
+  { id: "local", icon: FolderOpen, labelKey: "projects.add.modeLocal" },
+  { id: "clone", icon: FolderGit2, labelKey: "projects.add.modeClone" },
+  { id: "account", icon: KeyRound, labelKey: "projects.add.modeAccount" },
+];
+
 const { t } = useI18n(),
   store = useProjectsStore(),
   settingsStore = useSettingsStore(),
@@ -74,7 +83,7 @@ function parentPathOf(p: string): string {
 }
 
 const visible = ref(false),
-  mode = ref<"local" | "clone" | "account">("local"),
+  mode = ref<AddMode>("local"),
   // 本地目录模式
   path = ref(""),
   name = ref(""),
@@ -399,7 +408,7 @@ watch(visible, (open_) => {
 });
 
 /** 顶部模式切换;手动切出克隆模式时丢弃「账号仓库」带入的凭据与简介 */
-function switchMode(m: "local" | "clone" | "account") {
+function switchMode(m: AddMode) {
   mode.value = m;
   if (m !== "clone") {
     cloneAccountId = undefined;
@@ -408,6 +417,30 @@ function switchMode(m: "local" | "clone" | "account") {
   if (m === "account") {
     ensureAccountsLoaded();
   }
+}
+
+/**
+ * 页签键盘导航:方向键左右循环,Home/End 直达首尾;选中即切换(自动激活),
+ * 切换后把焦点交给新页签,roving tabindex 只在选中项上留 0。
+ */
+function onModeTablistKeydown(event: KeyboardEvent) {
+  const last = MODES.length - 1,
+    current = MODES.findIndex((m) => m.id === mode.value);
+  let next: number;
+  if (event.key === "ArrowRight") {
+    next = (current + 1) % MODES.length;
+  } else if (event.key === "ArrowLeft") {
+    next = (current + last) % MODES.length;
+  } else if (event.key === "Home") {
+    next = 0;
+  } else if (event.key === "End") {
+    next = last;
+  } else {
+    return;
+  }
+  event.preventDefault();
+  switchMode(MODES[next].id);
+  void nextTick(() => document.getElementById(`add-project-tab-${MODES[next].id}`)?.focus());
 }
 </script>
 
@@ -430,46 +463,46 @@ function switchMode(m: "local" | "clone" | "account") {
         </DialogDescription>
       </DialogHeader>
 
-      <div class="flex gap-1 rounded-md border p-1">
+      <div
+        role="tablist"
+        :aria-label="t('projects.add.modeTabsLabel')"
+        class="segmented-control flex items-center gap-0.5 rounded-md border p-0.5"
+        @keydown="onModeTablistKeydown"
+      >
+        <!-- 只有选中的面板会渲染(v-if/v-else-if),未选中页签不给 aria-controls,避免指向不存在的 id -->
         <Button
+          v-for="m in MODES"
+          :id="`add-project-tab-${m.id}`"
+          :key="m.id"
           type="button"
+          role="tab"
           variant="ghost"
           size="sm"
-          class="h-7 flex-1 gap-1.5"
-          :class="mode === 'local' && 'bg-accent'"
+          class="h-7 min-w-0 flex-1 gap-1.5"
+          :class="
+            mode === m.id
+              ? 'bg-accent font-medium text-foreground hover:bg-accent'
+              : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+          "
+          :aria-selected="mode === m.id"
+          :aria-controls="mode === m.id ? `add-project-panel-${m.id}` : undefined"
+          :tabindex="mode === m.id ? 0 : -1"
           :disabled="cloning"
-          @click="switchMode('local')"
+          @click="switchMode(m.id)"
         >
-          <FolderOpen class="h-3.5 w-3.5" />
-          {{ t("projects.add.modeLocal") }}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          class="h-7 flex-1 gap-1.5"
-          :class="mode === 'clone' && 'bg-accent'"
-          :disabled="cloning"
-          @click="switchMode('clone')"
-        >
-          <FolderGit2 class="h-3.5 w-3.5" />
-          {{ t("projects.add.modeClone") }}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          class="h-7 flex-1 gap-1.5"
-          :class="mode === 'account' && 'bg-accent'"
-          :disabled="cloning"
-          @click="switchMode('account')"
-        >
-          <KeyRound class="h-3.5 w-3.5" />
-          {{ t("projects.add.modeAccount") }}
+          <component :is="m.icon" class="h-3.5 w-3.5" />
+          {{ t(m.labelKey) }}
         </Button>
       </div>
 
-      <form v-if="mode === 'local'" class="flex flex-col gap-4" @submit.prevent="submit">
+      <form
+        v-if="mode === 'local'"
+        id="add-project-panel-local"
+        role="tabpanel"
+        aria-labelledby="add-project-tab-local"
+        class="flex flex-col gap-4"
+        @submit.prevent="submit"
+      >
         <div class="flex flex-col gap-1.5">
           <label class="text-sm font-medium">{{ t("projects.add.pathLabel") }}</label>
           <div class="flex gap-2">
@@ -496,7 +529,13 @@ function switchMode(m: "local" | "clone" | "account") {
         </DialogFooter>
       </form>
 
-      <div v-else-if="mode === 'account'" class="flex min-w-0 flex-col gap-3">
+      <div
+        v-else-if="mode === 'account'"
+        id="add-project-panel-account"
+        role="tabpanel"
+        aria-labelledby="add-project-tab-account"
+        class="flex min-w-0 flex-col gap-3"
+      >
         <!-- gh 已启用但不可用:未安装 / 未登录 / 调用失败分别给可读提示,不显示成空仓库列表 -->
         <div
           v-if="settingsStore.enableGhCli && ghHint"
@@ -677,7 +716,14 @@ function switchMode(m: "local" | "clone" | "account") {
         </template>
       </div>
 
-      <form v-else class="flex flex-col gap-4" @submit.prevent="submitClone">
+      <form
+        v-else-if="mode === 'clone'"
+        id="add-project-panel-clone"
+        role="tabpanel"
+        aria-labelledby="add-project-tab-clone"
+        class="flex flex-col gap-4"
+        @submit.prevent="submitClone"
+      >
         <div class="flex flex-col gap-1.5">
           <label class="text-sm font-medium">{{ t("projects.add.urlLabel") }}</label>
           <Input
