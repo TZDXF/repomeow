@@ -348,6 +348,42 @@ mod tests {
     }
 
     #[test]
+    fn migration_notify_failure_degrades_instead_of_blocking_startup() {
+        // TZD-227 人工决定:通知侧迁移失败降级 —— 应用照常启动(版本号继续推进),
+        // 坏掉的通知 schema 由通知页自己报错。
+        // 用同名 VIEW 占住 `notify_channels`:013 的 CREATE TABLE IF NOT EXISTS 会静默
+        // 跳过,`ensure_column` 的 ALTER TABLE 作用在 VIEW 上必然失败。
+        let conn = legacy_conn_at_version_13();
+        conn.execute_batch(
+            "DROP TABLE notify_channels;
+             CREATE TABLE broken_channels (
+                 id TEXT, name TEXT, kind TEXT, webhook_url TEXT, secret TEXT,
+                 enabled INTEGER, events TEXT, created_at INTEGER, updated_at INTEGER
+             );
+             CREATE VIEW notify_channels AS SELECT * FROM broken_channels;",
+        )
+        .unwrap();
+
+        migrations::run(&conn).expect("通知侧迁移失败不能让启动失败");
+
+        // 版本号仍要推进到最新,否则每次启动都停在同一处
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            migrations::LATEST_VERSION
+        );
+        // 通知页拿到可定位的原始错误(前端把 message 带进 toast)
+        let error = crate::commands::notify::list_channels(&conn)
+            .expect_err("坏掉的通知 schema 应由通知页报错");
+        assert!(
+            error.to_string().contains("options"),
+            "错误应指出缺列: {error}"
+        );
+        // 自愈每次启动都会重试一次,仍失败也不能挡住启动
+        migrations::run(&conn).expect("降级后再次启动仍应成功");
+    }
+
+    #[test]
     fn migration_015_completes_partial_interim_v14_state() {
         // 迁移中途崩溃也可能只留下部分列;缺的列要继续补齐,已有的列不能重复添加。
         let conn = legacy_conn_at_version_13();

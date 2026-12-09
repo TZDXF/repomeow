@@ -1215,6 +1215,7 @@ export default {
     delete: "删除渠道",
     deleteConfirm: "确认删除该通知渠道?",
     empty: "暂无通知渠道",
+    loadFailedHint: "加载失败,未展示已有渠道(原因见右上角提示)",
     nameLabel: "渠道名称",
     namePlaceholder: "可选,留空使用渠道类型的默认名称",
     kindLabel: "渠道类型",
