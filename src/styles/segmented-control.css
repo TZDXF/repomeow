@@ -1,0 +1,108 @@
+/* ==========================================================================
+   分段控件(.segmented-control)三态基线 —— TZD-222(冻结口径:方案 A + 决策 1–8 + pixel 4a)
+
+   覆盖 7 处控件(default / island / pixel 三种皮肤,亮/暗,共 30 组配色):
+     ProjectsHome 视图切换、ProjectDetail「执行/AI」、GitGraphHeader 图谱/分析、
+     AddProjectDialog 页签、ResourceMarketplaceTab 全部/热门、
+     ResourceMcpEditDialog 表单/JSON、ResourceLibrarySettings 页签。
+
+   修复四个缺陷:
+     P1 pixel 暗选中项文字 1.11:1(黄底 + --foreground)     -> 12.54:1
+     P2 island 亮未选中标签 2.52–2.94:1                      -> 5.82–6.79:1
+        (连带 island 暗 ProjectDetail 4.21、default 亮 ProjectDetail 4.39 -> 9.51 / 5.22)
+     P3 悬停的未选中项与选中项同貌(default 亮 muted==accent、pixel 悬停黄==选中黄)
+        -> 悬停底/选中底改为两组不同令牌,且选中态另加描边环 + 字重
+     P4 选中填充与宿主底 1.00–1.54 缺非填充线索
+        -> 选中态恒有「1px 描边环(或 2px 硬投影) + 600 字重」两条非填充线索
+
+   令牌来源:src/style.css 各皮肤块里的 --segmented-*,取值全部由现有令牌
+   color-mix()/var() 派生,不新增颜色字面量;对比度断言见
+   src/styles/segmented-control.test.ts。
+
+   层叠与作用域(两条硬约束):
+   1) 玻璃皮肤继续走自己的 --tab-active-*(glassmorphism.css:288-320),本文件用
+      :root:not(...) 显式排除,不靠导入顺序抢胜。
+      必须写成 :root 而不是裸的 :not(:is(...)) 前缀:皮肤只挂在 documentElement 上,
+      裸前缀会退化成「除根之外任意祖先都算非玻璃」,反而把玻璃皮肤里的分段控件一起命中。
+   2) pixel 皮肤的 Palette Swap 是无层规则、位于 style.css 末尾(晚于所有 @import),
+      同特异性时后出现者胜出。因此选中项悬停规则额外加 :not(:disabled) 抬高一级特异性,
+      确保「悬停中的选中项」不会被硬切成 accent 黄(= 未选中悬停底)。
+   ========================================================================== */
+
+/* ── 1. 选中态:填充 + 文字色 + 600 字重 + 1px 描边环 ───────────────────────── */
+:root:not(:is([data-theme="glassmorphism"], [data-theme="glass-pro"]))
+  .segmented-control
+  > :is([aria-pressed="true"], [aria-selected="true"], [data-active]) {
+  background-color: var(--segmented-active-surface);
+  color: var(--segmented-active-foreground);
+  font-weight: 600;
+  /* 内描边而非外投影:分段控件容器是 overflow:hidden,画在元素外的环会被裁掉 */
+  box-shadow: inset 0 0 0 1px var(--segmented-active-ring);
+}
+
+/* ── 2. 选中态悬停:重申整套选中取值,只加深内环 ──────────────────────────────
+   组件自带的 hover:bg-accent / hover:text-foreground 以及 pixel 的 Palette Swap
+   都会在悬停瞬间把选中项换回 accent 底,这里全部重申为选中态令牌。 */
+:root:not(:is([data-theme="glassmorphism"], [data-theme="glass-pro"]))
+  .segmented-control
+  > :is([aria-pressed="true"], [aria-selected="true"], [data-active]):not(:disabled):hover {
+  background-color: var(--segmented-active-surface);
+  color: var(--segmented-active-foreground);
+  font-weight: 600;
+  box-shadow:
+    inset 0 0 0 1px var(--segmented-active-ring),
+    inset 0 0 0 3px color-mix(in srgb, var(--segmented-active-ring) 30%, transparent);
+}
+
+/* ── 3. 未选中静态:局部前景色(不动全站 --muted-foreground) ─────────────────── */
+:root:not(:is([data-theme="glassmorphism"], [data-theme="glass-pro"]))
+  .segmented-control
+  > :not(:is([aria-pressed="true"], [aria-selected="true"], [data-active])) {
+  color: var(--segmented-inactive-foreground);
+}
+
+/* ── 4. 未选中悬停:换到 hover 底 + hover 前景,与选中态完全不同貌 ──────────── */
+:root:not(:is([data-theme="glassmorphism"], [data-theme="glass-pro"]))
+  .segmented-control
+  > :not(:is([aria-pressed="true"], [aria-selected="true"], [data-active])):not(:disabled):hover {
+  background-color: var(--segmented-hover-surface);
+  color: var(--segmented-hover-foreground);
+}
+
+/* ── 5. pixel(决策 4a):选中 = 卡片底 + 2px 硬边投影 + 加粗 ───────────────────
+   复用项目详情「执行/AI」的既有先例(style.css 的 .view-toggle-btn[data-active]):
+   选中项不再是 accent 黄,未选中悬停仍保留 Palette Swap 黄。
+   亮色下与先例完全同形(卡片底 + 2px --pixel-shadow 硬投影)。 */
+[data-theme="pixel"]
+  .segmented-control
+  > :is([aria-pressed="true"], [aria-selected="true"], [data-active]) {
+  box-shadow: 2px 2px 0 0 var(--segmented-active-ring);
+}
+
+/* pixel 暗:--card 与 --popover 同为 #1d2b53,选中填充对弹窗宿主底 1.00(决策 2 允许),
+   所以再叠 1px 内描边给轮廓提示 —— 暗色下这是除字重外唯一的形状线索。 */
+[data-theme="pixel"].dark
+  .segmented-control
+  > :is([aria-pressed="true"], [aria-selected="true"], [data-active]) {
+  box-shadow:
+    2px 2px 0 0 var(--segmented-active-ring),
+    inset 0 0 0 1px var(--segmented-active-ring);
+}
+
+/* pixel 选中项悬停:Palette Swap 的黄底不得吃掉卡片底;投影保持静止态偏移量
+   (pixel 皮肤零过渡,悬停位移的 Pixel Perfect Drop 只属于未选中项),
+   :not(:disabled) 用于压过 style.css 末尾的无层 Palette Swap(同特异性时后出现者胜)。 */
+[data-theme="pixel"]
+  .segmented-control
+  > :is([aria-pressed="true"], [aria-selected="true"], [data-active]):not(:disabled):hover {
+  transform: none;
+  box-shadow: 2px 2px 0 0 var(--segmented-active-ring);
+}
+[data-theme="pixel"].dark
+  .segmented-control
+  > :is([aria-pressed="true"], [aria-selected="true"], [data-active]):not(:disabled):hover {
+  transform: none;
+  box-shadow:
+    2px 2px 0 0 var(--segmented-active-ring),
+    inset 0 0 0 1px var(--segmented-active-ring);
+}

@@ -3,6 +3,8 @@
 @import "shadcn-vue/tailwind.css";
 @import "./styles/glassmorphism.css";
 @import "./styles/glass-pro.css";
+/* TZD-222 分段控件三态基线:必须排在两个玻璃皮肤文件之后,且规则内部显式排除玻璃作用域 */
+@import "./styles/segmented-control.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -90,6 +92,25 @@
   --sidebar-ring: oklch(0.708 0 0);
   --scrollbar-thumb: oklch(0.87 0 0);
   --scrollbar-thumb-hover: oklch(0.708 0 0);
+  /* ===== 分段控件三态令牌(TZD-222)=====
+     选中/未选中/悬停各一套,取值全部由本块已有令牌 color-mix()/var() 派生,不新增颜色字面量;
+     规则见 src/styles/segmented-control.css,对比度断言见 src/styles/segmented-control.test.ts。
+     -active-surface: 12% primary + popover => #e3e3e3(不与 --muted #f5f5f5 同值)
+     -inactive-foreground 对 --muted(ProjectDetail 宿主底)5.22:1(原 4.39:1) */
+  --segmented-active-surface: color-mix(in srgb, var(--primary) 12%, var(--popover));
+  --segmented-active-foreground: var(--foreground);
+  --segmented-inactive-foreground: color-mix(
+    in srgb,
+    var(--muted-foreground) 88%,
+    var(--foreground)
+  );
+  --segmented-hover-surface: color-mix(in srgb, var(--muted) 60%, var(--background));
+  --segmented-hover-foreground: var(--foreground);
+  --segmented-active-ring: color-mix(
+    in srgb,
+    var(--foreground) 45%,
+    var(--segmented-active-surface)
+  );
   /* CodeMirror 代码查看器 token 色(取自 Shiki github-light,暗色见 .dark) */
   --cm-keyword: #cf222e;
   --cm-string: #0a3069;
@@ -137,6 +158,22 @@
   --sidebar-ring: oklch(0.556 0 0);
   --scrollbar-thumb: oklch(1 0 0 / 20%);
   --scrollbar-thumb-hover: oklch(1 0 0 / 35%);
+  /* 分段控件三态令牌(TZD-222):派生口径与亮色一致,只换配比(16% primary + popover = #383838,
+     悬停底 45% muted + popover = #1e1e1e,两者不同值 => 悬停不再与选中同貌) */
+  --segmented-active-surface: color-mix(in srgb, var(--primary) 16%, var(--popover));
+  --segmented-active-foreground: var(--foreground);
+  --segmented-inactive-foreground: color-mix(
+    in srgb,
+    var(--muted-foreground) 88%,
+    var(--foreground)
+  );
+  --segmented-hover-surface: color-mix(in srgb, var(--muted) 45%, var(--popover));
+  --segmented-hover-foreground: var(--foreground);
+  --segmented-active-ring: color-mix(
+    in srgb,
+    var(--foreground) 45%,
+    var(--segmented-active-surface)
+  );
   --cm-keyword: #ff7b72;
   --cm-string: #a5d6ff;
   --cm-comment: #8b949e;
@@ -189,6 +226,15 @@
   --sidebar-ring: #19c8b9;
   --scrollbar-thumb: #d9cbae;
   --scrollbar-thumb-hover: #b8a684;
+  /* 分段控件三态令牌(TZD-222):island 亮原先未选中标签只有 2.52–2.94:1,
+     这里用 --foreground 派生局部前景色(对 --muted 宿主底 5.82:1),不动全站 --muted-foreground(764 处在用)。
+     选中底 18% primary + popover = #d4f1e6,深青 --accent-foreground #12695f 作 1px 描边环(对选中底 5.46:1) */
+  --segmented-active-surface: color-mix(in srgb, var(--primary) 18%, var(--popover));
+  --segmented-active-foreground: var(--foreground);
+  --segmented-inactive-foreground: var(--foreground);
+  --segmented-hover-surface: color-mix(in srgb, var(--muted) 60%, var(--popover));
+  --segmented-hover-foreground: var(--foreground);
+  --segmented-active-ring: var(--accent-foreground);
 }
 
 /* 小岛暗色：按保色相、降明度、暖色调原则推导 */
@@ -221,6 +267,15 @@
   --sidebar-ring: #22cfc0;
   --scrollbar-thumb: #554834;
   --scrollbar-thumb-hover: #6f5f47;
+  /* 分段控件三态令牌(TZD-222):暗色同样用 --foreground 派生局部前景色(--muted 宿主底 9.51:1,
+     修掉 ProjectDetail 4.21:1);选中底 14% primary + popover = #314033,
+     描边环用 --accent-foreground #7fe8dc(对选中底 7.56:1) */
+  --segmented-active-surface: color-mix(in srgb, var(--primary) 14%, var(--popover));
+  --segmented-active-foreground: var(--foreground);
+  --segmented-inactive-foreground: var(--foreground);
+  --segmented-hover-surface: color-mix(in srgb, var(--muted) 55%, var(--popover));
+  --segmented-hover-foreground: var(--foreground);
+  --segmented-active-ring: var(--accent-foreground);
 }
 
 /* ===== 8bit / Pixel skin（像素艺术）===== */
@@ -264,6 +319,19 @@
   --sidebar-ring: #29adff;
   --scrollbar-thumb: #8b8680;
   --scrollbar-thumb-hover: #5f574f;
+  /* 分段控件三态令牌(TZD-222,pixel 4a):选中 = 卡片底 + 2px 硬边投影 + 加粗,不再用 accent 黄;
+     未选中悬停仍保留 Palette Swap 黄(#ffec27)但文字改配 --accent-foreground(1.11 → 13.86:1)。
+     --card 与 --popover 在 pixel 亮/暗同值,92% 混合只为满足「由 popover 派生」的令牌口径,取值仍是卡片底。 */
+  --segmented-active-surface: color-mix(in srgb, var(--card) 92%, var(--popover));
+  --segmented-active-foreground: var(--foreground);
+  --segmented-inactive-foreground: color-mix(
+    in srgb,
+    var(--muted-foreground) 88%,
+    var(--foreground)
+  );
+  --segmented-hover-surface: var(--accent);
+  --segmented-hover-foreground: var(--accent-foreground);
+  --segmented-active-ring: var(--pixel-shadow);
   /* 硬边阴影颜色:亮色用深蓝黑,暗色切纯黑(见 .dark 块) */
   --pixel-shadow: #1a1c2c;
   /* CodeMirror 代码查看器 token 色(8bit 调色板近似映射) */
@@ -315,6 +383,19 @@
   --scrollbar-thumb: #333c57;
   --scrollbar-thumb-hover: #566c86;
   --pixel-shadow: #000000;
+  /* 分段控件三态令牌(TZD-222,pixel 4a):选中底 #1d2b53(--card)+ 硬边投影 + 加粗(文字 #f4f4f4 12.54:1,
+     原 1.11:1);--card 与 --popover 暗色同值,对弹窗底 1.00 属已知可接受,靠投影与字重标示选中。
+     未选中悬停保留 Palette Swap 黄,文字 #1a1c2c = 13.86:1 */
+  --segmented-active-surface: color-mix(in srgb, var(--card) 92%, var(--popover));
+  --segmented-active-foreground: var(--foreground);
+  --segmented-inactive-foreground: color-mix(
+    in srgb,
+    var(--muted-foreground) 88%,
+    var(--foreground)
+  );
+  --segmented-hover-surface: var(--accent);
+  --segmented-hover-foreground: var(--accent-foreground);
+  --segmented-active-ring: var(--pixel-shadow);
   --cm-keyword: #ff77a8;
   --cm-string: #00e436;
   --cm-comment: #8b8680;
