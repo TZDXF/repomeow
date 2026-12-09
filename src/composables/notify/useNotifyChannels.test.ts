@@ -64,6 +64,7 @@ describe("useNotifyChannels.load", () => {
     expect(flow.channels.value).toEqual([channel()]);
     expect(flow.logs.value).toEqual([log()]);
     expect(flow.loading.value).toBe(false);
+    expect(flow.loadFailed.value).toBe(false);
     expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
@@ -80,6 +81,44 @@ describe("useNotifyChannels.load", () => {
     expect(flow.channels.value).toEqual([]);
     expect(flow.logs.value).toEqual([]);
     expect(flow.loading.value).toBe(false);
+    // 失败态与「真的没有渠道」区分开，否则页面会把已有渠道说成「暂无」
+    expect(flow.loadFailed.value).toBe(true);
+  });
+
+  it("重试成功后清除失败态", async () => {
+    mocks.cmd.mockRejectedValue(new Error("no such column: options"));
+    const flow = useNotifyChannels();
+    await flow.load();
+    expect(flow.loadFailed.value).toBe(true);
+
+    mocks.cmd.mockImplementation((name: string) =>
+      name === "list_notify_channels" ? Promise.resolve([channel()]) : Promise.resolve([]),
+    );
+    await flow.load();
+    expect(flow.loadFailed.value).toBe(false);
+    expect(flow.channels.value).toEqual([channel()]);
+  });
+
+  it("过期请求的失败不把最新成功结果标成失败态", async () => {
+    let rejectFirst: (reason: unknown) => void = () => {};
+    mocks.cmd.mockImplementation((name: string) => {
+      if (name !== "list_notify_channels") {
+        return Promise.resolve([]);
+      }
+      return new Promise<NotifyChannel[]>((_resolve, reject) => {
+        rejectFirst = reject;
+      });
+    });
+    const flow = useNotifyChannels();
+    const first = flow.load();
+    mocks.cmd.mockImplementation((name: string) =>
+      name === "list_notify_channels" ? Promise.resolve([channel()]) : Promise.resolve([]),
+    );
+    await flow.load();
+    rejectFirst(new Error("过期请求失败"));
+    await first;
+    expect(flow.loadFailed.value).toBe(false);
+    expect(flow.channels.value).toEqual([channel()]);
   });
 
   it("后发起的 load 覆盖先前结果（并发进入页面不显示过期列表）", async () => {

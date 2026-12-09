@@ -1271,6 +1271,7 @@ export default {
     delete: "Delete channel",
     deleteConfirm: "Delete this notification channel?",
     empty: "No notification channels yet",
+    loadFailedHint: "Failed to load; existing channels are not shown (see the toast)",
     nameLabel: "Channel name",
     namePlaceholder: "Optional, falls back to the channel type name",
     kindLabel: "Channel type",

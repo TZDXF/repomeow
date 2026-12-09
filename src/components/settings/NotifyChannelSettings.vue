@@ -17,7 +17,8 @@ import type { NotifyChannel, NotifyChannelInput } from "@/types";
  * 数据与持久化在 useNotifyChannels;列表/对话框/发送记录拆到 notify/ 子组件。
  */
 const { t } = useI18n(),
-  { channels, logs, loading, testingIds, load, upsert, toggle, remove, test } = useNotifyChannels(),
+  { channels, logs, loading, loadFailed, testingIds, load, upsert, toggle, remove, test } =
+    useNotifyChannels(),
   dialogOpen = ref(false),
   editing = ref<NotifyChannel | null>(null),
   /** 待确认删除的渠道(删除会一并丢掉 webhook 与密钥,不能一点即删) */
@@ -72,13 +73,13 @@ async function confirmRemove() {
       </Button>
     </div>
 
-    <!-- empty -->
+    <!-- empty / load failed -->
     <div
       v-if="!loading && !channels.length"
       class="rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground"
     >
       <BellRing class="mx-auto mb-2 h-8 w-8 opacity-40" />
-      {{ t("notifyChannel.empty") }}
+      {{ loadFailed ? t("notifyChannel.loadFailedHint") : t("notifyChannel.empty") }}
     </div>
 
     <ScrollArea v-if="channels.length" class="min-h-0 flex-1">
