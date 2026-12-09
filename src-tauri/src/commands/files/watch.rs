@@ -111,39 +111,63 @@ pub(super) fn unwatch_project_files(root: String) -> AppResult<()> {
     Ok(())
 }
 
-/// 事件是否属于「目录结构级」变更:只有增删改名可能改变树的形状。
-/// 内容写入(`Modify(Data)`)、访问类(打开/关闭句柄)、元数据(权限/时间戳)都不改层级结构,
-/// 据此丢弃可避免「每保存一次正文就刷新整层文件树」。
-/// 注意各平台的差异:Linux inotify 上正文保存只有 Modify/Close(Write),过滤后完全消音;
-/// macOS FSEvents 会在每次正文保存时额外报一个 `Create(File)`,过滤不干净——
-/// 那部分由前端「重列后先比结构签名、相同就不 setState」兜底(两者缺一不可)。
-/// 创建/删除/改名一律保留,宁可多报一次也不能漏掉真实的结构变化。
-fn is_structure_event(kind: &EventKind) -> bool {
-    !matches!(
-        kind,
-        EventKind::Access(_)
-            | EventKind::Modify(ModifyKind::Data(_))
-            | EventKind::Modify(ModifyKind::Metadata(_))
+/// 事件是否属于「目录结构级」变更(会改变文件树的可视结构)。
+/// `path` 为事件涉及的变更路径;`None` 表示事件没有路径(缓冲区溢出/丢失),无法逐路径判定。
+///
+/// - 访问类(打开/关闭句柄)与元数据(权限/时间戳)永不影响层级结构 → 丢弃,
+///   避免「每保存一次正文就刷新整层文件树」。
+/// - 正文写入(`Modify(Data)`)通常只改文件内容,唯一例外是 ignore 规则文件
+///   (`.gitignore` / `.ignore`,含嵌套目录下的同名文件):它决定条目是否被排除
+///   (`list_project_files` 的 `ignored` 口径),等于文件树的**可视结构**变了,必须上报;
+///   无路径时无法判定,按内容写入处理(放弃这次刷新)。
+/// - 创建/删除/改名/`Any`/`Other`/未知种类一律保留:宁可多报一次(前端结构签名比对
+///   会丢弃无变化的一轮),也不能漏掉真实的结构变化。
+///
+/// 注意各平台的 kind 映射差异(直接影响上面这条判定的有效性):
+/// - Linux inotify:`IN_MODIFY`→`Modify(Data)`、`IN_CLOSE_WRITE`→`Access(Close)`、
+///   `IN_ATTRIB`→`Modify(Metadata)`,正文保存过滤后完全消音。
+/// - macOS FSEvents:正文保存会额外报一个 `Create(File)`,过滤不干净。
+/// - Windows `ReadDirectoryChangesW`:`FILE_ACTION_MODIFIED`→`Modify(ModifyKind::Any)`
+///   (不是 `Data`),所以正文保存仍按结构级上报。
+///
+/// macOS/Windows 这两类多报出的重列由前端「重列后先比结构签名、相同就不 setState」兜底,
+/// 两者缺一不可。
+fn is_structure_event(kind: &EventKind, path: Option<&Path>) -> bool {
+    match kind {
+        EventKind::Access(_) | EventKind::Modify(ModifyKind::Metadata(_)) => false,
+        EventKind::Modify(ModifyKind::Data(_)) => path.is_some_and(is_ignore_rule_path),
+        _ => true,
+    }
+}
+
+/// 是否是 ignore 规则文件(项目根或任意嵌套目录下的 `.gitignore` / `.ignore`);
+/// 这两个文件的正文决定了同目录及以下条目的 `ignored`(灰显)口径
+fn is_ignore_rule_path(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some(".gitignore" | ".ignore")
     )
 }
 
-/// 累积单条事件:只记录 `.git` 之外的结构级事件;paths 为空(缓冲区溢出)或累计超限时
-/// 转 overflow,明细不再有意义,flush 时上报空 paths 让前端全量刷新
+/// 累积单条事件:只记录 `.git` 之外的、会改变文件树可视结构的事件;
+/// paths 为空(缓冲区溢出)或累计超限时转 overflow,明细不再有意义,
+/// flush 时上报空 paths 让前端全量刷新
 fn record_event(pending: &Mutex<PendingChanges>, root: &Path, event: &notify::Event) {
-    if !is_structure_event(&event.kind) {
-        return;
-    }
     let mut p = pending.lock().unwrap();
     if p.overflow {
         return;
     }
     if event.paths.is_empty() {
+        // 无路径可判:只有绝不会改变结构的种类(访问/元数据/正文写入)才可丢弃
+        if !is_structure_event(&event.kind, None) {
+            return;
+        }
         p.overflow = true;
         p.paths.clear();
         return;
     }
     for path in &event.paths {
-        if is_inside_git(path) {
+        if is_inside_git(path) || !is_structure_event(&event.kind, Some(path)) {
             continue;
         }
         if p.paths.len() >= MAX_REPORT_PATHS {
@@ -256,5 +280,79 @@ mod hardening_tests {
                 "{kind:?} 应上报"
             );
         }
+    }
+
+    /// ignore 规则文件的正文写入会改条目的 ignored 口径(可视结构变了):必须上报,
+    /// 包括任意嵌套目录下的 .gitignore / .ignore
+    #[test]
+    fn ignore_rule_content_writes_are_reported() {
+        for path in [
+            "/root/.gitignore",
+            "/root/.ignore",
+            "/root/pkg/sub/.gitignore",
+            "/root/pkg/sub/.ignore",
+        ] {
+            let pending = Mutex::new(PendingChanges::default());
+            record_event(
+                &pending,
+                Path::new("/root"),
+                &event_with(EventKind::Modify(ModifyKind::Data(DataChange::Any)), path),
+            );
+            let pending = pending.lock().unwrap();
+            assert_eq!(
+                pending.paths,
+                vec![PathBuf::from(path.strip_prefix("/root/").unwrap())],
+                "{path} 的正文写入应上报"
+            );
+        }
+    }
+
+    /// 相名的非规则文件(如 .gitignore.bak / gitignore / .gitignore/ 下的普通文件)
+    /// 以及普通文件正文写入继续被过滤
+    #[test]
+    fn non_rule_content_writes_stay_filtered() {
+        for path in [
+            "/root/src/main.rs",
+            "/root/.gitignore.bak",
+            "/root/gitignore",
+            "/root/.gitignore/child.txt",
+        ] {
+            let pending = Mutex::new(PendingChanges::default());
+            record_event(
+                &pending,
+                Path::new("/root"),
+                &event_with(
+                    EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+                    path,
+                ),
+            );
+            let pending = pending.lock().unwrap();
+            assert!(pending.paths.is_empty(), "{path} 的正文写入应被过滤");
+        }
+    }
+
+    /// 无路径(缓冲区溢出/丢失)的事件:访问/元数据/正文写入不触发全量刷新,其余照旧
+    #[test]
+    fn pathless_events_follow_structure_semantics() {
+        let non_structural = [
+            EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+            EventKind::Access(AccessKind::Any),
+        ];
+        for kind in non_structural {
+            let pending = Mutex::new(PendingChanges::default());
+            record_event(&pending, Path::new("/root"), &notify::Event::new(kind));
+            let pending = pending.lock().unwrap();
+            assert!(!pending.overflow, "{kind:?} 无路径时不应转全量刷新");
+        }
+
+        let pending = Mutex::new(PendingChanges::default());
+        record_event(
+            &pending,
+            Path::new("/root"),
+            &notify::Event::new(EventKind::Any),
+        );
+        let pending = pending.lock().unwrap();
+        assert!(pending.overflow, "无路径的 Any 仍按全量刷新处理");
     }
 }
