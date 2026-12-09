@@ -1726,6 +1726,19 @@ fn record_app_update_version(conn: &Connection, version: &str, sent: bool) -> Ap
     store_state(conn, APP_UPDATE_STATE_KEY, version)
 }
 
+/// 项目级「Wiki 更新通知」开关(未登记项目按开启处理,保持既有行为)。
+/// 与 `wiki_auto_update` 相互独立:那个决定要不要自动更新,这个只决定要不要推送。
+pub(crate) fn project_wiki_notify_enabled(db: &Db, project_path: &str) -> bool {
+    let clean = crate::path_util::clean_str(project_path);
+    let conn = db.0.lock().unwrap();
+    conn.query_row(
+        "SELECT notify_wiki_update FROM projects WHERE archived_at IS NULL AND path = ?1",
+        rusqlite::params![clean],
+        |row| row.get::<_, bool>(0),
+    )
+    .unwrap_or(true)
+}
+
 /// Wiki 自动增量更新完成后派发通知(无更新页调用方不应调用,这里再兜一次底)
 pub(crate) async fn notify_wiki_update(app: &AppHandle, project_name: &str, pages: &[String]) {
     if pages.is_empty() {

@@ -266,9 +266,19 @@
   color: var(--foreground);
 }
 
+/* 键盘焦点环:页签与分段控件统一走这一条,不逐组件打补丁。
+   - 选中态是 --tab-active-surface 填充 + 1px 内描边环,焦点环是 2px 的 --ring 内描边,
+     形状与颜色都能区分「选中 ≠ 聚焦」(焦点环 vs 选中填充对比度四种组合均 ≥3.4:1,见守卫);
+   - 内描边(负 offset)而非外投影/外描边:标题栏 tab 条与 .segmented-control 都是
+     overflow 裁剪容器,画在元素外的环会被切掉;
+   - 只在 :focus-visible 生效:Chromium 不把指针点击判定为 focus-visible,
+     所以鼠标点页签不会突现轮廓;键盘 Tab / 方向键一定命中;
+   - 颜色只取主题令牌 --ring,不新增颜色,也不改各皮肤的选中态取值。 */
 :is([data-theme="glassmorphism"], [data-theme="glass-pro"])
-  .segmented-control
-  > :is([aria-pressed], [aria-selected]):focus-visible {
+  :is(
+    [role="tab"],
+    .segmented-control > :is([aria-pressed], [aria-selected], [data-active])
+  ):focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -3px;
 }
@@ -368,12 +378,4 @@
   :is([data-theme="glassmorphism"], [data-theme="glass-pro"]) .chat-fab {
     transition: none;
   }
-}
-
-/* 资源库 tablist:选中态本身即焦点指示(方向键直接改选中),显式 tabindex 会使
-   Chromium 在鼠标点击时也命中 focus-visible,产生突兀的裁剪轮廓,此处移除。 */
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
-  .segmented-control
-  > [role="tab"]:focus-visible {
-  outline: none;
 }

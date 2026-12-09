@@ -22,7 +22,7 @@ export function loadWiki(projectPath: string): Promise<WikiData | null> {
   return cmd<WikiData | null>("load_wiki", { projectPath });
 }
 
-/** 项目是否已有 wiki 数据目录(删除项目时联动询问是否一并清理) */
+/** 项目是否已有 wiki 数据(除生成配置 config.json 之外还有内容;归档/删除时决定是否提供联动清理) */
 export function hasWiki(projectPath: string): Promise<boolean> {
   return cmd<boolean>("has_wiki", { projectPath });
 }

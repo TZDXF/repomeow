@@ -2,12 +2,20 @@
 import { onCliDataChanged } from "@/lib/cli-sync";
 import { DropdownMenuContent, PopoverContent } from "@/components/common/project-floating-content";
 import Dialog from "@/components/common/ProjectDialog.vue";
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch, type Component } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { Check, ChevronDown, FolderOpen, FolderGit2, KeyRound, Loader2 } from "@lucide/vue";
+import {
+  Check,
+  ChevronDown,
+  FolderOpen,
+  FolderGit2,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+} from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,12 +37,10 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import {
-  getGhCliStatus,
   listAccountRepos,
   listGitAccounts,
   listProjectRemoteUrls,
   normalizeRemoteUrl,
-  type GhCliStatus,
   type GitAccount,
   type RemoteRepo,
 } from "@/lib/accounts";
@@ -43,15 +49,29 @@ import {
   ghCliAccountFromStatus,
   ghStatusDetail,
   ghStatusHint,
+  ghStatusStaleInfo,
 } from "@/lib/gh-cli";
-import { formatIsoDate } from "@/lib/format";
+import { formatIsoDate, formatLocalDateTime } from "@/lib/format";
+import { useGhCliStore } from "@/stores/gh-cli";
 import { useProjectsStore } from "@/stores/projects";
 import { useSettingsStore } from "@/stores/settings";
 import { baseName, cleanPath, joinPath, splitDirName } from "@/lib/path";
 
+type AddMode = "local" | "clone" | "account";
+
+/** 顶部三个添加方式的页签数据:顺序即方向键的遍历顺序,id 同时用作页签/面板的 DOM id 后缀 */
+const MODES: readonly { id: AddMode; icon: Component; labelKey: string }[] = [
+  { id: "local", icon: FolderOpen, labelKey: "projects.add.modeLocal" },
+  { id: "clone", icon: FolderGit2, labelKey: "projects.add.modeClone" },
+  { id: "account", icon: KeyRound, labelKey: "projects.add.modeAccount" },
+];
+
 const { t } = useI18n(),
   store = useProjectsStore(),
   settingsStore = useSettingsStore(),
+  // gh 状态与「设置 → 账号绑定」共用同一份 store:重新打开弹窗不重复探测,
+  // 超时/失败时沿用上次成功结果,加载期不渲染「尚未探测」这类误导态
+  ghStore = useGhCliStore(),
   router = useRouter(),
   // 上一次添加项目用的存放位置,存 localStorage,作为下次的默认值
   LAST_LOCATION_KEY = "repomeow:last-add-location";
@@ -73,8 +93,12 @@ function parentPathOf(p: string): string {
   return parent === "\\" || parent === "/" ? "" : parent;
 }
 
+function probedAtLabel(ms: number): string {
+  return ms > 0 ? formatLocalDateTime(Math.floor(ms / 1000)) : "";
+}
+
 const visible = ref(false),
-  mode = ref<"local" | "clone" | "account">("local"),
+  mode = ref<AddMode>("local"),
   // 本地目录模式
   path = ref(""),
   name = ref(""),
@@ -102,10 +126,10 @@ const cloneDescription = ref(""),
   repos = ref<RemoteRepo[]>([]),
   reposLoading = ref(false),
   reposError = ref(""),
-  // gh 探测状态:启用 gh 时未安装 / 未登录 / 调用失败各有独立提示,不再只显示空列表
-  ghStatus = ref<GhCliStatus | null>(null),
-  ghHint = computed(() => ghStatusHint(ghStatus.value)),
-  ghDetail = computed(() => ghStatusDetail(ghStatus.value)),
+  // gh 探测状态:未安装 / 未登录 / 调用失败 / 探测超时各有独立提示,不再只显示空列表
+  ghHint = computed(() => ghStatusHint(ghStore.status)),
+  ghDetail = computed(() => ghStatusDetail(ghStore.status)),
+  ghStale = computed(() => ghStatusStaleInfo(ghStore.status)),
   repoSearch = ref(""),
   selectedOwner = ref(""),
   ownerPickerOpen = ref(false),
@@ -151,14 +175,18 @@ async function ensureAccountsLoaded() {
   }
   accountsLoading.value = true;
   try {
-    const [accs, remoteUrls] = await Promise.all([listGitAccounts(), listProjectRemoteUrls()]),
-      // 设置页启用 GitHub CLI 集成时才探测 gh:状态探测给出可读失败态,
-      // 仅 state=available 才并入虚拟账号(其 id 固定为 0,仓库/克隆沿用同一份登录信息)
-      status = settingsStore.enableGhCli ? await getGhCliStatus().catch(() => null) : null,
-      ghAccount = settingsStore.enableGhCli
-        ? ghCliAccountFromStatus(status, GH_CLI_ACCOUNT_ID)
-        : null;
-    ghStatus.value = status;
+    const [accs, remoteUrls] = await Promise.all([listGitAccounts(), listProjectRemoteUrls()]);
+    // 设置页启用 GitHub CLI 集成时才探测 gh:状态探测给出可读失败态;
+    // ensure() 读共用 store 的缓存,重新打开弹窗不会重新拉起 gh
+    if (settingsStore.enableGhCli) {
+      await ghStore.ensure();
+    }
+    // 账号行一律从 store 读(不取 ensure() 的返回值):探测命令本身失败时 store 会保留
+    // 上次可用结果,若按返回值判定就会静默把「GitHub CLI」从下拉里去掉,与设置页不一致。
+    // 仅 state=available 才并入虚拟账号(其 id 固定为 0,仓库/克隆沿用同一份登录信息)
+    const ghAccount = settingsStore.enableGhCli
+      ? ghCliAccountFromStatus(ghStore.status, GH_CLI_ACCOUNT_ID)
+      : null;
     accounts.value = ghAccount ? [...accs, ghAccount] : accs;
     addedRemotes.value = new Set(remoteUrls.map(normalizeRemoteUrl));
     if (accounts.value.length > 0 && selectedAccountId.value == null) {
@@ -177,6 +205,7 @@ onCliDataChanged(["account", "project"], async () => {
     return;
   }
   accountsLoaded.value = false;
+  // 账号数据被外部 CLI 改过:gh 状态本身不受影响,仍走共用缓存(不强制重探)
   await ensureAccountsLoaded();
   if (
     selectedAccountId.value != null &&
@@ -399,7 +428,7 @@ watch(visible, (open_) => {
 });
 
 /** 顶部模式切换;手动切出克隆模式时丢弃「账号仓库」带入的凭据与简介 */
-function switchMode(m: "local" | "clone" | "account") {
+function switchMode(m: AddMode) {
   mode.value = m;
   if (m !== "clone") {
     cloneAccountId = undefined;
@@ -408,6 +437,30 @@ function switchMode(m: "local" | "clone" | "account") {
   if (m === "account") {
     ensureAccountsLoaded();
   }
+}
+
+/**
+ * 页签键盘导航:方向键左右循环,Home/End 直达首尾;选中即切换(自动激活),
+ * 切换后把焦点交给新页签,roving tabindex 只在选中项上留 0。
+ */
+function onModeTablistKeydown(event: KeyboardEvent) {
+  const last = MODES.length - 1,
+    current = MODES.findIndex((m) => m.id === mode.value);
+  let next: number;
+  if (event.key === "ArrowRight") {
+    next = (current + 1) % MODES.length;
+  } else if (event.key === "ArrowLeft") {
+    next = (current + last) % MODES.length;
+  } else if (event.key === "Home") {
+    next = 0;
+  } else if (event.key === "End") {
+    next = last;
+  } else {
+    return;
+  }
+  event.preventDefault();
+  switchMode(MODES[next].id);
+  void nextTick(() => document.getElementById(`add-project-tab-${MODES[next].id}`)?.focus());
 }
 </script>
 
@@ -430,46 +483,46 @@ function switchMode(m: "local" | "clone" | "account") {
         </DialogDescription>
       </DialogHeader>
 
-      <div class="flex gap-1 rounded-md border p-1">
+      <div
+        role="tablist"
+        :aria-label="t('projects.add.modeTabsLabel')"
+        class="segmented-control flex items-center gap-0.5 rounded-md border p-0.5"
+        @keydown="onModeTablistKeydown"
+      >
+        <!-- 只有选中的面板会渲染(v-if/v-else-if),未选中页签不给 aria-controls,避免指向不存在的 id -->
         <Button
+          v-for="m in MODES"
+          :id="`add-project-tab-${m.id}`"
+          :key="m.id"
           type="button"
+          role="tab"
           variant="ghost"
           size="sm"
-          class="h-7 flex-1 gap-1.5"
-          :class="mode === 'local' && 'bg-accent'"
+          class="h-7 min-w-0 flex-1 gap-1.5"
+          :class="
+            mode === m.id
+              ? 'bg-accent font-medium text-accent-foreground hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent dark:hover:text-accent-foreground'
+              : 'text-muted-foreground hover:text-foreground'
+          "
+          :aria-selected="mode === m.id"
+          :aria-controls="mode === m.id ? `add-project-panel-${m.id}` : undefined"
+          :tabindex="mode === m.id ? 0 : -1"
           :disabled="cloning"
-          @click="switchMode('local')"
+          @click="switchMode(m.id)"
         >
-          <FolderOpen class="h-3.5 w-3.5" />
-          {{ t("projects.add.modeLocal") }}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          class="h-7 flex-1 gap-1.5"
-          :class="mode === 'clone' && 'bg-accent'"
-          :disabled="cloning"
-          @click="switchMode('clone')"
-        >
-          <FolderGit2 class="h-3.5 w-3.5" />
-          {{ t("projects.add.modeClone") }}
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          class="h-7 flex-1 gap-1.5"
-          :class="mode === 'account' && 'bg-accent'"
-          :disabled="cloning"
-          @click="switchMode('account')"
-        >
-          <KeyRound class="h-3.5 w-3.5" />
-          {{ t("projects.add.modeAccount") }}
+          <component :is="m.icon" class="h-3.5 w-3.5" />
+          {{ t(m.labelKey) }}
         </Button>
       </div>
 
-      <form v-if="mode === 'local'" class="flex flex-col gap-4" @submit.prevent="submit">
+      <form
+        v-if="mode === 'local'"
+        id="add-project-panel-local"
+        role="tabpanel"
+        aria-labelledby="add-project-tab-local"
+        class="flex flex-col gap-4"
+        @submit.prevent="submit"
+      >
         <div class="flex flex-col gap-1.5">
           <label class="text-sm font-medium">{{ t("projects.add.pathLabel") }}</label>
           <div class="flex gap-2">
@@ -496,22 +549,56 @@ function switchMode(m: "local" | "clone" | "account") {
         </DialogFooter>
       </form>
 
-      <div v-else-if="mode === 'account'" class="flex min-w-0 flex-col gap-3">
-        <!-- gh 已启用但不可用:未安装 / 未登录 / 调用失败分别给可读提示,不显示成空仓库列表 -->
+      <div
+        v-else-if="mode === 'account'"
+        id="add-project-panel-account"
+        role="tabpanel"
+        aria-labelledby="add-project-tab-account"
+        class="flex min-w-0 flex-col gap-3"
+      >
+        <!-- gh 已启用且已知状态:不可用(未安装/未登录/调用失败/探测超时)或沿用上次成功结果时,
+             给出可读提示 + 就地「重新探测」入口(两类情况共用同一块;不可用时也不再显示成空仓库列表) -->
         <div
-          v-if="settingsStore.enableGhCli && ghHint"
+          v-if="settingsStore.enableGhCli && ghStore.status && (ghHint || ghStale)"
           class="flex flex-col gap-1 rounded-md border border-dashed px-3 py-2.5"
         >
           <p
+            v-if="ghHint"
             role="alert"
             class="text-sm font-medium"
             :class="ghHint.tone === 'error' ? 'text-destructive' : 'text-amber-600'"
           >
             {{ t(ghHint.titleKey) }}
           </p>
-          <p class="text-xs text-muted-foreground">{{ t(ghHint.hintKey) }}</p>
+          <p v-if="ghHint" class="text-xs text-muted-foreground">{{ t(ghHint.hintKey) }}</p>
           <p v-if="ghDetail" class="text-xs break-all text-muted-foreground">{{ ghDetail }}</p>
+          <p v-if="ghStale" class="text-xs break-all text-muted-foreground">
+            {{
+              t("settings.accounts.ghStaleNote", {
+                time: probedAtLabel(ghStale.probedAtMs),
+                reason: ghStale.reason || t("settings.accounts.ghTimeout"),
+              })
+            }}
+          </p>
+          <Button
+            variant="ghost"
+            size="sm"
+            class="mt-0.5 h-7 w-fit gap-1.5"
+            :disabled="ghStore.loading"
+            @click="ghStore.refresh()"
+          >
+            <RefreshCw class="h-3 w-3" :class="ghStore.loading && 'animate-spin'" />
+            {{ t("settings.accounts.ghRefresh") }}
+          </Button>
         </div>
+        <!-- 探测命令本身失败(后端异常):给出原因,不把失败伪装成「没有账号」 -->
+        <p
+          v-if="settingsStore.enableGhCli && ghStore.error"
+          role="alert"
+          class="rounded-md border border-destructive/40 px-3 py-2.5 text-xs break-all text-destructive"
+        >
+          {{ ghStore.error }}
+        </p>
         <div
           v-if="accountsLoading"
           class="flex items-center justify-center gap-2 rounded-md border border-dashed px-3 py-6 text-sm text-muted-foreground"
@@ -677,7 +764,14 @@ function switchMode(m: "local" | "clone" | "account") {
         </template>
       </div>
 
-      <form v-else class="flex flex-col gap-4" @submit.prevent="submitClone">
+      <form
+        v-else-if="mode === 'clone'"
+        id="add-project-panel-clone"
+        role="tabpanel"
+        aria-labelledby="add-project-tab-clone"
+        class="flex flex-col gap-4"
+        @submit.prevent="submitClone"
+      >
         <div class="flex flex-col gap-1.5">
           <label class="text-sm font-medium">{{ t("projects.add.urlLabel") }}</label>
           <Input

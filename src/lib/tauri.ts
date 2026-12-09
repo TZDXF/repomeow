@@ -53,6 +53,9 @@ const GENERIC_DETAIL_CODES = new Set([
   "terminal_spawn_failed",
   // 通知渠道:文案只有「通知发送失败」,message 里的飞书业务码 / HTTP 状态是排障关键
   "notify_send_failed",
+  // SQLite 层错误:文案只有一句「数据库错误」,message 里的 `no such column: options`
+  // 之类原始错误才是排障关键(通知渠道加载失败即由此定位)
+  "db_error",
   // GitHub CLI:i18n 文案只有「gh 调用失败 / 返回内容无法解析」,
   // message 里带退出码与 stderr 尾部(账号仓库列表加载失败时尤其需要)
   "gh_cli_command_failed",

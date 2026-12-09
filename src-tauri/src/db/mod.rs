@@ -89,6 +89,17 @@ mod tests {
         false
     }
 
+    /// 停在「014/015 已全部应用、016 未应用」的库(真实 v15)
+    fn conn_at_version_15() -> Connection {
+        let conn = legacy_conn_at_version_13();
+        conn.execute_batch(include_str!("../../migrations/014_notify_channel_options.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../../migrations/015_report_authors.sql"))
+            .unwrap();
+        conn.pragma_update(None, "user_version", 15).unwrap();
+        conn
+    }
+
     fn assert_report_author_columns(conn: &Connection) {
         for (table, column) in [
             ("report_history", "authors"),
@@ -155,6 +166,73 @@ mod tests {
     }
 
     #[test]
+    fn migration_016_adds_project_notify_flags_default_on() {
+        // 存量项目行:升级后默认仍推送(不因新列而被静默掉通知)
+        let conn = conn_at_version_15();
+        conn.execute(
+            "INSERT INTO projects (path, name, description, created_at, updated_at)
+             VALUES ('/repo/demo', 'demo', '', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        migrations::run(&conn).expect("存量库应升级到包含通知开关的版本");
+        assert!(has_column(&conn, "projects", "notify_git_update"));
+        assert!(has_column(&conn, "projects", "notify_wiki_update"));
+        let (git_notify, wiki_notify): (bool, bool) = conn
+            .query_row(
+                "SELECT notify_git_update, notify_wiki_update FROM projects WHERE name = 'demo'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(git_notify, "存量项目的代码更新通知应为默认开启");
+        assert!(wiki_notify, "存量项目的 Wiki 更新通知应为默认开启");
+        migrations::run(&conn).expect("升级后再次启动仍应幂等");
+    }
+
+    #[test]
+    fn migration_016_recovers_from_interrupted_add_column() {
+        // 两条 ADD COLUMN 之间中断:首列已落库,版本仍停在 15。
+        // 整段 execute_batch 重跑会因 notify_git_update 已存在而报错,
+        // 按列补齐必须只补缺的那一列并正常升到最新版本。
+        let conn = conn_at_version_15();
+        conn.execute_batch(
+            "ALTER TABLE projects ADD COLUMN notify_git_update INTEGER NOT NULL DEFAULT 1",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 15).unwrap();
+
+        migrations::run(&conn).expect("半完成 016 应补齐缺失列而不是重复 ADD COLUMN");
+        assert!(has_column(&conn, "projects", "notify_git_update"));
+        assert!(has_column(&conn, "projects", "notify_wiki_update"));
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            migrations::LATEST_VERSION
+        );
+        migrations::run(&conn).expect("补齐后再启动仍应幂等");
+    }
+
+    #[test]
+    fn migration_016_tolerates_complete_columns_at_v15() {
+        // 第二列也写完但版本号没来得及更新(或库被旧版本回退):两列都在,
+        // 重跑不得因「duplicate column name」panic。
+        let conn = conn_at_version_15();
+        conn.execute_batch(
+            "ALTER TABLE projects ADD COLUMN notify_git_update INTEGER NOT NULL DEFAULT 1;
+             ALTER TABLE projects ADD COLUMN notify_wiki_update INTEGER NOT NULL DEFAULT 1;",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 15).unwrap();
+
+        migrations::run(&conn).expect("两列已存在时重跑应无冲突地升级到最新版本");
+        assert!(has_column(&conn, "projects", "notify_git_update"));
+        assert!(has_column(&conn, "projects", "notify_wiki_update"));
+        migrations::run(&conn).expect("升级后再次启动仍应幂等");
+    }
+
+    #[test]
     fn migration_015_repairs_complete_interim_v14_state() {
         // 开发期 015 曾编号为 014:列已经全部写完,但版本停在 14。
         let conn = legacy_conn_at_version_13();
@@ -175,6 +253,134 @@ mod tests {
         );
         assert_report_author_columns(&conn);
         migrations::run(&conn).expect("升级后再次启动仍应幂等");
+    }
+
+    /// 停在「015 曾编号为 014」的中间态:user_version = 14、报告作者列已写入,
+    /// 但已发布的 `014_notify_channel_options` 从未执行(notify_channels 缺 options 列)。
+    /// 真实用户库就是这个状态(见 TZD-224)。
+    fn conn_at_interim_v14_without_notify_options() -> Connection {
+        let conn = legacy_conn_at_version_13();
+        conn.execute_batch(
+            "ALTER TABLE report_history ADD COLUMN authors TEXT NOT NULL DEFAULT '';
+             ALTER TABLE report_history ADD COLUMN split_by_author INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE report_schedules ADD COLUMN authors TEXT NOT NULL DEFAULT '';
+             ALTER TABLE report_schedules ADD COLUMN split_by_author INTEGER NOT NULL DEFAULT 0;",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 14).unwrap();
+        conn
+    }
+
+    #[test]
+    fn migration_014_repairs_interim_v14_without_notify_options() {
+        // 根因:中间态 014(报告作者)把版本号推到 14 后,`if version < 14` 分支再也
+        // 不会执行,014_notify_channel_options 永久被跳过 ⇒ 读取渠道列表时
+        // list_channels 的 SELECT 里 options 列不存在,设置页报「通知渠道加载失败」。
+        let conn = conn_at_interim_v14_without_notify_options();
+        assert!(!has_column(&conn, "notify_channels", "options"));
+        conn.execute(
+            "INSERT INTO notify_channels (id, name, kind, webhook_url, secret, enabled, events,
+                 created_at, updated_at)
+             VALUES ('c1', 'demo', 'feishu', 'https://open.feishu.cn/open-apis/bot/v2/hook/abc', '', 1, '[]', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        migrations::run(&conn).expect("缺 options 列的库应被补齐而不是继续跳过 014");
+
+        assert!(has_column(&conn, "notify_channels", "options"));
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            migrations::LATEST_VERSION
+        );
+        // 命令层回归:修复后 list_channels 必须能读到存量渠道(空 options)
+        let channels = crate::commands::notify::list_channels(&conn).expect("渠道列表应可读取");
+        assert_eq!(channels.len(), 1);
+        assert_eq!(channels[0].0.id, "c1");
+        assert!(channels[0].0.options.is_empty());
+        migrations::run(&conn).expect("补齐后再启动仍应幂等");
+    }
+
+    #[test]
+    fn migration_014_repairs_v15_reported_by_tzd224() {
+        // 真实上报库的状态:中间态之后又被 v0.2.28 推到 15(报告作者迁移),
+        // options 依旧缺失 —— 只看版本号会认为「14 早就执行过」。
+        let conn = conn_at_interim_v14_without_notify_options();
+        conn.pragma_update(None, "user_version", 15).unwrap();
+
+        migrations::run(&conn).expect("v15 且缺 options 列的库应被补齐");
+
+        assert!(has_column(&conn, "notify_channels", "options"));
+        assert!(has_column(&conn, "projects", "notify_git_update"));
+        assert!(has_column(&conn, "projects", "notify_wiki_update"));
+        assert_report_author_columns(&conn);
+        crate::commands::notify::list_channels(&conn).expect("渠道列表应可读取");
+        migrations::run(&conn).expect("补齐后再启动仍应幂等");
+    }
+
+    #[test]
+    fn migration_013_recreates_missing_notify_tables_at_v15() {
+        // 版本号被外部推到 15、而通知表整体缺失的库:启动不能因此失败,
+        // 013 全是 IF NOT EXISTS,重跑安全;建表后 options 列也要补上。
+        let conn = legacy_conn_at_version_13();
+        conn.execute_batch(
+            "DROP TABLE notify_channels; DROP TABLE notify_log; DROP TABLE notify_state;",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 15).unwrap();
+
+        migrations::run(&conn).expect("缺表的库应被补建而不是启动失败");
+
+        for table in ["notify_channels", "notify_log", "notify_state"] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?1",
+                    [table],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "表 {table} 应被补建");
+        }
+        assert!(has_column(&conn, "notify_channels", "options"));
+        crate::commands::notify::list_channels(&conn).expect("渠道列表应可读取");
+        migrations::run(&conn).expect("补齐后再启动仍应幂等");
+    }
+
+    #[test]
+    fn migration_notify_failure_degrades_instead_of_blocking_startup() {
+        // TZD-227 人工决定:通知侧迁移失败降级 —— 应用照常启动(版本号继续推进),
+        // 坏掉的通知 schema 由通知页自己报错。
+        // 用同名 VIEW 占住 `notify_channels`:013 的 CREATE TABLE IF NOT EXISTS 会静默
+        // 跳过,`ensure_column` 的 ALTER TABLE 作用在 VIEW 上必然失败。
+        let conn = legacy_conn_at_version_13();
+        conn.execute_batch(
+            "DROP TABLE notify_channels;
+             CREATE TABLE broken_channels (
+                 id TEXT, name TEXT, kind TEXT, webhook_url TEXT, secret TEXT,
+                 enabled INTEGER, events TEXT, created_at INTEGER, updated_at INTEGER
+             );
+             CREATE VIEW notify_channels AS SELECT * FROM broken_channels;",
+        )
+        .unwrap();
+
+        migrations::run(&conn).expect("通知侧迁移失败不能让启动失败");
+
+        // 版本号仍要推进到最新,否则每次启动都停在同一处
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            migrations::LATEST_VERSION
+        );
+        // 通知页拿到可定位的原始错误(前端把 message 带进 toast)
+        let error = crate::commands::notify::list_channels(&conn)
+            .expect_err("坏掉的通知 schema 应由通知页报错");
+        assert!(
+            error.to_string().contains("options"),
+            "错误应指出缺列: {error}"
+        );
+        // 自愈每次启动都会重试一次,仍失败也不能挡住启动
+        migrations::run(&conn).expect("降级后再次启动仍应成功");
     }
 
     #[test]

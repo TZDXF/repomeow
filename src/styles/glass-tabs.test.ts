@@ -8,7 +8,8 @@ import { describe, expect, it } from "vitest";
 // 1) 令牌亮/暗各有一套,且落在两种玻璃皮肤作用域内;
 // 2) 统一激活规则同时覆盖 ARIA 页签、分段控件与 data-tab-active 挂点;
 // 3) 两种主题 × 亮/暗四种组合,普通态与悬停态的「文字 vs 填充」对比度均 ≥ 4.5:1;
-// 4) 悬停不换底:只加强描边环与内高光,否则对比度会被拉低(见下方注释)。
+// 4) 悬停不换底:只加强描边环与内高光,否则对比度会被拉低(见下方注释);
+// 5) 键盘焦点环与选中态互不吞没:页签/分段控件共用一条 :focus-visible 规则,不再整段关掉描边。
 const glassCss = readFileSync(new URL("./glassmorphism.css", import.meta.url), "utf8"),
   glassProCss = readFileSync(new URL("./glass-pro.css", import.meta.url), "utf8");
 
@@ -274,5 +275,93 @@ describe("玻璃主题 Tab 激活态", () => {
         expect(vars.has(token), `${label} 缺少 ${token}`).toBe(true);
       }
     }
+  });
+});
+
+// 焦点环取值需要「亮/暗各一套」的完整令牌快照:暗色块只覆盖部分令牌(如 --ring 沿用亮色块),
+// 因此暗色组合要按真实层叠把亮色块垫在下面。
+const focusVars = {
+  "玻璃拟态 亮": declarations(tokenBlocks(glassCss, '[data-theme="glassmorphism"]', false)),
+  "玻璃拟态 暗": declarations([
+    ...tokenBlocks(glassCss, '[data-theme="glassmorphism"]', false),
+    ...tokenBlocks(glassCss, '[data-theme="glassmorphism"]', true),
+  ]),
+  "玻璃拟态 Pro 亮": declarations([
+    ...tokenBlocks(glassCss, '[data-theme="glass-pro"]', false),
+    ...tokenBlocks(glassProCss, '[data-theme="glass-pro"]', false),
+  ]),
+  "玻璃拟态 Pro 暗": declarations([
+    ...tokenBlocks(glassCss, '[data-theme="glass-pro"]', false),
+    ...tokenBlocks(glassCss, '[data-theme="glass-pro"]', true),
+    ...tokenBlocks(glassProCss, '[data-theme="glass-pro"]', false),
+    ...tokenBlocks(glassProCss, '[data-theme="glass-pro"]', true),
+  ]),
+};
+
+/** 去掉注释后按块抽规则,避免注释里的选择器文本/花括号干扰匹配 */
+function rules(css: string) {
+  return [
+    ...css.replace(/\/\*[^]*?\*\//g, "").matchAll(/(?<selector>[^{}]+)\{(?<body>[^{}]*)\}/g),
+  ].map(({ groups }) => ({ selector: groups!.selector!.trim(), body: groups!.body!.trim() }));
+}
+
+describe("玻璃主题页签/分段控件键盘焦点环", () => {
+  it("玻璃作用域内共用一条 :focus-visible 规则,同时覆盖 ARIA 页签与分段控件", () => {
+    for (const css of [glassCss, glassProCss]) {
+      // 旧实现在 .segmented-control 下按 role=tab 关掉了整条描边,焦点环因此不可见
+      expect(css).not.toMatch(/outline:\s*none/);
+      expect(css).not.toMatch(/outline-style:\s*none/);
+    }
+
+    const rule = rules(glassCss).find(
+      ({ selector }) => selector.includes(":focus-visible") && selector.includes('[role="tab"]'),
+    );
+    expect(rule, "缺少覆盖页签的 :focus-visible 规则").toBeTruthy();
+    // 皮肤作用域:只改两种玻璃皮肤,不波及 default / island / pixel
+    expect(rule!.selector).toMatch(
+      /^:is\([^)]*\[data-theme="glassmorphism"\][^)]*\[data-theme="glass-pro"\]\)/,
+    );
+    // 同一条规则既覆盖页签,也覆盖分段控件(含只有 data-active 的原生按钮)
+    expect(rule!.selector).toMatch(/\.segmented-control\s*>\s*:is\(/);
+    expect(rule!.selector).toMatch(/\[aria-pressed\]/);
+    expect(rule!.selector).toMatch(/\[aria-selected\]/);
+    expect(rule!.selector).toMatch(/\[data-active\]/);
+    // 内描边而非外描边:页签条与分段控件都是 overflow 裁剪容器,画在外面的环会被切掉
+    expect(rule!.body).toMatch(/outline:\s*2px solid var\(--ring\)/);
+    expect(rule!.body).toMatch(/outline-offset:\s*-3px/);
+  });
+
+  it("焦点环只用主题令牌,不新增颜色值", () => {
+    const rule = rules(glassCss).find(
+      ({ selector }) => selector.includes(":focus-visible") && selector.includes('[role="tab"]'),
+    );
+    expect(rule, "缺少覆盖页签的 :focus-visible 规则").toBeTruthy();
+    expect(rule!.body).not.toMatch(/#[0-9a-f]{3,8}|rgb\(|hsl\(|oklch\(|color-mix\(/i);
+  });
+
+  it("焦点环与选中填充的对比度 ≥ 3:1(选中 ≠ 聚焦仍可辨)", () => {
+    // WCAG 2.4.11 非文本对比度:焦点指示与相邻色的对比度不低于 3:1
+    for (const [label, vars] of Object.entries(focusVars)) {
+      const known = new Map<string, number[]>(),
+        ring = resolve(vars.get("--ring")!, vars, known),
+        surface = resolve(vars.get("--tab-active-surface")!, vars, known),
+        ratio = contrast(ring, surface);
+      expect(ratio, `${label} 焦点环 vs 选中填充 ${ratio.toFixed(2)}:1`).toBeGreaterThanOrEqual(3);
+    }
+  });
+
+  it("焦点环与选中态的 1px 内环在形状上可区分", () => {
+    const rule = rules(glassCss).find(
+      ({ selector }) => selector.includes(":focus-visible") && selector.includes('[role="tab"]'),
+    );
+    expect(rule, "缺少覆盖页签的 :focus-visible 规则").toBeTruthy();
+    const activeRule = rules(glassCss).find(({ body }) =>
+      body.includes("var(--tab-active-surface)"),
+    );
+    expect(activeRule, "缺少选中态规则").toBeTruthy();
+    expect(activeRule!.body).toMatch(/inset 0 0 0 1px var\(--tab-active-ring\)/);
+    // 选中态靠 1px 内环 + 填充,焦点环是 2px 的 --ring,两者不会互相遮盖
+    expect(rule!.body).toMatch(/2px solid var\(--ring\)/);
+    expect(activeRule!.body).not.toMatch(/var\(--ring\)/);
   });
 });

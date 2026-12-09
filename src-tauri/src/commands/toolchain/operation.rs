@@ -40,10 +40,9 @@ pub(super) fn caps_for(
         // 装/卸不走这里 —— 装 brew 是官方安装脚本的事,卸 brew 会连带卸掉用户
         // 用它装的全部工具,不该由本应用触发。
         // `can_update` 只在已检出时开:`brew update` 需要真实可执行文件。
-        // 刻意不给 `check_toolchain_update` 加 brew 自己的通道 ——
-        // `brew outdated` 判的是「已装的 formulae 有没有新版本」,不是 brew 自身,
-        // 两者混在一起会让「已是最新」的语义失真。所以这里恒走 `unknown`,
-        // 前端保留下手动「更新」按钮(点击即执行),不伪造远端结论。
+        // brew 自身的「有没有新版本」走 `remote_latest`(读 brew 仓库的发行 tag),
+        // 不用 `brew outdated` —— 后者判的是「已装的 formulae 有没有新版本」。
+        // 两者语义不同,混用会让「已是最新」指向错的对象。
         "brew" => ToolchainCaps {
             can_install: false,
             can_update: found,

@@ -166,6 +166,7 @@ export default {
     gh_cli_not_logged_in:
       "gh was found but is not logged in (or its token expired). Run gh auth login in a terminal",
     gh_cli_command_failed: "gh call failed",
+    gh_cli_timeout: "gh probe timed out",
     gh_cli_output_parse_failed: "gh returned content that could not be parsed",
     gh_cli_incomplete_credentials: "GitHub CLI (gh) returned incomplete credentials",
     gh_cli_detect_failed: "Failed to detect GitHub CLI",
@@ -548,6 +549,7 @@ export default {
       nameLabel: "Project name",
       namePlaceholder: "Enter project name",
       added: 'Project "{name}" added.',
+      modeTabsLabel: "Add method",
       modeLocal: "Local folder",
       modeClone: "Clone repository",
       cloneDescription: "Clone a remote Git repository locally and add it as a project",
@@ -629,6 +631,17 @@ export default {
       backToListShort: "Back to projects",
       viewOverview: "Run",
       viewAi: "AI",
+    },
+    notify: {
+      title: "Update notifications",
+      description: "Choose whether this project's changes are pushed to notification channels",
+      partiallyOff: "Some update notifications are off",
+      gitLabel: "Code update notification",
+      gitHint: "Push when update tracking pulls in new commits",
+      wikiLabel: "Wiki update notification",
+      wikiHint: "Push when an automatic wiki incremental update finishes",
+      channelHint:
+        'These switches only control pushing; they do not affect auto-pull or automatic wiki updates. Configure channels under "Settings → Notification channels".',
     },
   },
   git: {
@@ -1258,6 +1271,7 @@ export default {
     delete: "Delete channel",
     deleteConfirm: "Delete this notification channel?",
     empty: "No notification channels yet",
+    loadFailedHint: "Failed to load; existing channels are not shown (see the toast)",
     nameLabel: "Channel name",
     namePlaceholder: "Optional, falls back to the channel type name",
     kindLabel: "Channel type",
@@ -1874,6 +1888,14 @@ export default {
         updateTo: "Update to {version}",
         upToDate: "Up to date",
         alreadyLatest: "{name} is already up to date",
+        updateAvailable: "Update available",
+        updateAvailableRange: "Update available {current} → {latest}",
+        updateAvailableHint:
+          "A newer upstream version exists; this install source has no one-click update, upgrade from the version section or a terminal",
+        updateCheckFailed: "Check failed",
+        updateCheckFailedHint:
+          "Could not reach the remote version (network/timeout/no public endpoint); this does not mean it is up to date",
+        retryCheck: "Retry",
         uninstall: "Uninstall",
         managedByRustup: "Managed by rustup",
         nodeVersionsLabel: "Node versions:",
@@ -1984,22 +2006,6 @@ export default {
     about: {
       title: "About",
       description: "A local dev project manager",
-      productVersion: "OS version",
-      buildVersion: "Build",
-      machine: "Kernel arch",
-      arch: "arch reports",
-      /** Under Rosetta `arch` prints i386 (its own behaviour); say so, so it isn't read as a bug */
-      archRosettaNote:
-        "Under Rosetta `arch` prints i386 by its own behaviour; the process still runs x86_64. The kernel arch row is the reliable one.",
-      /** Non-Rosetta mismatch (Intel Macs also print i386): it is the command's legacy value */
-      archLegacyNote:
-        "`arch` printing i386 is its legacy BSD value — every x86_64 process does this, Rosetta or not. Trust the kernel arch row.",
-      /**
-       * Rosetta hint only shown when running translated: actionable (reinstall the
-       * native package), not just "performance is slower".
-       */
-      rosettaWarning:
-        "This process is running under Rosetta (kernel reports {machine}, not native arm64). Everything, including JDK installs, uses the x86_64 build and runs noticeably slower. Install an Apple Silicon (arm64) build of RepoMeow to get native performance.",
     },
     ai: {
       title: "AI integration",
@@ -2168,7 +2174,13 @@ export default {
       enableGhCliHint:
         'When enabled, a logged-in `gh` CLI appears as an account in the "Add Project → Account Repositories" dropdown.',
       ghUnknown: "gh status not probed yet",
+      ghPending: "Probing gh status…",
       ghRefresh: "Probe again",
+      ghTimeout: "Timed out probing gh status",
+      ghTimeoutHint:
+        "gh took longer than the wait limit (it may be verifying credentials over the network); a timed-out probe is retried once before it is reported (except the local version check). Click Probe again later — this does not mean gh is not installed",
+      ghStaleNote:
+        "This probe did not succeed; showing the last successful result ({time}): {reason}",
       ghLogin: "Signed-in account",
       ghOrganizations: "Organizations",
       ghOrganizationsEmpty: "(no organizations)",
@@ -2657,7 +2669,16 @@ export default {
         tags: "Tags",
         wiki: "Wiki update",
         tracking: "Tracking",
+        notifyGit: "Code notify",
+        notifyGitHint: "Whether tracking pulls that bring new commits are pushed",
+        notifyWiki: "Wiki notify",
+        notifyWikiHint: "Whether finished automatic wiki updates are pushed",
       },
+      notifyGitHint: "Toggle code update notifications for this project",
+      notifyWikiHint: "Toggle wiki update notifications for this project",
+      notifyChannelsTitle: "Notification channels",
+      notifyChannelsHint:
+        "Manage push channels (WeCom / DingTalk / Feishu / Telegram …) and what they subscribe to; without a channel the switches above push nowhere",
       noMatch: "No matching projects",
       empty: "No projects registered",
     },

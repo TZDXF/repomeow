@@ -148,6 +148,7 @@ export default {
     gh_cli_spawn_failed: "启动 gh 失败",
     gh_cli_not_logged_in: "已找到 gh，但当前未登录（或凭据已失效），请在终端执行 gh auth login",
     gh_cli_command_failed: "gh 调用失败",
+    gh_cli_timeout: "gh 探测超时",
     gh_cli_output_parse_failed: "gh 返回的内容无法解析",
     gh_cli_incomplete_credentials: "GitHub CLI（gh）返回的凭据不完整",
     gh_cli_detect_failed: "探测 GitHub CLI 失败",
@@ -517,6 +518,7 @@ export default {
       nameLabel: "项目名称",
       namePlaceholder: "输入项目名称",
       added: "已添加项目「{name}」",
+      modeTabsLabel: "添加方式",
       modeLocal: "本地目录",
       modeClone: "克隆仓库",
       cloneDescription: "从远程 Git 仓库克隆到本地并添加为项目",
@@ -594,6 +596,17 @@ export default {
       backToListShort: "返回项目列表",
       viewOverview: "执行",
       viewAi: "AI",
+    },
+    notify: {
+      title: "更新通知",
+      description: "控制该项目的变化是否推送到通知渠道",
+      partiallyOff: "更新通知有部分已关闭",
+      gitLabel: "代码更新通知",
+      gitHint: "跟踪更新拉取到新提交时推送",
+      wikiLabel: "Wiki 更新通知",
+      wikiHint: "Wiki 自动增量更新完成时推送",
+      channelHint:
+        "这两个开关只决定推送,不影响是否自动拉取或自动更新 Wiki;渠道本身在「设置 → 通知渠道」配置。",
     },
   },
   git: {
@@ -1202,6 +1215,7 @@ export default {
     delete: "删除渠道",
     deleteConfirm: "确认删除该通知渠道?",
     empty: "暂无通知渠道",
+    loadFailedHint: "加载失败,未展示已有渠道(原因见右上角提示)",
     nameLabel: "渠道名称",
     namePlaceholder: "可选,留空使用渠道类型的默认名称",
     kindLabel: "渠道类型",
@@ -1799,6 +1813,12 @@ export default {
         updateTo: "更新到 {version}",
         upToDate: "已是最新",
         alreadyLatest: "{name} 已是最新版本,无需更新",
+        updateAvailable: "有更新",
+        updateAvailableRange: "有更新 {current} → {latest}",
+        updateAvailableHint: "上游有新版本;该安装来源没有一键更新入口,可在版本区或终端里升级",
+        updateCheckFailed: "检测失败",
+        updateCheckFailedHint: "没能查到远端版本(网络/超时/该来源无公开查询接口),不代表已是最新",
+        retryCheck: "重试",
         uninstall: "卸载",
         managedByRustup: "随 rustup 管理",
         nodeVersionsLabel: "Node 版本:",
@@ -1896,22 +1916,6 @@ export default {
     about: {
       title: "关于",
       description: "本地开发项目管理中心",
-      productVersion: "系统版本",
-      buildVersion: "构建号",
-      machine: "内核架构",
-      arch: "arch 报告架构",
-      /** Rosetta 下 arch 报 i386(命令自身行为),这里说明清楚免得被当成假值 */
-      archRosettaNote:
-        "`arch` 在 Rosetta 下报 i386 属该命令自身行为,实际运行的仍是 x86_64;内核架构一行才是可靠取值。",
-      /** 非 Rosetta 的不一致(Intel Mac 上 arch 也报 i386):说明它是 BSD 遗留取值 */
-      archLegacyNote:
-        "`arch` 报 i386 是它的 BSD 遗留取值,任何 x86_64 进程都这样,与 Rosetta 无关;以内核架构一行为准。",
-      /**
-       * Rosetta 提示只用于「确证被翻译」:这里给出可执行的处置(换原生包),
-       * 而不是只说「性能会下降」。
-       */
-      rosettaWarning:
-        "当前进程运行在 Rosetta 下(内核架构 {machine},非原生 arm64),所有操作与 JDK 安装都只能使用 x86_64 版本,性能会明显下降。请下载标注 Apple Silicon / arm64 的安装包重装以恢复原生性能。",
     },
     ai: {
       title: "AI 接入",
@@ -2072,7 +2076,12 @@ export default {
       enableGhCli: "GitHub CLI (gh)",
       enableGhCliHint: "启用后,已登录的 gh 会作为账号出现在「添加项目 → 账号仓库」的账号下拉中",
       ghUnknown: "尚未探测 gh 状态",
+      ghPending: "正在探测 gh 状态…",
       ghRefresh: "重新探测",
+      ghTimeout: "探测 gh 状态超时",
+      ghTimeoutHint:
+        "gh 的响应超过了等待上限（可能正在联网校验凭据），超时会重试一次后再上报（本地版本探测除外）。稍后再点「重新探测」即可，不代表 gh 未安装",
+      ghStaleNote: "本次探测未成功，已沿用上次成功结果（{time}）：{reason}",
       ghLogin: "登录账号",
       ghOrganizations: "组织归属",
       ghOrganizationsEmpty: "（无组织）",
@@ -2532,7 +2541,16 @@ export default {
         tags: "标签",
         wiki: "Wiki 更新",
         tracking: "追踪更新",
+        notifyGit: "代码通知",
+        notifyGitHint: "该项目跟踪更新拉取到新提交时是否推送通知",
+        notifyWiki: "Wiki 通知",
+        notifyWikiHint: "该项目 Wiki 自动增量更新完成时是否推送通知",
       },
+      notifyGitHint: "开启/关闭该项目的代码更新通知",
+      notifyWikiHint: "开启/关闭该项目的 Wiki 更新通知",
+      notifyChannelsTitle: "通知渠道",
+      notifyChannelsHint:
+        "管理推送渠道(企业微信/钉钉/飞书/Telegram 等)与订阅内容;不配置渠道时上面的开关不会被推送出去",
       noMatch: "没有匹配的项目",
       empty: "没有已登记的项目",
     },

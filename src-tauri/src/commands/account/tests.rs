@@ -380,3 +380,263 @@ fn gh_search_path_is_wired_to_login_shell_probe() {
         "gh 的 PATH 查找必须用登录 shell 探测结果,不能写死 None"
     );
 }
+
+// ── gh 状态:超时语义与会话内缓存 ────────────────────────────────
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// 假时钟:缓存逻辑不取真实时间,靠注入的时刻断言「何时失效」
+fn at(ms: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(ms)
+}
+
+fn gh_available_stub(login: &str) -> gh::GhCliStatus {
+    let mut status = gh::GhCliStatus::failure(
+        gh::GH_STATE_AVAILABLE,
+        crate::error::ErrorCode::GhCliDetectFailed,
+        "",
+    );
+    status.gh_path = "/opt/homebrew/bin/gh".to_string();
+    status.version = "gh version 2.105.0 (2026-11-17)".to_string();
+    status.login = login.to_string();
+    status.token_preview = "****3456".to_string();
+    status.error_code = String::new();
+    status
+}
+
+fn gh_failure_stub(state: &str, detail: &str) -> gh::GhCliStatus {
+    use crate::error::ErrorCode;
+    let code = match state {
+        gh::GH_STATE_TIMEOUT => ErrorCode::GhCliTimeout,
+        gh::GH_STATE_LOGGED_OUT => ErrorCode::GhCliNotLoggedIn,
+        _ => ErrorCode::GhCliNotFound,
+    };
+    let mut status = gh::GhCliStatus::failure(state, code, detail);
+    status.gh_path = "/opt/homebrew/bin/gh".to_string();
+    status.version = "gh version 2.105.0 (2026-11-17)".to_string();
+    status
+}
+
+/// 超时必须自成一态:既不能报成「未安装 gh」,也不能报成「gh 调用失败」。
+#[test]
+fn gh_timeout_has_its_own_state_and_code() {
+    use crate::error::ErrorCode;
+    let timeout = gh::GhError::Timeout {
+        args: "auth status".into(),
+        timeout: Duration::from_secs(20),
+        retries: 1,
+    };
+    assert_eq!(timeout.code(), ErrorCode::GhCliTimeout);
+    assert_eq!(timeout.code().as_str(), "gh_cli_timeout");
+    assert_eq!(timeout.state(), gh::GH_STATE_TIMEOUT);
+    // 与「未安装」「调用失败」是三种不同状态(前端据此给不同提示与重试入口)
+    assert_ne!(timeout.state(), gh::GH_STATE_NOT_FOUND);
+    assert_ne!(timeout.state(), gh::GH_STATE_FAILED);
+    let detail = timeout.detail();
+    assert!(detail.contains("auth status"), "{detail}");
+    assert!(detail.contains("超过"), "{detail}");
+    assert!(detail.contains("已重试 1 次"), "{detail}");
+
+    // 只启动失败(权限/系统错误)仍是 failed,不被超时吞掉
+    let spawn = gh::GhError::Spawn("permission denied".into());
+    assert_eq!(spawn.state(), gh::GH_STATE_FAILED);
+    assert_eq!(spawn.code(), ErrorCode::GhCliSpawnFailed);
+}
+
+/// TTL 内直接读缓存:重新打开「添加项目」弹窗 / 重新进设置页不会再跑一次 gh
+#[test]
+fn gh_cache_serves_without_new_probe_within_ttl() {
+    let mut cache = gh::GhStatusCache::new();
+    let probed = cache.absorb(at(1_000), gh_available_stub("TZDXF"));
+    assert!(!probed.cached, "刚探测出的结果不能标成缓存命中");
+    assert!(!probed.stale);
+
+    let served = cache
+        .lookup(at(1_000 + 60_000), false)
+        .expect("可用结果 5 分钟内必须命中缓存");
+    assert!(served.cached);
+    assert!(!served.stale);
+    assert_eq!(served.login, "TZDXF");
+    // 缓存副本保留首次探测时间,前端可展示「上次探测于 …」
+    assert_eq!(served.probed_at_ms, 1_000);
+    assert_eq!(served.state, gh::GH_STATE_AVAILABLE);
+}
+
+/// 失效条件:可用 5 分钟、未安装/未登录 60 秒、超时/失败 20 秒(只用节流重试)
+#[test]
+fn gh_cache_expires_by_state_specific_ttl() {
+    let mut cache = gh::GhStatusCache::new();
+    cache.absorb(at(0), gh_available_stub("TZDXF"));
+    assert!(cache.lookup(at(299_999), false).is_some());
+    assert!(
+        cache.lookup(at(300_000), false).is_none(),
+        "可用结果 5 分钟后必须重新探测"
+    );
+
+    let mut cache = gh::GhStatusCache::new();
+    cache.absorb(at(0), gh_failure_stub(gh::GH_STATE_NOT_FOUND, "未找到 gh"));
+    assert!(cache.lookup(at(59_999), false).is_some());
+    assert!(cache.lookup(at(60_000), false).is_none());
+
+    let mut cache = gh::GhStatusCache::new();
+    cache.absorb(
+        at(0),
+        gh_failure_stub(gh::GH_STATE_TIMEOUT, "超过 20s 未返回"),
+    );
+    assert!(cache.lookup(at(19_999), false).is_some());
+    assert!(cache.lookup(at(20_000), false).is_none());
+}
+
+/// 手动「重新探测」跳过 TTL(否则用户按提示修好 gh 后还得等缓存过期)
+#[test]
+fn gh_cache_force_skips_ttl() {
+    let mut cache = gh::GhStatusCache::new();
+    cache.absorb(at(0), gh_available_stub("TZDXF"));
+    assert!(cache.lookup(at(1_000), false).is_some());
+    assert!(
+        cache.lookup(at(1_000), true).is_none(),
+        "force 必须绕过 TTL 重新探测"
+    );
+}
+
+/// 核心回归:一次超时不能把可用的 gh 报成「调用失败 / 未检测到」,
+/// 而是沿用上次成功状态,并说明本次探测失败的原因
+#[test]
+fn gh_cache_timeout_reuses_last_success_instead_of_reporting_failure() {
+    let mut cache = gh::GhStatusCache::new();
+    cache.absorb(at(1_000), gh_available_stub("TZDXF"));
+    let served = cache.absorb(
+        at(400_000),
+        gh_failure_stub(
+            gh::GH_STATE_TIMEOUT,
+            "gh auth status 超过 20s 未返回(已重试 1 次)",
+        ),
+    );
+    assert_eq!(served.state, gh::GH_STATE_AVAILABLE, "超时不得覆盖可用状态");
+    assert_eq!(served.login, "TZDXF");
+    assert!(served.stale, "必须标记为沿用上次成功结果");
+    assert!(
+        served.stale_reason.contains("超过 20s 未返回"),
+        "{}",
+        served.stale_reason
+    );
+    // 沿用的是上次成功探测的时间,不是这次超时的时刻
+    assert_eq!(served.probed_at_ms, 1_000);
+    assert!(served.stale_reason.contains("已重试"), "重试次数要带进细节");
+
+    // 紧接着再进页面:仍然给可用的上次结果(不能突然变成失败态)
+    let again = cache.lookup(at(405_000), false).expect("20 秒内应命中缓存");
+    assert_eq!(again.state, gh::GH_STATE_AVAILABLE);
+    assert!(again.stale);
+    assert_eq!(again.login, "TZDXF");
+}
+
+/// 从未成功探测过时,超时就如实报「超时」——不是判成「未安装」
+#[test]
+fn gh_cache_timeout_without_history_is_reported_as_timeout() {
+    let mut cache = gh::GhStatusCache::new();
+    let served = cache.absorb(
+        at(1_000),
+        gh_failure_stub(gh::GH_STATE_TIMEOUT, "gh --version 超过 10s 未返回"),
+    );
+    assert_eq!(served.state, gh::GH_STATE_TIMEOUT);
+    assert!(!served.stale, "没有可沿用的成功结果,不能假装是缓存复用");
+    assert_eq!(served.error_code, "gh_cli_timeout");
+    assert_eq!(served.probed_at_ms, 1_000);
+}
+
+/// 用户真的登出 / 卸载后,后续超时不能把过期账号复活
+#[test]
+fn gh_cache_authoritative_logout_clears_reused_success() {
+    let mut cache = gh::GhStatusCache::new();
+    cache.absorb(at(1_000), gh_available_stub("TZDXF"));
+    cache.absorb(
+        at(2_000),
+        gh_failure_stub(
+            gh::GH_STATE_LOGGED_OUT,
+            "You are not logged into any GitHub hosts.",
+        ),
+    );
+    let served = cache.absorb(
+        at(3_000),
+        gh_failure_stub(gh::GH_STATE_TIMEOUT, "超过 20s 未返回"),
+    );
+    assert_eq!(served.state, gh::GH_STATE_TIMEOUT);
+    assert!(!served.stale);
+    assert!(served.login.is_empty());
+}
+
+/// 探测时间由 absorb 落上(前端用它展示「上次探测于 …」)
+#[test]
+fn gh_cache_records_real_probe_time() {
+    let mut cache = gh::GhStatusCache::new();
+    let served = cache.absorb(at(1_700_000_000_000), gh_available_stub("TZDXF"));
+    assert_eq!(served.probed_at_ms, 1_700_000_000_000);
+}
+
+/// 超时后 20 秒内不再自动重打 gh(只读缓存),过了窗口才允许再探
+#[test]
+fn gh_cache_throttles_automatic_retry_after_transient() {
+    let mut cache = gh::GhStatusCache::new();
+    cache.absorb(at(1_000), gh_available_stub("TZDXF"));
+    cache.absorb(
+        at(2_000),
+        gh_failure_stub(gh::GH_STATE_TIMEOUT, "超过 20s 未返回"),
+    );
+    assert!(cache.lookup(at(2_000 + 19_999), false).is_some());
+    assert!(
+        cache.lookup(at(2_000 + 20_000), false).is_none(),
+        "节流窗口到期后应重新探测"
+    );
+    // 手动刷新随时可用
+    assert!(cache.lookup(at(2_001), true).is_none());
+}
+
+/// 超时只在「重试次数用尽」后上报,并且真的重试了(用时是两次等满时限)
+#[cfg(unix)]
+#[test]
+fn gh_retry_helper_retries_timeout_once() {
+    let started = std::time::Instant::now();
+    let error = gh::run_gh_stdout_with_retry(
+        std::path::Path::new("/bin/sh"),
+        &["-c", "sleep 5"],
+        Duration::from_millis(300),
+        2,
+    )
+    .expect_err("超时必须返回 Timeout 而不是 Ok");
+    match error {
+        gh::GhError::Timeout { retries, .. } => assert_eq!(retries, 1, "应记录重试次数"),
+        other => panic!("超时应映射为 GhError::Timeout,实际 {other:?}"),
+    }
+    assert!(
+        started.elapsed() >= Duration::from_millis(560),
+        "两次尝试都必须等满时限才放弃(耗时 {:?})",
+        started.elapsed()
+    );
+}
+
+/// 非超时错误不重试(重试也不会变好,只会拖慢报错)
+#[cfg(unix)]
+#[test]
+fn gh_retry_helper_does_not_retry_real_failures() {
+    let started = std::time::Instant::now();
+    let error = gh::run_gh_stdout_with_retry(
+        std::path::Path::new("/bin/sh"),
+        &["-c", "echo boom >&2; exit 3"],
+        Duration::from_secs(5),
+        3,
+    )
+    .expect_err("退出码非零必须报错");
+    match error {
+        gh::GhError::Exit { code, stderr, .. } => {
+            assert_eq!(code, Some(3));
+            assert!(stderr.contains("boom"), "{stderr}");
+        }
+        other => panic!("非超时错误应保持 Exit,实际 {other:?}"),
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "退出码非零不得重试(耗时 {:?})",
+        started.elapsed()
+    );
+}

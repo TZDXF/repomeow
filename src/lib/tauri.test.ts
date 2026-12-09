@@ -76,6 +76,19 @@ describe("translateCommandError / cmd 本地化路径(新契约)", () => {
       );
     });
 
+    it("db_error:文案只有「数据库错误」,必须追加 SQL 层原始错误(TZD-227)", () => {
+      // 通知渠道加载失败时的真实形态:no such column: options 才是能定位的线索
+      const serialized = {
+        code: "db_error",
+        message: "no such column: options",
+      };
+      expect(translateCommandErrorForTest(serialized)).toBe("数据库错误\nno such column: options");
+    });
+
+    it("db_error 且 message 为空:保持单一友好文案,不留空行", () => {
+      expect(translateCommandErrorForTest({ code: "db_error", message: "" })).toBe("数据库错误");
+    });
+
     it("特定码 (git_repo_not_found):仅展示友好文案,message 为空不追加", () => {
       const serialized = { code: "git_repo_not_found", message: "" };
       expect(translateCommandErrorForTest(serialized)).toBe("远端仓库不存在或当前账号没有访问权限");

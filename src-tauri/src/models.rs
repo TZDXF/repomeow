@@ -319,6 +319,12 @@ pub struct Project {
     /// Wiki 自动增量更新(项目级):本地 HEAD 变化且 relevantFiles 命中时自动增量更新;
     /// 本地 HEAD 变化后按前端全局/项目级策略触发,与 auto_pull 相互独立
     pub wiki_auto_update: bool,
+    /// 项目级「代码更新通知」:跟踪更新拉取到的更新是否推送到通知渠道
+    /// (不影响是否拉取,与 auto_pull 相互独立)
+    pub notify_git_update: bool,
+    /// 项目级「Wiki 更新通知」:Wiki 自动增量更新完成是否推送到通知渠道
+    /// (不影响是否更新,与 wiki_auto_update 相互独立)
+    pub notify_wiki_update: bool,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -671,11 +677,19 @@ pub enum ToolchainHint {
 }
 
 /// 「更新」按钮的自动检测结果(check_toolchain_update)
+///
+/// `Unknown` 与 `CheckFailed` **必须分开**:前者是「这个工具/安装来源根本没有
+/// 可用的查询通道」(xcode 只能走 App Store、git 由命令行工具/发行版管理),
+/// 后者是「有通道但这次查询没成功」(网络、超时、输出解析不出)。两者都不得
+/// 被前端渲染成「已是最新」,但对用户的意义不同 —— 前者无可重试,后者点一下
+/// 就该重查。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolchainUpdateState {
-    /// 无查询通道(vp)或检测失败;前端退化为原「点击即更新」
+    /// 无查询通道;前端退化为原「点击即更新」
     Unknown,
+    /// 有查询通道但本次查询失败;前端展示「检测失败」并提供重试
+    CheckFailed,
     UpToDate,
     UpdateAvailable,
 }
@@ -685,7 +699,8 @@ pub enum ToolchainUpdateState {
 pub struct ToolchainUpdateInfo {
     pub tool: String,
     pub state: ToolchainUpdateState,
-    /// UpdateAvailable 时的目标版本;无法解析版本号(brew 通道)为 None
+    /// UpdateAvailable 时的目标版本(远端查到的那个);包管理器通道只报
+    /// 「有/没有」且拿不到版本时为 None,前端退化为只说「有更新」
     pub latest: Option<String>,
 }
 

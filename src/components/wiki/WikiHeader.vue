@@ -60,6 +60,18 @@ const emit = defineEmits<{
     <Badge v-if="stale" variant="secondary" :title="t('wiki.staleHint')">
       {{ t("wiki.stale") }}
     </Badge>
+    <!-- 生成配置入口与是否有 Wiki 无关:未生成时也要能改本项目的模型/自动更新等配置 -->
+    <Button
+      v-if="!generating"
+      variant="outline"
+      size="icon"
+      class="h-8 w-8"
+      :title="t('wiki.genConfigTitle')"
+      :aria-label="t('wiki.genConfigTitle')"
+      @click="emit('editConfig')"
+    >
+      <SlidersHorizontal class="h-4 w-4" />
+    </Button>
     <template v-if="hasData && !generating">
       <Button
         v-if="stale"
@@ -76,14 +88,6 @@ const emit = defineEmits<{
       <Button variant="outline" size="sm" @click="emit('regenerate')">
         <RefreshCw class="h-4 w-4" />
         {{ t("wiki.regenerate") }}
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        :title="t('wiki.genConfigTitle')"
-        @click="emit('editConfig')"
-      >
-        <SlidersHorizontal class="h-4 w-4" />
       </Button>
       <Button
         variant="outline"

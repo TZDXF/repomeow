@@ -42,6 +42,55 @@ export function prefetchTargets(children: readonly ProjectFileEntry[]): string[]
 }
 
 /**
+ * 两次同层列表结果的结构是否相同:只比条目名/类型/排除标记。
+ * 文件内容变化不会改动这些字段,是「内容变化不该重建文件树」的判据;
+ * 任一目录增删改名都必然改动其中一项,故不会漏掉真实的结构变更。
+ * 调用双方须是同一排序口径(compare 前先 sortDirEntries)。
+ */
+export function sameDirStructure(
+  a: readonly ProjectFileEntry[],
+  b: readonly ProjectFileEntry[],
+): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  return a.every((entry, i) => {
+    const other = b[i];
+    return (
+      !!other &&
+      entry.path === other.path &&
+      entry.isDir === other.isDir &&
+      entry.ignored === other.ignored
+    );
+  });
+}
+
+/**
+ * 重列 dir 之后已失效的下级缓存键:dir 层里已不存在的子目录及其子树。
+ * 只看「直接子目录是否还在 entries 中」,因此 dir 层结构没变时不会误删任何缓存,
+ * 也就不会出现子树先消失再出现的刷新闪烁。
+ */
+export function orphanedSubdirKeys(
+  keys: readonly string[],
+  dir: string,
+  entries: readonly ProjectFileEntry[],
+): string[] {
+  const prefix = dir ? `${dir}/` : "",
+    liveDirs = new Set(entries.filter((e) => e.isDir).map((e) => e.path)),
+    out: string[] = [];
+  for (const key of keys) {
+    if (key === dir || key === "" || !key.startsWith(prefix)) {
+      continue;
+    }
+    const seg = key.slice(prefix.length).split("/")[0]!;
+    if (!liveDirs.has(prefix + seg)) {
+      out.push(key);
+    }
+  }
+  return out;
+}
+
+/**
  * 由 childrenMap + 展开集合生成可见行:DFS 根层,仅下钻「已展开且子层已加载」的目录;
  * 已展开但子层未就位的目录追加一行加载占位
  */

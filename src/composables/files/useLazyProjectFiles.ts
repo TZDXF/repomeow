@@ -1,6 +1,13 @@
 import { computed, nextTick, ref, watch, type ComputedRef, type Ref } from "vue";
 import { isReadmeName } from "@/lib/file-kind";
-import { buildVisibleRows, entryName, prefetchTargets, sortDirEntries } from "@/lib/lazy-file-tree";
+import {
+  buildVisibleRows,
+  entryName,
+  orphanedSubdirKeys,
+  prefetchTargets,
+  sameDirStructure,
+  sortDirEntries,
+} from "@/lib/lazy-file-tree";
 import { cmd } from "@/lib/tauri";
 import type { ProjectFileEntry } from "@/types";
 
@@ -73,12 +80,7 @@ export function useLazyProjectFiles({ rootPath, selected }: UseLazyProjectFilesO
           if (seq !== listSeq) {
             return;
           }
-          const next = new Map(childrenMap.value);
-          next.set(dir, sortDirEntries(entries));
-          childrenMap.value = next;
-          if (dir === "" || expandedFolders.value.has(dir)) {
-            prefetchNext(entries);
-          }
+          applyListing(dir, sortDirEntries(entries));
         } catch {
           if (seq !== listSeq) {
             return;
@@ -99,6 +101,53 @@ export function useLazyProjectFiles({ rootPath, selected }: UseLazyProjectFilesO
       }
     });
     return request;
+  }
+
+  /**
+   * 应用一次目录列表结果:先与现有缓存做结构签名比对,结构相同就不动任何状态。
+   * 文件内容变化仍会让 list_project_files 返回同一批条目,此时保持原数组/原 Map
+   * 引用,visibleRows 不重算、列表不重建——这正是「内容变化不刷新文件树」的落点。
+   * 结构真的变了才替换该层,并只丢弃「已不存在的子目录」的子树缓存。
+   */
+  function applyListing(dir: string, entries: ProjectFileEntry[]) {
+    const cached = childrenMap.value.get(dir);
+    if (cached && sameDirStructure(cached, entries)) {
+      return;
+    }
+    const next = new Map(childrenMap.value);
+    for (const key of orphanedSubdirKeys([...next.keys()], dir, entries)) {
+      next.delete(key);
+    }
+    next.set(dir, entries);
+    childrenMap.value = next;
+    if (dir === "" || expandedFolders.value.has(dir)) {
+      prefetchNext(entries);
+    }
+  }
+
+  /**
+   * 强制重列一个已缓存目录(files://tree-changed 的结构级变更)。
+   * 有意保留旧缓存重列期间不动:先删后取会让子树消失再出现(=闪烁),结构未变时
+   * 也不应产生任何 setState。重列失败保留现有缓存,不因一次失败清空树。
+   */
+  async function relistDir(dir: string) {
+    const path = rootPath.value;
+    if (!path) {
+      return;
+    }
+    const seq = listSeq;
+    try {
+      const entries = await cmd<ProjectFileEntry[]>("list_project_files", {
+        path,
+        dir: dir || null,
+      });
+      if (seq !== listSeq) {
+        return;
+      }
+      applyListing(dir, sortDirEntries(entries));
+    } catch {
+      // 重列失败:保留缓存,树不闪也不空
+    }
   }
 
   function toggleFolder(fullPath: string) {
@@ -142,8 +191,9 @@ export function useLazyProjectFiles({ rootPath, selected }: UseLazyProjectFilesO
   /**
    * 文件系统变更后的增量刷新(files://tree-changed)。
    * dirs = null:大规模变更/事件丢失,清空全部层级缓存后按展开状态重列;
-   * 否则只作废受影响目录(含其子树缓存,目录被删/重建时后代缓存同样过期),
-   * 之前已缓存的目录立即重列保持新鲜,未缓存的留给下次展开时按需加载。
+   * 否则只重列受影响且已缓存过的目录——重列结果与缓存结构相同就不动状态,
+   * 结构变了才替换该层并丢弃已不存在的子目录缓存。
+   * 未缓存的目录无需处理,留给下次展开时按需加载。
    */
   function refreshDirs(dirs: Set<string> | null) {
     if (!rootPath.value) {
@@ -157,22 +207,30 @@ export function useLazyProjectFiles({ rootPath, selected }: UseLazyProjectFilesO
       }
       return;
     }
-    const affected = [...dirs],
-      stale: string[] = [],
-      next = new Map(childrenMap.value);
-    for (const key of next.keys()) {
+    const affected = [...dirs];
+    for (const key of childrenMap.value.keys()) {
       const hit = affected.some((d) => key === d || (d !== "" && key.startsWith(`${d}/`)));
       if (hit) {
-        next.delete(key);
-        stale.push(key);
+        void relistDir(key);
       }
     }
-    if (!stale.length) {
+  }
+
+  /**
+   * 重列 dir 下已缓存的下级目录(不含 dir 自身)。
+   * 用于根层 ignore 规则文件(.gitignore/.ignore)变化:祖先规则对全部后代的「是否被
+   * 排除」口径生效(dir_entries 的 ignore crate 默认开 parents),而 refreshDirs 对根层
+   * 只命中根层自身,深层灰显会停留在旧口径。调用方需已通过 refreshDirs 重列 dir 自身。
+   */
+  function refreshDescendants(dir: string) {
+    if (!rootPath.value) {
       return;
     }
-    childrenMap.value = next;
-    for (const dir of stale) {
-      void ensureChildren(dir);
+    for (const key of childrenMap.value.keys()) {
+      const hit = dir === "" ? key !== "" : key.startsWith(`${dir}/`);
+      if (hit) {
+        void relistDir(key);
+      }
     }
   }
   const visibleRows = computed(() => buildVisibleRows(childrenMap.value, expandedFolders.value)),
@@ -213,6 +271,7 @@ export function useLazyProjectFiles({ rootPath, selected }: UseLazyProjectFilesO
     listLoading,
     rootEmpty,
     refreshDirs,
+    refreshDescendants,
     revealPath,
     toggleFolder,
     visibleRows,

@@ -6,7 +6,7 @@
  * 不会留在设置页。分组顺序固定,未知 kind 不会被展示(避免后端新增生态时前端
  * 出现没图标的裸分组)。
  */
-import type { ToolchainKind, ToolchainStatus } from "@/types";
+import type { ToolchainKind, ToolchainStatus, ToolchainUpdateInfo } from "@/types";
 
 /** 分组展示顺序(与后端 ToolchainKind 列举顺序对齐;java 由 JavaSection 单独渲染) */
 export const TOOLCHAIN_KIND_ORDER: readonly ToolchainKind[] = [
@@ -59,4 +59,48 @@ export function groupToolchains(
   return order
     .map((kind) => ({ kind, tools: items.filter((tool) => tool.kind === kind) }))
     .filter((group) => group.tools.length > 0);
+}
+
+/**
+ * 更新检测结果的四种呈现(TZD-226)。
+ *
+ * `available` / `upToDate` / `failed` 三态必须彼此可分 —— 这正是「检测失败」
+ * 不许被渲染成「已是最新」的那条边界。`pending` 是「还没结论」(未触发、检测中、
+ * 或该来源没有查询通道),此时不显示更新徽标,只保留手动更新入口。
+ *
+ * 与 `caps.can_update` 解耦:node、用安装脚本装的 fnm/go/gh、pkg 装的 .NET
+ * 都没有「由本应用代跑更新」的入口,但「上游有没有新版本」照样要如实展示。
+ */
+export type ToolchainUpdateBadge = "available" | "upToDate" | "failed" | "pending";
+
+export function toolchainUpdateBadge(
+  info: ToolchainUpdateInfo | null | undefined,
+): ToolchainUpdateBadge {
+  switch (info?.state) {
+    case "update_available":
+      return "available";
+    case "up_to_date":
+      return "upToDate";
+    case "check_failed":
+      return "failed";
+    default:
+      // unknown(无查询通道)与尚未检测都落在「没有结论」,不显示徽标
+      return "pending";
+  }
+}
+
+/**
+ * 「有更新」的展示两端:当前版本(页面上显示的那个)→ 目标版本。
+ *
+ * 目标版本拿不到时 `latest` 为 null(包管理器只报「有/没有」),前端退化为
+ * 只说「有更新」,不编造版本号。
+ */
+export function updateVersions(
+  info: ToolchainUpdateInfo | null | undefined,
+  current: string | null,
+): { current: string | null; latest: string | null } | null {
+  if (toolchainUpdateBadge(info) !== "available") {
+    return null;
+  }
+  return { current, latest: info?.latest ?? null };
 }

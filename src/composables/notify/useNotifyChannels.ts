@@ -14,6 +14,8 @@ export function useNotifyChannels() {
     channels = ref<NotifyChannel[]>([]),
     logs = ref<NotifyLogItem[]>([]),
     loading = ref(false),
+    /** 最近一次 load 是否失败:失败时列表仍是空的,不能显示成「暂无渠道」 */
+    loadFailed = ref(false),
     /** 正在测试发送的渠道 id */
     testingIds = ref<string[]>([]);
 
@@ -31,8 +33,15 @@ export function useNotifyChannels() {
       }
       channels.value = channelItems;
       logs.value = logItems;
-    } catch {
-      toast.error(t("notifyChannel.loadFailed"));
+      loadFailed.value = false;
+    } catch (e) {
+      // 只让最后一次请求的失败影响失败态:过期的请求可能在新请求成功后才 reject
+      if (sequence === loadSequence) {
+        loadFailed.value = true;
+      }
+      // 带上后端原始错误(如迁移缺列的 `no such column: options`):
+      // 只有「通知渠道加载失败」一句话时,用户和排障都无法定位。
+      toast.error(t("notifyChannel.loadFailed"), { description: errorText(e) });
     } finally {
       if (sequence === loadSequence) {
         loading.value = false;
@@ -116,7 +125,7 @@ export function useNotifyChannels() {
     }
   }
 
-  return { channels, logs, loading, testingIds, load, upsert, toggle, remove, test };
+  return { channels, logs, loading, loadFailed, testingIds, load, upsert, toggle, remove, test };
 }
 
 /** 渠道 → 保存入参(密钥留空表示保留) */

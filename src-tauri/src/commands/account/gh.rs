@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
@@ -26,13 +26,21 @@ pub const GH_STATE_AVAILABLE: &str = "available";
 pub const GH_STATE_NOT_FOUND: &str = "not_found";
 /// 已安装但未登录(或 token 已失效,需重新 `gh auth login`)
 pub const GH_STATE_LOGGED_OUT: &str = "logged_out";
-/// 已找到 gh 但调用失败(超时、退出码非零、输出不是预期 JSON 等)
+/// 已找到 gh 但调用失败(退出码非零、输出不是预期 JSON 等)
 pub const GH_STATE_FAILED: &str = "failed";
+/// 探测超过等待上限:瞬时故障,既不是「未安装」也不是「调用失败」,
+/// 前端据此展示「探测超时」并允许重试/沿用上次成功结果。
+pub const GH_STATE_TIMEOUT: &str = "timeout";
 
-/// `gh --version` / `gh auth status` 属本地命令,超时短一些
+/// `gh --version` / `gh auth token` 属本地命令,超时短一些
 const LOCAL_TIMEOUT: Duration = Duration::from_secs(10);
 /// `gh api ...` 要走网络,给宽一些但仍必须有界(GUI 线程不能无限等子进程)
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// `gh auth status` 会联网校验 token(Windows 上偶发超过 10s),按网络命令给时限
+const AUTH_STATUS_TIMEOUT: Duration = NETWORK_TIMEOUT;
+/// 超时属瞬时故障,探测时多给一次机会:一次慢返回不足以判定 gh 不可用
+const AUTH_STATUS_ATTEMPTS: u32 = 2;
 
 /// gh 探测结果:设置页展示 gh 识别来源(路径/版本)与登录账号/组织,
 /// 「添加项目 → 账号仓库」据此给出「未安装 / 未登录 / 调用失败」的可读状态。
@@ -59,6 +67,14 @@ pub struct GhCliStatus {
     pub error_code: String,
     /// 失败时的技术细节(stderr 尾部 / 解析错误),不含 token
     pub error_message: String,
+    /// 本次结果是否来自缓存(未在本次调用里成功执行 gh)
+    pub cached: bool,
+    /// 最近一次探测超时/失败,结果沿用上次成功状态
+    pub stale: bool,
+    /// stale=true 时最近一次探测失败的原因(超时/调用失败细节)
+    pub stale_reason: String,
+    /// 本次结果对应的真实探测时间(epoch 毫秒;缓存命中保留首次探测时间)
+    pub probed_at_ms: u64,
 }
 
 impl GhCliStatus {
@@ -74,6 +90,10 @@ impl GhCliStatus {
             token_preview: String::new(),
             error_code: code.as_str().to_string(),
             error_message: detail.into(),
+            cached: false,
+            stale: false,
+            stale_reason: String::new(),
+            probed_at_ms: 0,
         }
     }
 }
@@ -268,8 +288,14 @@ struct GhOutput {
 /// gh 调用的失败分类
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GhError {
-    /// 进程启动/等待失败(未安装、权限、超时)
+    /// 进程启动/等待失败(权限、系统错误)
     Spawn(String),
+    /// 超过等待上限被主动杀掉(瞬时故障,与「调用失败」分开报)
+    Timeout {
+        args: String,
+        timeout: Duration,
+        retries: u32,
+    },
     /// 已安装但未登录(或 token 失效,需重新 gh auth login)
     NotLoggedIn(String),
     /// 退出码非零
@@ -288,6 +314,7 @@ impl GhError {
     pub(super) fn code(&self) -> ErrorCode {
         match self {
             Self::Spawn(_) => ErrorCode::GhCliSpawnFailed,
+            Self::Timeout { .. } => ErrorCode::GhCliTimeout,
             Self::NotLoggedIn(_) => ErrorCode::GhCliNotLoggedIn,
             Self::Exit { .. } => ErrorCode::GhCliCommandFailed,
             Self::InvalidOutput { .. } => ErrorCode::GhCliOutputParseFailed,
@@ -299,6 +326,17 @@ impl GhError {
         match self {
             Self::Spawn(detail) | Self::NotLoggedIn(detail) | Self::Incomplete(detail) => {
                 detail.clone()
+            }
+            Self::Timeout {
+                args,
+                timeout,
+                retries,
+            } => {
+                let mut detail = format!("gh {args} 超过 {}s 未返回", timeout.as_secs());
+                if *retries > 0 {
+                    detail.push_str(&format!("(已重试 {retries} 次)"));
+                }
+                detail
             }
             Self::Exit { args, code, stderr } => {
                 let code = code
@@ -312,6 +350,8 @@ impl GhError {
 
     pub(super) fn state(&self) -> &'static str {
         match self {
+            // 超时是瞬时故障,单独一种状态:不能报成未安装/调用失败
+            Self::Timeout { .. } => GH_STATE_TIMEOUT,
             // 未登录与「凭据不完整」都意味着用户需要重新 `gh auth login`
             Self::NotLoggedIn(_) | Self::Incomplete(_) => GH_STATE_LOGGED_OUT,
             _ => GH_STATE_FAILED,
@@ -379,11 +419,11 @@ fn run_gh_raw(bin: &Path, args: &[&str], timeout: Duration) -> Result<GhOutput, 
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return Err(GhError::Spawn(format!(
-                        "gh {} 超过 {}s 未返回",
-                        args.join(" "),
-                        timeout.as_secs()
-                    )));
+                    return Err(GhError::Timeout {
+                        args: args.join(" "),
+                        timeout,
+                        retries: 0,
+                    });
                 }
                 std::thread::sleep(Duration::from_millis(40));
             }
@@ -398,8 +438,12 @@ fn run_gh_raw(bin: &Path, args: &[&str], timeout: Duration) -> Result<GhOutput, 
     })
 }
 
-/// 执行 gh 并要求退出码为 0,返回去空白后的 stdout;失败按四类错误返回
-fn run_gh_stdout(bin: &Path, args: &[&str], timeout: Duration) -> Result<String, GhError> {
+/// 执行 gh 并要求退出码为 0,返回去空白后的 stdout;失败按五类错误返回
+pub(super) fn run_gh_stdout(
+    bin: &Path,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, GhError> {
     let out = run_gh_raw(bin, args, timeout)?;
     if !out.success {
         let stderr = tail(&out.stderr, 400);
@@ -414,6 +458,39 @@ fn run_gh_stdout(bin: &Path, args: &[&str], timeout: Duration) -> Result<String,
         });
     }
     Ok(out.stdout)
+}
+
+/// 执行 gh 并在**超时**时重试:gh auth status 会联网校验 token,
+/// 一次慢返回不足以判定 gh 不可用;非超时错误(未登录 / 退出码非零 /
+/// 输出解析失败)立即返回,不重试(重试也不会变好)。
+pub(super) fn run_gh_stdout_with_retry(
+    bin: &Path,
+    args: &[&str],
+    timeout: Duration,
+    attempts: u32,
+) -> Result<String, GhError> {
+    let attempts = attempts.max(1);
+    let mut attempt = 1;
+    loop {
+        match run_gh_stdout(bin, args, timeout) {
+            Ok(output) => return Ok(output),
+            Err(GhError::Timeout {
+                args: timeout_args,
+                timeout: timeout_value,
+                ..
+            }) => {
+                if attempt >= attempts {
+                    return Err(GhError::Timeout {
+                        args: timeout_args,
+                        timeout: timeout_value,
+                        retries: attempt - 1,
+                    });
+                }
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// `gh --version` 首行(形如 `gh version 2.105.0 (2026-11-17)`)
@@ -555,8 +632,14 @@ pub(super) fn probe_gh_status() -> GhCliStatus {
             return status;
         }
     };
-    // 先用 gh auth status 区分「未登录」与「调用失败」,失败时不误报为空仓库列表
-    if let Err(error) = run_gh_stdout(&bin, &["auth", "status"], LOCAL_TIMEOUT) {
+    // 先用 gh auth status 区分「未登录」与「调用失败」,失败时不误报为空仓库列表;
+    // 这条命令要联网校验 token,偶发慢返回时重试一次再判超时
+    if let Err(error) = run_gh_stdout_with_retry(
+        &bin,
+        &["auth", "status"],
+        AUTH_STATUS_TIMEOUT,
+        AUTH_STATUS_ATTEMPTS,
+    ) {
         let mut status = GhCliStatus::failure(error.state(), error.code(), error.detail());
         status.gh_path = gh_path;
         status.version = version;
@@ -574,6 +657,11 @@ pub(super) fn probe_gh_status() -> GhCliStatus {
             token_preview: token_preview(&token),
             error_code: String::new(),
             error_message: String::new(),
+            cached: false,
+            stale: false,
+            stale_reason: String::new(),
+            // 真实探测时间由缓存层落上,这里不填(直接调用探测为内部路径)
+            probed_at_ms: 0,
         },
         Err(error) => {
             let mut status = GhCliStatus::failure(error.state(), error.code(), error.detail());
@@ -584,12 +672,166 @@ pub(super) fn probe_gh_status() -> GhCliStatus {
     }
 }
 
-/// 探测 gh CLI 状态:永不靠「空列表」表示失败,失败信息随状态一起返回。
-#[tauri::command]
-pub async fn get_gh_cli_status() -> AppResult<GhCliStatus> {
-    tokio::task::spawn_blocking(probe_gh_status)
+// ── 探测结果缓存(会话内共用一份) ─────────────────────────────
+// 「添加项目 → 账号仓库」与「设置 → 账号绑定」共用同一份缓存:重新打开弹窗/
+// 重新进入设置页不重复调用 gh。偶发慢返回(超时)时沿用上次成功结果,而不是把
+// 正常可用的 gh 显示成「调用失败 / 未检测到 gh」。
+
+/// 可用结果缓存时长:账号/组织变动由手动「重新探测」覆盖
+const SUCCESS_TTL: Duration = Duration::from_secs(300);
+/// 明确不可用(未安装/未登录)的缓存时长:用户按提示修好后可手动刷新
+const NEGATIVE_TTL: Duration = Duration::from_secs(60);
+/// 超时/调用失败属瞬时故障:短缓存只用于节流自动重试
+const TRANSIENT_TTL: Duration = Duration::from_secs(20);
+
+/// 瞬时故障态(超时 / 调用失败):这类结果不能覆盖上次成功状态
+pub(super) fn is_transient_state(state: &str) -> bool {
+    matches!(state, GH_STATE_TIMEOUT | GH_STATE_FAILED)
+}
+
+fn epoch_millis(at: SystemTime) -> u64 {
+    at.duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 把上次成功状态转成「沿用」形态:标记 stale 并附上本次失败原因
+fn stale_available(last_available: &GhCliStatus, reason: &str) -> GhCliStatus {
+    let mut served = last_available.clone();
+    served.cached = true;
+    served.stale = true;
+    served.stale_reason = reason.trim().to_string();
+    served
+}
+
+#[derive(Debug, Clone)]
+struct CacheEntry {
+    status: GhCliStatus,
+    at: SystemTime,
+}
+
+/// gh 状态缓存。时间由调用方注入(便于用假时钟断言失效条件),不做 I/O。
+#[derive(Debug)]
+pub(super) struct GhStatusCache {
+    /// 最近一次探测结果(含瞬时故障),用于 TTL 内直接下发与节流重试
+    last: Option<CacheEntry>,
+    /// 最近一次可用结果:瞬时故障时回退到它
+    last_available: Option<GhCliStatus>,
+}
+
+impl GhStatusCache {
+    pub(super) const fn new() -> Self {
+        Self {
+            last: None,
+            last_available: None,
+        }
+    }
+
+    fn ttl_for(state: &str) -> Duration {
+        match state {
+            GH_STATE_AVAILABLE => SUCCESS_TTL,
+            GH_STATE_NOT_FOUND | GH_STATE_LOGGED_OUT => NEGATIVE_TTL,
+            _ => TRANSIENT_TTL,
+        }
+    }
+
+    /// 缓存命中时返回可直接下发的副本(cached=true);返回 None 表示需要真正探测。
+    /// `force`(手动「重新探测」)跳过 TTL,但仍走单飞与「沿用上次成功」规则。
+    pub(super) fn lookup(&self, now: SystemTime, force: bool) -> Option<GhCliStatus> {
+        if force {
+            return None;
+        }
+        let entry = self.last.as_ref()?;
+        if now.duration_since(entry.at).unwrap_or_default() >= Self::ttl_for(&entry.status.state) {
+            return None;
+        }
+        Some(self.serve(&entry.status))
+    }
+
+    /// 把一条缓存结果转成「可下发」形态:瞬时故障且有上次成功结果时回退到成功结果
+    fn serve(&self, status: &GhCliStatus) -> GhCliStatus {
+        if is_transient_state(&status.state) {
+            if let Some(last_available) = self.last_available.as_ref() {
+                return stale_available(last_available, &status.error_message);
+            }
+        }
+        let mut served = status.clone();
+        served.cached = true;
+        served.stale = false;
+        served.stale_reason = String::new();
+        served
+    }
+
+    /// 记录一次真实探测结果,并返回本次应下发给前端的结果
+    pub(super) fn absorb(&mut self, now: SystemTime, mut probed: GhCliStatus) -> GhCliStatus {
+        probed.probed_at_ms = epoch_millis(now);
+        probed.cached = false;
+        probed.stale = false;
+        probed.stale_reason = String::new();
+        let transient = is_transient_state(&probed.state);
+        // 瞬时故障不覆盖可用基线:沿用上次成功结果,只把原因附上
+        let served = if transient {
+            match self.last_available.as_ref() {
+                Some(last_available) => stale_available(last_available, &probed.error_message),
+                None => probed.clone(),
+            }
+        } else {
+            probed.clone()
+        };
+        if probed.state == GH_STATE_AVAILABLE {
+            self.last_available = Some(probed.clone());
+        } else if !transient {
+            // 未安装 / 未登录是权威结论:清掉成功基线,避免后来的超时把过期账号复活
+            self.last_available = None;
+        }
+        self.last = Some(CacheEntry {
+            status: probed,
+            at: now,
+        });
+        served
+    }
+}
+
+/// 进程内共享缓存(会话内唯一数据源)
+static GH_STATUS_CACHE: std::sync::Mutex<GhStatusCache> =
+    std::sync::Mutex::new(GhStatusCache::new());
+/// 探测单飞:设置页与「添加项目」弹窗同时进入时只跑一次探测
+static GH_PROBE_GATE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+fn cache_lookup(now: SystemTime, force: bool) -> Option<GhCliStatus> {
+    GH_STATUS_CACHE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .lookup(now, force)
+}
+
+fn cache_absorb(now: SystemTime, probed: GhCliStatus) -> GhCliStatus {
+    GH_STATUS_CACHE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .absorb(now, probed)
+}
+
+/// 探测 gh CLI 状态(带会话内缓存与单飞):永不靠「空列表」表示失败,
+/// 失败/超时信息随状态一起返回;超时且存在上次成功结果时沿用后者。
+async fn gh_status_cached(force: bool) -> AppResult<GhCliStatus> {
+    // 单飞:并发调用者排队等同一份结果,后来者读到刚写入的缓存
+    let _gate = GH_PROBE_GATE.lock().await;
+    if let Some(served) = cache_lookup(SystemTime::now(), force) {
+        return Ok(served);
+    }
+    let probed = tokio::task::spawn_blocking(probe_gh_status)
         .await
-        .map_err(|error| AppError::coded(ErrorCode::GhCliDetectFailed, error.to_string()))
+        .map_err(|error| AppError::coded(ErrorCode::GhCliDetectFailed, error.to_string()))?;
+    Ok(cache_absorb(SystemTime::now(), probed))
+}
+
+/// 探测 gh CLI 状态。`force=true`(手动「重新探测」)绕过缓存 TTL。
+/// 返回结果带 cached / stale / staleReason / probedAtMs,便于前端区分
+/// 「缓存命中」「沿用上次成功」「探测超时」,不把超时报成未安装或调用失败。
+#[tauri::command]
+pub async fn get_gh_cli_status(force: Option<bool>) -> AppResult<GhCliStatus> {
+    gh_status_cached(force.unwrap_or(false)).await
 }
 
 /// 探测 gh CLI 是否可用(已安装且已登录),可用时返回虚拟账号供前端并入账号下拉。
@@ -608,7 +850,12 @@ pub async fn get_gh_cli_account() -> AppResult<Option<GitAccount>> {
 fn gh_cli_credentials_impl() -> Result<(String, String), GhError> {
     let bin = resolve_gh_binary().ok_or_else(|| GhError::Spawn(gh_not_found_detail()))?;
     // 先确认已登录,再取 token:未登录时 gh 的 stderr 带有可识别的提示
-    run_gh_stdout(&bin, &["auth", "status"], LOCAL_TIMEOUT)?;
+    run_gh_stdout_with_retry(
+        &bin,
+        &["auth", "status"],
+        AUTH_STATUS_TIMEOUT,
+        AUTH_STATUS_ATTEMPTS,
+    )?;
     let login = run_gh_stdout(&bin, &["api", "user"], NETWORK_TIMEOUT).and_then(|json| {
         parse_gh_user(&json)
             .map(|(login, _)| login)

@@ -19,28 +19,29 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import {
   addGitAccount,
-  getGhCliStatus,
   listGitAccounts,
   removeGitAccount,
   updateGitAccount,
-  type GhCliStatus,
   type GitAccount,
   type Provider,
 } from "@/lib/accounts";
-import { ghStatusDetail, ghStatusHint } from "@/lib/gh-cli";
+import { ghStatusDetail, ghStatusHint, ghStatusStaleInfo } from "@/lib/gh-cli";
+import { formatLocalDateTime } from "@/lib/format";
+import { useGhCliStore } from "@/stores/gh-cli";
 import { useSettingsStore } from "@/stores/settings";
 
 const { t } = useI18n(),
   settingsStore = useSettingsStore(),
+  ghStore = useGhCliStore(),
   accounts = ref<GitAccount[]>([]),
   loading = ref(false),
-  // gh 识别状态:启用 gh 时展示「是否找到 / 登录账号 / 组织归属」,
-  // 并把未安装、未登录、调用失败分别讲清楚,便于成员确认 gh 是否真被识别
-  ghStatus = ref<GhCliStatus | null>(null),
-  ghLoading = ref(false),
-  ghProbeError = ref(""),
-  ghHint = computed(() => ghStatusHint(ghStatus.value)),
-  ghDetail = computed(() => ghStatusDetail(ghStatus.value)),
+  // gh 状态由共用 store 提供(与「添加项目 → 账号仓库」同一份数据源):
+  // 重新进设置页不重复探测,超时时沿用上次成功结果而非报成「未检测到 / 调用失败」
+  ghHint = computed(() => ghStatusHint(ghStore.status)),
+  ghDetail = computed(() => ghStatusDetail(ghStore.status)),
+  ghStale = computed(() => ghStatusStaleInfo(ghStore.status)),
+  // 加载期不渲染任何「未检测到 / 尚未探测」这类误导性状态
+  ghPending = computed(() => ghStore.loading && !ghStore.status),
   enableGhCli = computed({
     get: () => settingsStore.enableGhCli,
     set: (v: boolean) => settingsStore.setEnableGhCli(v),
@@ -55,22 +56,23 @@ function providerLabel(p: Provider): string {
   return PROVIDERS.find((x) => x.value === p)?.label ?? p;
 }
 
-/** 探测 gh 状态(启用 gh 时才调用);探测失败保留上一份结果并提示 */
-async function probeGh() {
+/** 探测 gh 状态:已有结果时读缓存,手动刷新才真正重新探测 */
+async function probeGh(force = false) {
   if (!settingsStore.enableGhCli) {
-    ghStatus.value = null;
-    ghProbeError.value = "";
+    ghStore.reset();
     return;
   }
-  ghLoading.value = true;
-  ghProbeError.value = "";
-  try {
-    ghStatus.value = await getGhCliStatus();
-  } catch (e) {
-    ghProbeError.value = String(e);
-  } finally {
-    ghLoading.value = false;
-  }
+  await ghStore.ensure(force);
+}
+
+/** 手动「重新探测」:绕过缓存 TTL,后端同样走单飞 */
+function refreshGh() {
+  return ghStore.refresh();
+}
+
+/** 沿用上次成功结果时展示它对应的探测时间(epoch 毫秒 → 本地时间) */
+function probedAtLabel(ms: number): string {
+  return ms > 0 ? formatLocalDateTime(Math.floor(ms / 1000)) : "";
 }
 
 // 启用 gh 时立即探测,便于成员确认 gh 是否真被识别;关闭时清空结果
@@ -80,8 +82,7 @@ watch(
     if (enabled) {
       probeGh();
     } else {
-      ghStatus.value = null;
-      ghProbeError.value = "";
+      ghStore.reset();
     }
   },
   { immediate: true },
@@ -222,40 +223,56 @@ onCliDataChanged(["account"], reload);
           variant="ghost"
           size="sm"
           class="h-7 gap-1.5"
-          :disabled="ghLoading"
-          @click="probeGh"
+          :disabled="ghStore.loading"
+          @click="refreshGh"
         >
-          <RefreshCw class="h-3 w-3" :class="ghLoading && 'animate-spin'" />
+          <RefreshCw class="h-3 w-3" :class="ghStore.loading && 'animate-spin'" />
           {{ t("settings.accounts.ghRefresh") }}
         </Button>
       </div>
 
-      <div v-if="ghLoading && !ghStatus" class="flex items-center gap-2 py-2 text-muted-foreground">
+      <div v-if="ghPending" class="flex items-center gap-2 py-2 text-muted-foreground">
         <Loader2 class="h-3.5 w-3.5 animate-spin" />
-        {{ t("common.loading") }}
+        {{ t("settings.accounts.ghPending") }}
       </div>
 
       <template v-else>
         <!-- 可用:显示登录账号与组织归属,让成员确认 gh 真被识别 -->
-        <div v-if="ghStatus && ghStatus.state === 'available'" class="mt-1.5 flex flex-col gap-1">
+        <div
+          v-if="ghStore.status && ghStore.status.state === 'available'"
+          class="mt-1.5 flex flex-col gap-1"
+        >
           <p class="text-xs text-muted-foreground">
             <span>{{ t("settings.accounts.ghLogin") }}: </span>
-            <span class="font-medium text-foreground">@{{ ghStatus.login }}</span>
+            <span class="font-medium text-foreground">@{{ ghStore.status.login }}</span>
           </p>
           <p class="flex flex-wrap items-start gap-1 text-xs text-muted-foreground">
             <span>{{ t("settings.accounts.ghOrganizations") }}: </span>
-            <span v-if="ghStatus.organizations.length" class="text-foreground">
-              {{ ghStatus.organizations.join(", ") }}
+            <span v-if="ghStore.status.organizations.length" class="text-foreground">
+              {{ ghStore.status.organizations.join(", ") }}
             </span>
             <span v-else>{{ t("settings.accounts.ghOrganizationsEmpty") }}</span>
           </p>
-          <p v-if="ghStatus.organizationsError" class="text-xs break-all text-amber-600">
-            {{ t("settings.accounts.ghOrganizationError", { error: ghStatus.organizationsError }) }}
+          <p v-if="ghStore.status.organizationsError" class="text-xs break-all text-amber-600">
+            {{
+              t("settings.accounts.ghOrganizationError", {
+                error: ghStore.status.organizationsError,
+              })
+            }}
+          </p>
+          <!-- 沿用上次成功结果时告知「本次探测未成功」,不让用户误以为是刚探到的 -->
+          <p v-if="ghStale" class="text-xs break-all text-muted-foreground">
+            {{
+              t("settings.accounts.ghStaleNote", {
+                time: probedAtLabel(ghStale.probedAtMs),
+                reason: ghStale.reason || t("settings.accounts.ghTimeout"),
+              })
+            }}
           </p>
         </div>
 
-        <!-- 不可用:未安装 / 未登录 / 调用失败分别展示,并附技术细节 -->
-        <div v-else-if="ghHint" class="mt-1.5 flex flex-col gap-1">
+        <!-- 不可用:未安装 / 未登录 / 调用失败 / 探测超时分别展示,并附技术细节 -->
+        <div v-else-if="ghStore.status && ghHint" class="mt-1.5 flex flex-col gap-1">
           <p
             role="alert"
             class="flex items-center gap-1.5 text-xs font-medium"
@@ -269,8 +286,8 @@ onCliDataChanged(["account"], reload);
         </div>
 
         <!-- 探测命令本身失败(非常规路径):直接展示错误,不假装 gh 正常 -->
-        <p v-if="ghProbeError" role="alert" class="mt-1.5 text-xs break-all text-destructive">
-          {{ ghProbeError }}
+        <p v-if="ghStore.error" role="alert" class="mt-1.5 text-xs break-all text-destructive">
+          {{ ghStore.error }}
         </p>
       </template>
     </div>

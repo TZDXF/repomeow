@@ -18,6 +18,14 @@ use super::process::parse_shell_path_output;
 // 否则 Windows 上这条 import 无人使用(clippy -D warnings 会拦 unused import)。
 #[cfg(unix)]
 use super::process::classify_source;
+use super::remote_latest::{
+    dotnet_latest_sdk, evaluate, go_latest_from_dl, has_source, is_newer,
+    node_latest_from_index, resolve_location, should_reuse, tag_for_test,
+};
+// `parse_brew_outdated` 只在 `not(windows)` 下编译(Windows 上 brew 通道恒为
+// NoChannel),导入必须跟它同门控,否则 Windows 的 lib-test 目标会 E0432。
+#[cfg(not(windows))]
+use super::update_check::parse_brew_outdated;
 use super::update_check::{
     parse_rustup_check, parse_uv_self_update_dry_run, parse_winget_list_row,
 };
@@ -1909,4 +1917,170 @@ fn reports_real_brew_detection_on_this_machine() {
     assert_eq!(brew.found, brew.path.is_some());
     // 更新能力必须跟着 found 走
     assert_eq!(brew.caps.can_update, brew.found);
+}
+
+// ---- 更新检测:「有更新 / 已最新 / 检测失败」三条路径都得钉住 -------------------
+//
+// 三条路径的判据是**三态彼此可分**,而不是「调用了某个函数」:远端结果作为参数
+// 注入,所以这些用例与测试机装没装、有没有网无关。
+
+#[test]
+fn update_verdict_reports_available_up_to_date_and_failed() {
+    use super::remote_latest::Verdict;
+
+    // 有更新:远端 1.39.0 > 本地 1.38.0,且要带上目标版本(前端才能显示「当前 → 最新」)
+    assert_eq!(
+        evaluate(Some("1.38.0"), Some("1.39.0".to_string())),
+        Verdict::Available(Some("1.39.0".to_string()))
+    );
+    // 已最新:同版本(写法差异不算更新,缺段按 0)
+    assert_eq!(
+        evaluate(Some("22.11"), Some("22.11.0".to_string())),
+        Verdict::UpToDate
+    );
+    // 本地比远端新(用户手动拉过 main):不能说「有更新」
+    assert_eq!(
+        evaluate(Some("1.40.0"), Some("1.39.0".to_string())),
+        Verdict::UpToDate
+    );
+    // 检测失败:远端查询没有结果 → Failed(不是「已最新」)
+    assert_eq!(evaluate(Some("1.38.0"), None), Verdict::Failed);
+    // 远端有结果但本地版本未知:无从比较,不猜结论
+    assert_eq!(evaluate(None, Some("1.39.0".to_string())), Verdict::NoChannel);
+}
+
+#[test]
+fn update_verdict_only_claims_updates_for_real_version_bumps() {
+    // 预发布后缀不参与比较:同号正式版与 rc 视为同版本
+    // (「最新版里不取预发布」由各来源的解析函数负责,见 node 索引用例)
+    assert!(!is_newer("1.39.0-rc1", "1.39.0"));
+    assert!(!is_newer("v1.2.3", "1.2.3"));
+    assert!(is_newer("v1.2.4", "1.2.3"));
+    // 大版本领先就是「有更新」,与 node/go 的版本线无关(是否值得升是用的事)
+    assert!(is_newer("25.0.0", "22.11.0"));
+    // 无法解析成数字的版本串不参与比较
+    assert!(!is_newer("stable", "22.11.0"));
+}
+
+#[test]
+fn node_index_skips_prereleases() {
+    let body = r#"[
+      {"version":"v27.0.0-alpha.0.2.0","date":"2026-11-25","lts":false},
+      {"version":"v26.15.0","date":"2026-11-20","lts":"Krypton"},
+      {"version":"v26.14.0","date":"2026-10-01","lts":"Krypton"}
+    ]"#;
+    assert_eq!(node_latest_from_index(body), Some("26.15.0".to_string()));
+    assert_eq!(node_latest_from_index("not json"), None);
+}
+
+#[test]
+fn go_download_index_needs_stable_flag() {
+    let body = r#"[
+      {"version":"go1.28.0-rc1","stable":false},
+      {"version":"go1.27.5","stable":true}
+    ]"#;
+    assert_eq!(go_latest_from_dl(body), Some("1.27.5".to_string()));
+}
+
+#[test]
+fn dotnet_release_index_picks_highest_sdk() {
+    let body = r#"{"releases-index":[
+      {"channel-version":"11.0","latest-sdk":"11.0.101"},
+      {"channel-version":"10.0","latest-sdk":"10.0.405"},
+      {"channel-version":"8.0","latest-sdk":"8.0.428"}
+    ]}"#;
+    assert_eq!(dotnet_latest_sdk(body), Some("11.0.101".to_string()));
+}
+
+#[test]
+fn github_release_redirect_yields_tag_even_after_rename_hop() {
+    // 正常一跳(绝对 Location)
+    assert_eq!(
+        tag_for_test("https://github.com/Schniz/fnm/releases/tag/v1.39.0"),
+        Some("1.39.0".to_string())
+    );
+    // 改名仓库先 301 到规范名,再由下一跳给出 tag:相对 Location 也要能解析
+    let canonical = resolve_location(
+        "https://github.com/CoreyButler/nvm-windows/releases/latest",
+        "https://github.com/nvm-windows/nvm/releases/latest",
+    );
+    assert_eq!(canonical, "https://github.com/nvm-windows/nvm/releases/latest");
+    let relative = resolve_location(
+        "https://github.com/nvm-windows/nvm/releases/latest",
+        "/nvm-windows/nvm/releases/tag/v2.0.1",
+    );
+    assert_eq!(relative, "https://github.com/nvm-windows/nvm/releases/tag/v2.0.1");
+    assert_eq!(tag_for_test(&relative), Some("2.0.1".to_string()));
+    // 没有 tag 的跳转(有的仓库只跳 /releases 页)不得瞎猜
+    assert_eq!(tag_for_test("https://github.com/git/git/releases"), None);
+}
+
+#[test]
+fn remote_source_table_covers_page_items_and_keeps_known_gaps() {
+    // 页面里每一行都该有结论来源:包管理器通道,或这里的远端元数据通道
+    for tool in [
+        "node", "go", "dotnet", "vp", "brew", "uv", "fnm", "nvm", "gh", "pwsh",
+    ] {
+        assert!(has_source(tool), "{tool} 缺远端版本来源");
+    }
+    // 明确没有远端通道的三类:git(CLT/发行版管理)、rustup 系(以 rustup check 为准)、
+    // xcode(只能走 App Store 更新)—— 记为 unknown 而不是伪造结论
+    for tool in ["git", "rustup", "rustc", "cargo", "xcode"] {
+        assert!(!has_source(tool), "{tool} 不该有远端兜底通道");
+    }
+}
+
+#[cfg(not(windows))]
+#[test]
+fn brew_outdated_verbose_parses_current_to_latest() {
+    use super::remote_latest::Verdict;
+
+    // 有更新时 brew 的退出码是 1(实测),输出不能因为「命令失败」被丢掉
+    assert_eq!(
+        parse_brew_outdated("go (1.27.4) < 1.27.5\n", false),
+        Verdict::Available(Some("1.27.5".to_string()))
+    );
+    // rebuild 形态(`!=`)同样给出目标版本
+    assert_eq!(
+        parse_brew_outdated("wailbrew (0.15.0) != 0.15.3\n", false),
+        Verdict::Available(Some("0.15.3".to_string()))
+    );
+    // cask 的逗号修订号只取前半段
+    assert_eq!(
+        parse_brew_outdated("dotnet-sdk (10.0.101) < 10.0.102,10.0.102\n", false),
+        Verdict::Available(Some("10.0.102".to_string()))
+    );
+    // 无输出 + 成功 = 已是最新
+    assert_eq!(parse_brew_outdated("", true), Verdict::UpToDate);
+    assert_eq!(parse_brew_outdated("  \n", true), Verdict::UpToDate);
+    // 无输出但命令失败(brew 起不来/超时)= 检测失败
+    assert_eq!(parse_brew_outdated("", false), Verdict::Failed);
+    // 有输出但只是 brew 的报错行 = 检测失败(不得当成「有更新」)
+    assert_eq!(
+        parse_brew_outdated("Error: No available formula with the name \"nope\".\n", false),
+        Verdict::Failed
+    );
+}
+
+// TZD-226 / D2(质量工程师复验):「重试」必须真的重查,不能被 30 秒的失败缓存挡住。
+// 缓存复用规则是纯函数,所以这条判据可以脱离网络钉住:
+//   - 失败结果 + 显式 refresh  => 不复用(必须发请求)
+//   - 失败结果 + 普通刷新       => 30 秒内复用(避免面板来回切换时反复打远端)
+//   - 失败结果超过 30 秒        => 无论是否 refresh 都重查
+//   - 成功结果 30 分钟内        => 一直复用(远端版本不会秒变,refresh 也不重复打)
+#[test]
+fn failed_remote_result_is_not_reused_on_explicit_retry() {
+    use std::time::Duration;
+
+    // 刚失败、用户点「重试」:不复用缓存(= 会真的再查一次)
+    assert!(!should_reuse(None, Duration::from_millis(0), true));
+    // 刚失败、非显式刷新(面板重开):复用 30 秒内的失败结果
+    assert!(should_reuse(None, Duration::from_millis(0), false));
+    // 失败结果过了失败 TTL:即使不 refresh 也要重查
+    assert!(!should_reuse(None, Duration::from_secs(31), false));
+    // 成功结果:30 分钟内复用,refresh 也不额外打远端
+    assert!(should_reuse(Some("1.39.0"), Duration::from_secs(29 * 60), true));
+    assert!(should_reuse(Some("1.39.0"), Duration::from_secs(29 * 60), false));
+    // 成功结果过期:重查
+    assert!(!should_reuse(Some("1.39.0"), Duration::from_secs(31 * 60), false));
 }

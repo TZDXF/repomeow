@@ -67,14 +67,21 @@ export interface ToolchainStatus {
   caps: ToolchainCaps;
 }
 
-/** 「更新」按钮的自动检测状态(check_toolchain_update);unknown = 无查询通道或检测失败,退化为点击即更新 */
-export type ToolchainUpdateState = "unknown" | "up_to_date" | "update_available";
+/**
+ * 「更新」按钮的自动检测状态(check_toolchain_update)。
+ *
+ * `unknown` 与 `check_failed` 必须分开:前者是「这个工具/安装来源没有可用的
+ * 查询通道」(xcode 只能走 App Store、git 由命令行工具或发行版管理),后者是
+ * 「有通道但这次没查成」(网络/超时/输出解析不出)。两者都不能渲染成「已是最新」;
+ * 前者无可重试,后者点「重试」会真的重查。
+ */
+export type ToolchainUpdateState = "unknown" | "check_failed" | "up_to_date" | "update_available";
 
 /** 单个工具的更新检测结果 */
 export interface ToolchainUpdateInfo {
   tool: string;
   state: ToolchainUpdateState;
-  /** 可更新时的目标版本;无法解析(brew 通道)为 null */
+  /** 可更新时的目标版本(远端查到的那个);包管理器只报「有/没有」时为 null */
   latest: string | null;
 }
 /** 工具链管理操作(toolchain_op 的 op 参数) */
@@ -87,7 +94,8 @@ export type ToolchainOp =
   | "uninstall_version"
   | "login";
 
-/** 「关于」页的只读系统信息(get_system_info);非 macOS 各字段全为 null */
+/** 只读系统信息(get_system_info);非 macOS 各字段全为 null。
+ *  TZD-225 后关于页不再展示这些字段,消费方只剩 JDK 安装的 Rosetta 判定。 */
 export interface SystemInfo {
   /** `sw_vers -productVersion`(如 "27.3") */
   productVersion: string | null;

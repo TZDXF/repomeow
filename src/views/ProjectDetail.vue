@@ -31,6 +31,7 @@ import DockerCompose from "@/components/project/DockerCompose.vue";
 import AiAssetsView from "@/components/project/AiAssetsView.vue";
 import SpringBootCard from "@/components/java/SpringBootCard.vue";
 import RelocateProjectDialog from "@/components/project/RelocateProjectDialog.vue";
+import ProjectNotifySettings from "@/components/project/ProjectNotifySettings.vue";
 import CustomCommands from "@/components/scripts/CustomCommands.vue";
 import PackageScripts from "@/components/scripts/PackageScripts.vue";
 import TagPicker from "@/components/tags/TagPicker.vue";
@@ -373,6 +374,8 @@ async function saveDesc() {
                   </Button>
                 </div>
                 <OpenWithMenu v-if="project.path_exists" :project="worktreeProject ?? project" />
+                <!-- 项目级配置,与工作目录是否存在无关:路径失效(目录被移走)时也要能改通知开关 -->
+                <ProjectNotifySettings :project="project" />
               </div>
             </div>
 
