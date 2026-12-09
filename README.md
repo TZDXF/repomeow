@@ -1,141 +1,119 @@
 # RepoMeow · 喵库
 
-基于 **Tauri 2 + Vue 3 + TypeScript** 的本地开发项目管理中心（桌面端）。一窗集中登记本地项目，完成脚本、Docker Compose、Git、README 预览、Wiki 生成、项目 AI 问答、定时报告等操作；并通过内置 CLI + Skills 开放给 Codex、Claude Code 等 AI agent。
+一个装在电脑上的**本地项目管理中心**。把散落在硬盘各处的项目登记进来，就能在一个窗口里跑脚本、管 Docker 服务、看 Git 状态、读 README 和 AI 生成的 Wiki、跟项目对话查问题、按项目出日报周报——不用再开着五六个终端和编辑器窗口来回切。
 
-## macOS 安装
+## 它解决什么问题
 
-从 [Releases](https://github.com/TZDXF/repomeow/releases/latest) 下载与机器架构对应的 `.dmg`：
+- **项目散落在各处**：一个卡片列表就能看全所有项目，收藏、打标签、按名称或描述搜索，随时打开目录、编辑器或终端。
+- **记不住命令**：自动读出 `package.json` 的 scripts，加上自己写的自定义命令，点一下就在系统终端里跑起来。
+- **服务状态靠猜**：Docker Compose 的服务、端口、运行状态直接列出来，点端口就能打开页面。
+- **提交前要来回看**：Git 分支、改动、提交图谱、Stash、Worktree、冲突处理都在一个面板里。
+- **文档没人写**：让 AI 读项目生成结构化 Wiki，增量更新；README 直接在应用里渲染阅读。
+- **想不起来上次改了什么**：定时生成日报/周报，推送到企业微信、飞书、钉钉等 12 种渠道。
+- **AI 不知道你的项目**：项目问答基于项目上下文流式回答；还能把 RepoMeow 的能力通过 CLI 和内置技能交给 Codex、Claude Code 等 agent 调用。
 
-1. Apple Silicon（M 系列芯片）下载 `aarch64.dmg`，Intel Mac 下载 `x64.dmg`。
-2. 双击 `.dmg` 装载，把 `RepoMeow.app` 拖进「应用程序」（`/Applications`）。
-3. 推出磁盘映像，从「应用程序」正常打开 RepoMeow。
+## 安装
 
-正式发布包使用 **Developer ID Application** 证书签名，`.app` 与 `.dmg` 均提交 Apple 公证并装订票据，不需要执行 `xattr`、关闭 Gatekeeper 或选择「仍要打开」。不要从 dmg 内直接运行应用。
+从 [Releases](https://github.com/TZDXF/repomeow/releases/latest) 下载对应平台的安装包：
 
-## 功能特性
+| 平台 | 安装包 | 说明 |
+| --- | --- | --- |
+| macOS（Apple Silicon） | `*_aarch64.dmg` | 拖入「应用程序」。正式包已签名 + 公证，不需要 `xattr` 或关 Gatekeeper |
+| macOS（Intel） | `*_x64.dmg` | 同上 |
+| Windows | `*_x64-setup.exe`（NSIS） | 按向导安装 |
+| Linux | `.deb` / `.AppImage` | AppImage 直接运行 |
+
+> macOS 请从「应用程序」启动，不要直接在 dmg 里运行。首次打开如果希望应用常驻托盘，可在「设置 → 通用」把关闭行为改成「最小化到托盘」。
+
+## 三分钟上手
+
+1. **添加项目**：首页点「添加项目」，选一个本地目录。RepoMeow 会读出项目名、路径和 `package.json` 里的脚本，自动生成卡片。
+2. **看项目**：点卡片进详情页，能看到脚本列表、Docker 服务、Git 状态、文件树和 README。
+3. **跑起来**：点脚本旁的运行按钮，命令会在你熟悉的系统终端里执行，输出和报错都留在终端里。
+4. **改代码**：详情页右上角可以「在编辑器中打开」「在终端打开」「在文件管理器中打开」；编辑器会自动检测 VSCode。
+5. **收工**：需要的话在 Git 面板里切分支、提交、推送；也可以设一个定时任务，让 RepoMeow 周一早上把上周的进展写成周报发出去。
+
+## 功能导览
 
 ### 项目与脚本
 
-- **项目管理**：添加/归档/删除项目，可重指定或移动目录；卡片、表格双视图；名称/描述搜索、标签筛选、收藏
-- **脚本执行**：解析 `package.json` scripts 与自定义命令，分组折叠、一键在系统终端运行；常用命令在托盘弹窗快速执行
-- **Docker Compose**：自动扫描 compose 文件，解析服务与端口；`compose ps` 状态指示，浏览器直达端口
-- **Java 支持**：JDK 检测/安装引导、Spring Boot 识别
+- 添加、编辑、归档、删除项目，也可以重新指定或移动项目目录。
+- 卡片视图与表格视图切换；支持名称/描述搜索、标签筛选、收藏置顶。
+- 自动解析 `package.json` 的 `scripts` 和自定义命令，按分组折叠，一键在系统终端运行。
+- 托盘弹窗里可以直接搜索并执行常用命令，不用打开主窗口。
+- 扫描项目内的 Docker Compose 文件，列出服务与端口，显示 `compose ps` 状态，点端口直达浏览器。
+- 顺带支持 Java 项目：检测 JDK、识别 Spring Boot 工程并给出安装引导。
 
 ### Git
 
-- **状态与写操作**：状态总览、分支切换、提交/拉取/推送；拉取冲突弹窗引导；push 被拒提示先拉取；未跟踪文件显式勾选；支持自动拉取
-- **提交图谱**：d3 渲染分支/提交拓扑（GitGraph）
-- **Stash 与 Worktree**：Stash 列表、弹出/清理、差异查看；Worktree 管理
-- **冲突解决**：合并冲突逐个处理，可交给内置 Agent 自动修改并暂存文本冲突
-- **账号绑定**：绑定 GitHub / Gitee / GitLab 账号，浏览仓库、一键克隆添加
+- 状态总览、分支切换、提交、拉取、推送；push 被服务端拒绝时提示先拉取，拉取冲突会弹出引导。
+- 未跟踪文件需要显式勾选才会进提交，避免误加。
+- 提交图谱：d3 渲染的分支与提交拓扑，看清谁合并了谁。
+- Stash 列表、弹出、清理与差异查看；Worktree 管理。
+- 合并冲突可逐个处理，也可以交给内置 Agent 自动改文本冲突并暂存。
+- 绑定 GitHub / Gitee / GitLab 账号后，可以浏览远端仓库、一键克隆并添加到项目列表。
+- 可选「自动拉取」，定期把远端更新拿下来。
 
 ### 阅读与文档
 
-- **文件预览**：项目文件树、CodeMirror 6 语法高亮、vscode-icons 文件图标
-- **Markdown 预览**：README 抽屉式渲染（Shiki 高亮、代码复制/折叠、表格复制与导出 CSV/TSV/MD），四套 MD 主题
-- **AI Wiki**：自动生成结构化 Wiki，支持增量更新与整本重生成，可经 ACP Agent 驱动
+- 项目文件树 + CodeMirror 语法高亮 + vscode-icons 图标，常见代码文件可以直接看。
+- README 抽屉式渲染：Shiki 代码高亮、代码块复制与折叠、表格复制及导出 CSV/TSV/Markdown，四套 Markdown 主题。
+- AI Wiki：读项目结构、代码和文档，生成结构化 Wiki（模块、入口、约定、常见任务），支持单章增量更新或整本重新生成。
 
-### AI 能力
+### AI 助手
 
-- **项目问答**：基于项目上下文与 AI 对话（流式输出、思考过程展示、上下文占用指示），多轮会话与历史记录
-- **AI 接入**：内置多厂商/模型目录与自定义接入配置；提示词管理；AI 用量统计（含缓存 token）
-- **AI 资源库**：技能（Skill）市场浏览/安装/分组、通用 MCP 服务器定义、一键生成 AGENTS.md（自动对齐 CLAUDE.md 引用）、从 CC Switch 导入；可作 git 仓库备份同步远端，支持安全扫描
+- **项目问答**：基于项目上下文和 AI 多轮对话，流式输出并展示思考过程与上下文占用，历史会话可回看。
+- **AI 接入**：内置常见厂商/模型目录，也可以自己填接入地址；提示词单独管理；按模型统计 token 用量（含缓存命中）。
+- **AI 资源库**：浏览/安装/分组管理技能（Skill），维护 MCP 服务器定义，一键生成 `AGENTS.md`（自动对齐已有的 `CLAUDE.md`），可从 CC Switch 导入；资源库可作为 git 仓库同步到远端并带安全扫描。
 
-### 报告与自动化
+### 报告与通知
 
-- **报告生成**：按项目与日期生成日报/周报（AI 汇总提交与变更），报告历史归档
-- **定时任务**：内置调度引擎，定时报告计划，结合中国工作日历跳过节假日
-- **通知渠道**：把日报/周报、跟踪更新拉取到的代码更新、Wiki 自动更新完成与应用新版本日志推送到 12 种渠道（企业微信/钉钉/飞书群机器人、微信与 QQ 中继、Telegram/Slack/Discord/Bark/ntfy/Gotify/自定义 Webhook，支持签名校验与测试发送）；各渠道的获取方式、数据流向与排障见 [docs/notify-channels.md](docs/notify-channels.md)
-- **Console CLI**：安装包提供独立 `repomeow-cli`，支持原生管道、重定向和退出码；通过 CLI 写入后，同数据目录的 GUI 自动刷新。配套内置 `repomeow` 技能可导入资源库并部署到各 agent，详见 [CLI.md](CLI.md)
+- 按项目和时间范围生成日报/周报：AI 汇总期间的提交与变更，报告归档留痕。
+- 内置定时调度，可给每个项目设报告计划，并自动跳过中国法定节假日。
+- 生成结果可以推送到 12 种渠道：企业微信群机器人、钉钉、飞书群机器人、微信与 QQ 中继、Telegram、Slack、Discord、Bark、ntfy、Gotify、自定义 Webhook（支持签名校验和测试发送）。
+  各渠道的获取方式、数据流向和排障见 [docs/notify-channels.md](docs/notify-channels.md)。
 
 ### 桌面体验
 
-- **系统托盘**：托盘迷你弹窗速览项目、搜索并执行常用命令；关闭行为可配置（最小化到托盘/退出）；支持开机自启（静默驻留托盘）
-- **多方式打开**：资源管理器 / VSCode（自动检测）/ 终端，编辑器图标自动缓存
-- **自动更新**：内置更新检查与升级提示
-- **个性化**：亮/暗主题 + island 皮肤、Markdown 主题、中/英文界面，设置持久化
-- **界面缩放**：`Ctrl` + `-` 缩小、`Ctrl` + `=` / `+` 放大、`Ctrl` + `0` 回到 100%（macOS 用 `Cmd`）；倍率 50%–200%、步长 10%，重启后保留，也可在「设置 → 通用 → 界面缩放」调整
+- **系统托盘**：迷你弹窗速览项目、搜索并执行命令；关闭窗口可选择「最小化到托盘」或「退出」；支持开机自启（静默驻留托盘）。
+- **自动更新**：应用内检查新版本并提示升级。
+- **个性化**：亮/暗主题和 island 皮肤、Markdown 主题、中英文界面，设置自动保存。
+- **界面缩放**：`Ctrl`/`Cmd` + `+` 放大、`-` 缩小、`0` 复位，范围 50%–200%，重启后保留，也可在「设置 → 通用 → 界面缩放」调整。
 
-## 技术栈
+## 让 AI agent 也能用
 
-| 层 | 技术 |
+安装包里带一个独立的 `repomeow-cli`：不开窗口，直接以 JSON 输出项目、报告、配置等数据，退出码可被判读，适合脚本和 AI 调用。CLI 写入后，同数据目录的 GUI 会自动刷新。
+
+配合内置的 `repomeow` 技能，Codex、Claude Code 这类 agent 可以直接帮你登记项目、生成报告、改设置：
+
+1. 「设置 → CLI」里点「添加到用户 PATH」，重启终端和 AI 工具（macOS/Linux 手动把可执行文件所在目录加入 PATH）。
+2. 点「导入到资源库」，把内置技能导进 AI 资源库。
+3. 在「项目 → AI 资源」把技能部署到对应 agent 的 skills 目录（如 `.claude/skills`）。
+
+完整命令、输出约定和示例见 [CLI.md](CLI.md)。
+
+## 数据放在哪
+
+应用数据都在 `~/.repomeow/`（Windows 为 `C:\Users\<用户名>\.repomeow\`）：
+
+| 内容 | 位置 |
 | --- | --- |
-| 前端 | Vue 3（`<script setup>`）、Vite、TypeScript、Pinia、Vue Router |
-| UI | shadcn-vue（reka-ui）、Tailwind CSS v4、lucide 图标、vue-sonner |
-| 编辑/图表 | CodeMirror 6（文件预览）、d3（Git 图谱）、ECharts（统计图） |
-| 渲染 | vue-stream-markdown（Shiki 高亮） |
-| 后端 | Tauri 2（Rust）、rusqlite（bundled SQLite）、tokio、clap（内置 CLI） |
-| 国际化 | vue-i18n（zh-CN 默认 / en-US 回退） |
-| 工具链 | oxlint（静态检查）、oxfmt（代码格式化）、Vitest（单元测试） |
+| 项目、标签、自定义命令、报告历史、AI 用量 | `projects.db`（SQLite） |
+| 界面与功能设置 | `settings.json` |
+| AI 提示词 | `prompts/*.md` |
+| AI 接入配置 | `ai-config.json` |
+| 生成的 Wiki | `wiki/<项目名>-<hash>/` |
 
-## 开发环境
+备份就是复制整个 `~/.repomeow/` 目录（建议先退出应用）。运行期缓存（编辑器图标、中国节假日表）在安装目录的 `data/` 下，不可写时会静默降级，不影响使用。
 
-- [Node.js](https://nodejs.org/) `^20.19.0 || >=22.12.0`（与 Vite 8 的引擎要求一致）与 [pnpm](https://pnpm.io/) 11.10.0（勿用 npm）
-- [Rust](https://rustup.rs/) 工具链
-- Tauri 2 系统依赖（Windows 需 WebView2，见 [Tauri 官方文档](https://v2.tauri.app/start/prerequisites/)）
+## 常见问题
 
-## 常用命令
+- **启动提示权限/无法写入**：确认 `~/.repomeow/` 可写；用 `REPOMEOW_DATA_DIR` 环境变量可以换一个数据目录。
+- **脚本跑不起来**：脚本运行在系统终端里，命令依赖的 Node/pnpm/JDK 需要在终端环境本身可用。
+- **推送被拒**：一般是远端有新提交，先在 Git 面板拉取再推送；冲突会弹窗引导。
+- **AI 功能不可用**：先在「设置 → AI 接入」配置可用的供应商和模型；报告和 Wiki 都需要模型。
+- **通知没收到**：在渠道设置里用「测试发送」验证；Webhook 地址、签名密钥和网络可达性是最常见的三个原因，见 [docs/notify-channels.md](docs/notify-channels.md)。
 
-```bash
-pnpm install        # 安装依赖
-pnpm start          # tauri dev:完整桌面端开发(前端 + Rust 热更新)
-pnpm dev            # 仅 Vite 前端(端口 1420)
-pnpm build          # 类型检查(vue-tsc)+ 前端构建 + 首屏入口 500 KiB 预算检查
-pnpm build:desktop  # 打包桌面安装包(Windows NSIS)
-pnpm lint           # oxlint 静态检查
-pnpm lint:fix       # 自动修复可修 lint 问题
-pnpm format         # oxfmt 格式化 src/
-pnpm format:check   # 仅检查格式(CI 用)
-pnpm test:unit      # Vitest 单元测试(src/**/*.test.ts)
-pnpm cli:dev -- project list     # 以 CLI 模式运行主程序(不开窗口)
-pnpm release:local  # 本地发布流程调试(另有 check/build/sign/latest/all 子命令)
-```
+## 参与开发
 
-> 改动后验证：`pnpm lint` + `pnpm test:unit` + `pnpm build`；Rust 侧 `src-tauri/` 下 `cargo check` / `cargo test`。
-
-上表是精简版；逐条对齐 `package.json` scripts 的完整速查（本地启动、构建、静态检查、测试、发布脚本与 `quality.yml` / `release.yml` 的 CI 入口）见 [构建与测试速查](docs/build-and-test.md)。
-
-开发构建的调试信息、缓存取舍及首次/增量编译测量方法见 [开发构建与测量](scripts/README-dev-build.md)。
-
-## 目录结构
-
-```
-src/                    Vue 前端
-  views/                页面:ProjectsHome / ProjectDetail / ProjectFiles / GitGraph
-                        / ProjectWiki / ReportHistory / ResourceSkillPreview
-                        / Settings / TrayPopup(托盘迷你弹窗)
-  components/           ui/(shadcn-vue 生成,勿手改)+ 按域划分的业务组件
-                        (ai-elements / chat / files / git / markdown / report / wiki 等)
-  composables/          组合式函数,部分按子域分目录(files/ git/ wiki/)
-  stores/               Pinia:projects / settings / tags / wiki / chat / ai-config
-                        / background-tasks / batch-report / pins / project-assets 等
-  i18n/locales/         zh-CN.ts、en-US.ts(键需对齐,locales.test.ts 校验)
-  lib/                  cmd() Tauri 桥、路径/格式化等工具(单测与源码同目录)
-src-tauri/
-  src/commands/         Tauri 命令域(project / git / script / docker / files / wiki
-                        / chat / ai / report / java / open / tag 等)
-  src/agent/            内置 Agent(llm 适配、会话、压缩、工具)
-  src/ai/               AI 接入(厂商/模型目录、SDK、Wiki 大纲、提示词)
-  src/cli/              内置 CLI(首参数子命令进入,JSON 输出;技能文本在仓库根 skills/)
-  src/scheduler/        定时任务调度引擎(日历 / 配置 / 执行 / 运行时)
-  src/db/               SQLite 连接与迁移执行器(rusqlite)
-  migrations/           SQL 迁移 NNN_name.sql(按 user_version 幂等应用,清单以目录为准)
-scripts/                release/(发布流程)
-skills/repomeow/        内置技能(SKILL.md 入口 + references/ 细分,随二进制打包)
-```
-
-## 数据存储
-
-应用数据位于 `~/.repomeow/`（Windows：`C:\Users\<用户名>\.repomeow\`）：
-
-- `projects.db` — SQLite 数据库（项目、标签、自定义命令、报告历史、AI 用量等）
-- `settings.json` — 界面与功能设置（主题、语言等）
-- `prompts/*.md` — AI 提示词
-- `ai-config.json` — AI 接入配置
-- `wiki/<项目名>-<hash>/` — 生成的项目 Wiki
-
-运行期缓存（编辑器图标、中国节假日）位于安装目录 `data/`，不可写时静默降级。
-
-## 推荐 IDE 配置
-
-[VS Code](https://code.visualstudio.com/) + [Vue - Official](https://marketplace.visualstudio.com/items?itemName=Vue.volar) + [Tauri](https://marketplace.visualstudio.com/items?itemName=tauri-apps.tauri-vscode) + [rust-analyzer](https://marketplace.visualstudio.com/items?itemName=rust-lang.rust-analyzer) + [Oxc](https://marketplace.visualstudio.com/items?itemName=oxc.oxc-vscode)（oxlint + oxfmt 一体）
+技术栈、目录结构、构建与测试、发布流程都在 [docs/development.md](docs/development.md)；逐条命令对齐 `package.json` 的速查见 [docs/build-and-test.md](docs/build-and-test.md)（`pnpm start` 桌面端开发、`pnpm lint` / `pnpm test:unit` / `pnpm build` 是提交前的三道关）。界面文案的中英文对齐规则见 [docs/i18n-translator.md](docs/i18n-translator.md)。
