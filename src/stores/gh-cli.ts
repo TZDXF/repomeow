@@ -64,8 +64,15 @@ export const useGhCliStore = defineStore("gh-cli", () => {
     return probe(force);
   }
 
-  /** 手动刷新入口(设置页「重新探测」按钮) */
-  function refresh(): Promise<GhCliStatus | null> {
+  /**
+   * 手动刷新入口（设置页 / 弹窗的「重新探测」）。
+   * 已有探测在进行时**不能**退化成它的结果：先等它结束，再排队发一次 force，
+   * 否则用户点「重新探测」拿到的可能仍是旧请求的非 force 结果。
+   */
+  async function refresh(): Promise<GhCliStatus | null> {
+    if (inFlight) {
+      await inFlight;
+    }
     return probe(true);
   }
 

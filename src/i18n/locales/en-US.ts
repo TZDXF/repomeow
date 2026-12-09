@@ -2184,7 +2184,7 @@ export default {
       ghRefresh: "Probe again",
       ghTimeout: "Timed out probing gh status",
       ghTimeoutHint:
-        "gh took longer than the wait limit (it may be verifying credentials over the network) and was retried once. Click Probe again later — this does not mean gh is not installed",
+        "gh took longer than the wait limit (it may be verifying credentials over the network); a timed-out probe is retried once before it is reported (except the local version check). Click Probe again later — this does not mean gh is not installed",
       ghStaleNote:
         "This probe did not succeed; showing the last successful result ({time}): {reason}",
       ghLogin: "Signed-in account",

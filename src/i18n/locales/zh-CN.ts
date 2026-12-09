@@ -2088,8 +2088,8 @@ export default {
       ghRefresh: "重新探测",
       ghTimeout: "探测 gh 状态超时",
       ghTimeoutHint:
-        "gh 的响应超过了等待上限（可能正在联网校验凭据），已自动重试一次。稍后再点「重新探测」即可，不代表 gh 未安装",
-      ghStaleNote: "本次探测未成功，已沿用上次成功结果（{time}）:{reason}",
+        "gh 的响应超过了等待上限（可能正在联网校验凭据），超时会重试一次后再上报（本地版本探测除外）。稍后再点「重新探测」即可，不代表 gh 未安装",
+      ghStaleNote: "本次探测未成功，已沿用上次成功结果（{time}）：{reason}",
       ghLogin: "登录账号",
       ghOrganizations: "组织归属",
       ghOrganizationsEmpty: "（无组织）",

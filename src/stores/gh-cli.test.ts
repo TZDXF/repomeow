@@ -135,3 +135,31 @@ describe("gh 状态 store:同一会话内共用一份结果", () => {
     expect(store.status?.state).toBe("logged_out");
   });
 });
+
+describe("gh 状态 store:手动刷新不能被进行中的普通探测吞掉", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    probe.mockReset();
+  });
+
+  it("普通探测进行中时点「重新探测」:先等它结束,再真正发一次 force", async () => {
+    const store = useGhCliStore();
+    // 默认实现:第二次(force)调用立即返回可用结果
+    probe.mockResolvedValue(status());
+    let release: ((value: GhCliStatus) => void) | undefined;
+    probe.mockImplementationOnce(
+      () =>
+        new Promise<GhCliStatus>((r) => {
+          release = r;
+        }),
+    );
+    const first = store.ensure();
+    // 此时 inFlight 是 enable 的普通探测;手动刷新不能退化成它的结果
+    const forced = store.refresh();
+    release!(status());
+    await Promise.all([first, forced]);
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(probe.mock.calls[1]).toEqual([true]);
+    expect(store.loading).toBe(false);
+  });
+});

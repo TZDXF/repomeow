@@ -166,12 +166,18 @@ async function ensureAccountsLoaded() {
   }
   accountsLoading.value = true;
   try {
-    const [accs, remoteUrls] = await Promise.all([listGitAccounts(), listProjectRemoteUrls()]),
-      // 设置页启用 GitHub CLI 集成时才探测 gh:状态探测给出可读失败态,
-      // 仅 state=available 才并入虚拟账号(其 id 固定为 0,仓库/克隆沿用同一份登录信息);
-      // ensure() 读共用 store 的缓存,重新打开弹窗不会重新拉起 gh
-      status = settingsStore.enableGhCli ? await ghStore.ensure() : null,
-      ghAccount = status ? ghCliAccountFromStatus(status, GH_CLI_ACCOUNT_ID) : null;
+    const [accs, remoteUrls] = await Promise.all([listGitAccounts(), listProjectRemoteUrls()]);
+    // 设置页启用 GitHub CLI 集成时才探测 gh:状态探测给出可读失败态;
+    // ensure() 读共用 store 的缓存,重新打开弹窗不会重新拉起 gh
+    if (settingsStore.enableGhCli) {
+      await ghStore.ensure();
+    }
+    // 账号行一律从 store 读(不取 ensure() 的返回值):探测命令本身失败时 store 会保留
+    // 上次可用结果,若按返回值判定就会静默把「GitHub CLI」从下拉里去掉,与设置页不一致。
+    // 仅 state=available 才并入虚拟账号(其 id 固定为 0,仓库/克隆沿用同一份登录信息)
+    const ghAccount = settingsStore.enableGhCli
+      ? ghCliAccountFromStatus(ghStore.status, GH_CLI_ACCOUNT_ID)
+      : null;
     accounts.value = ghAccount ? [...accs, ghAccount] : accs;
     addedRemotes.value = new Set(remoteUrls.map(normalizeRemoteUrl));
     if (accounts.value.length > 0 && selectedAccountId.value == null) {
@@ -511,19 +517,21 @@ function switchMode(m: "local" | "clone" | "account") {
       </form>
 
       <div v-else-if="mode === 'account'" class="flex min-w-0 flex-col gap-3">
-        <!-- gh 已启用且已知状态但不可用:未安装 / 未登录 / 调用失败 / 探测超时分别给可读提示 -->
+        <!-- gh 已启用且已知状态:不可用(未安装/未登录/调用失败/探测超时)或沿用上次成功结果时,
+             给出可读提示 + 就地「重新探测」入口(两类情况共用同一块,不再分两个分支) -->
         <div
-          v-if="settingsStore.enableGhCli && ghStore.status && ghHint"
+          v-if="settingsStore.enableGhCli && ghStore.status && (ghHint || ghStale)"
           class="flex flex-col gap-1 rounded-md border border-dashed px-3 py-2.5"
         >
           <p
+            v-if="ghHint"
             role="alert"
             class="text-sm font-medium"
             :class="ghHint.tone === 'error' ? 'text-destructive' : 'text-amber-600'"
           >
             {{ t(ghHint.titleKey) }}
           </p>
-          <p class="text-xs text-muted-foreground">{{ t(ghHint.hintKey) }}</p>
+          <p v-if="ghHint" class="text-xs text-muted-foreground">{{ t(ghHint.hintKey) }}</p>
           <p v-if="ghDetail" class="text-xs break-all text-muted-foreground">{{ ghDetail }}</p>
           <p v-if="ghStale" class="text-xs break-all text-muted-foreground">
             {{
@@ -544,18 +552,6 @@ function switchMode(m: "local" | "clone" | "account") {
             {{ t("settings.accounts.ghRefresh") }}
           </Button>
         </div>
-        <!-- 可用但本次探测超时/失败:账号照旧展示,只在下方说明「沿用上次结果」 -->
-        <p
-          v-else-if="settingsStore.enableGhCli && ghStale"
-          class="flex flex-col gap-1 rounded-md border border-dashed px-3 py-2.5 text-xs text-muted-foreground"
-        >
-          {{
-            t("settings.accounts.ghStaleNote", {
-              time: probedAtLabel(ghStale.probedAtMs),
-              reason: ghStale.reason || t("settings.accounts.ghTimeout"),
-            })
-          }}
-        </p>
         <!-- 探测命令本身失败(后端异常):给出原因,不把失败伪装成「没有账号」 -->
         <p
           v-if="settingsStore.enableGhCli && ghStore.error"
