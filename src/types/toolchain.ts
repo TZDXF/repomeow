@@ -87,7 +87,8 @@ export type ToolchainOp =
   | "uninstall_version"
   | "login";
 
-/** 「关于」页的只读系统信息(get_system_info);非 macOS 各字段全为 null */
+/** 只读系统信息(get_system_info);非 macOS 各字段全为 null。
+ *  TZD-225 后关于页不再展示这些字段,消费方只剩 JDK 安装的 Rosetta 判定。 */
 export interface SystemInfo {
   /** `sw_vers -productVersion`(如 "27.3") */
   productVersion: string | null;

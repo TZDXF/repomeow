@@ -1909,22 +1909,6 @@ export default {
     about: {
       title: "关于",
       description: "本地开发项目管理中心",
-      productVersion: "系统版本",
-      buildVersion: "构建号",
-      machine: "内核架构",
-      arch: "arch 报告架构",
-      /** Rosetta 下 arch 报 i386(命令自身行为),这里说明清楚免得被当成假值 */
-      archRosettaNote:
-        "`arch` 在 Rosetta 下报 i386 属该命令自身行为,实际运行的仍是 x86_64;内核架构一行才是可靠取值。",
-      /** 非 Rosetta 的不一致(Intel Mac 上 arch 也报 i386):说明它是 BSD 遗留取值 */
-      archLegacyNote:
-        "`arch` 报 i386 是它的 BSD 遗留取值,任何 x86_64 进程都这样,与 Rosetta 无关;以内核架构一行为准。",
-      /**
-       * Rosetta 提示只用于「确证被翻译」:这里给出可执行的处置(换原生包),
-       * 而不是只说「性能会下降」。
-       */
-      rosettaWarning:
-        "当前进程运行在 Rosetta 下(内核架构 {machine},非原生 arm64),所有操作与 JDK 安装都只能使用 x86_64 版本,性能会明显下降。请下载标注 Apple Silicon / arm64 的安装包重装以恢复原生性能。",
     },
     ai: {
       title: "AI 接入",
