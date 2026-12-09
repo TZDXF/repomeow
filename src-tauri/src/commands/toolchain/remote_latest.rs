@@ -154,18 +154,28 @@ struct CacheEntry {
 static CACHE: LazyLock<Mutex<HashMap<String, CacheEntry>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// 缓存条目能否复用。
+///
+/// - 成功结果 30 分钟内直接复用(远端版本不会秒变,重复点也不该重复打远端);
+/// - 失败结果只在**非显式重试**时复用 30 秒:用户点「重试」/「重新检测」就是
+///   「刚才那次不算,再查一遍」,这时必须真的发出请求,否则网络恢复后点重试
+///   看到的还是上一次的失败结论(徽标闪一下又回「检测失败」)。
+pub(super) fn should_reuse(latest: Option<&str>, age: Duration, refresh: bool) -> bool {
+    match latest {
+        Some(_) => age < SUCCESS_TTL,
+        None => !refresh && age < FAILURE_TTL,
+    }
+}
+
 /// 查该工具的远端最新版本;`None` = 查询失败。成功/失败都进缓存(时长不同)。
-pub(super) fn latest_version(tool: &str) -> Option<String> {
+/// `refresh` = 用户显式要求重查时绕过**失败**缓存(成功缓存仍然复用)。
+pub(super) fn latest_version(tool: &str, refresh: bool) -> Option<String> {
     let source = source_for(tool)?;
     let cached = {
         let cache = CACHE.lock().ok()?;
         cache.get(tool).and_then(|entry| {
-            let ttl = if entry.latest.is_some() {
-                SUCCESS_TTL
-            } else {
-                FAILURE_TTL
-            };
-            (entry.at.elapsed() < ttl).then(|| entry.latest.clone())
+            should_reuse(entry.latest.as_deref(), entry.at.elapsed(), refresh)
+                .then(|| entry.latest.clone())
         })
     };
     if let Some(value) = cached {
@@ -184,12 +194,13 @@ pub(super) fn latest_version(tool: &str) -> Option<String> {
     value
 }
 
-/// 该工具的更新结论。`installed` 是页面上展示的本地版本(未安装/取不到时 None)。
-pub(super) fn verdict(tool: &str, installed: Option<&str>) -> Verdict {
+/// 该工具的更新结论。`installed` 是页面上展示的本地版本(未安装/取不到时 None);
+/// `refresh` 表示这次是用户显式触发的重查(绕过失败缓存)。
+pub(super) fn verdict(tool: &str, installed: Option<&str>, refresh: bool) -> Verdict {
     if source_for(tool).is_none() {
         return Verdict::NoChannel;
     }
-    evaluate(installed, latest_version(tool))
+    evaluate(installed, latest_version(tool, refresh))
 }
 
 /// 结论判定本体(纯函数:远端结果由参数传入,单测可钉住三种路径)

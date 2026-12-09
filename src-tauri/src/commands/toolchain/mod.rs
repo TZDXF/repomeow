@@ -73,10 +73,14 @@ pub async fn list_toolchain_versions(tool: String) -> AppResult<Vec<ToolchainRem
 ///
 /// `current` 是页面上展示的本地版本:远端兜底通道用「远端 > 本地」判定,
 /// 基准必须与界面显示同一个值,否则会出现「页面显示 22.11,结论却按 24 算」。
+///
+/// `refresh` 是用户显式触发的重查(点「重试」/「重新检测」):它绕过**失败**缓存
+/// 让这次真的发出远端请求,成功结果仍按 30 分钟缓存复用。
 #[tauri::command]
 pub async fn check_toolchain_update(
     tool: String,
     current: Option<String>,
+    refresh: Option<bool>,
 ) -> AppResult<ToolchainUpdateInfo> {
     let tool = tool.trim().to_string();
     if !TOOLS.iter().any(|spec| spec.id == tool) {
@@ -85,8 +89,9 @@ pub async fn check_toolchain_update(
     let current = current
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
+    let refresh = refresh.unwrap_or(false);
     tokio::task::spawn_blocking(move || {
-        update_check::check_toolchain_update_blocking(&tool, current.as_deref())
+        update_check::check_toolchain_update_blocking(&tool, current.as_deref(), refresh)
     })
     .await
     .map_err(|error| AppError::coded(ErrorCode::IoError, error.to_string()))

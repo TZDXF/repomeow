@@ -116,7 +116,7 @@ function hintText(tool: ToolchainStatus): string | null {
   return tool.id === "git" ? t("settings.devEnv.tools.gitUnavailable", { hint: text }) : text;
 }
 
-async function scan() {
+async function scan(refresh = false) {
   if (scanning.value) {
     return;
   }
@@ -124,7 +124,7 @@ async function scan() {
   try {
     items.value = await cmd<ToolchainStatus[]>("detect_toolchains");
     scanned.value = true;
-    checkAllUpdates();
+    checkAllUpdates(refresh);
   } catch (e) {
     toast.error(e instanceof Error ? e.message : String(e));
   } finally {
@@ -157,8 +157,17 @@ const updateInfo = ref<Record<string, ToolchainUpdateInfo>>({}),
   /** 在途标记(每工具一个):面板反复点「重新检测」不叠加请求 */
   updateInFlight = ref<Record<string, boolean>>({});
 
-/** 检测单个工具的更新;命令本身失败按「检测失败」处理,不伪装成「未知/无通道」 */
-async function checkUpdate(tool: ToolchainStatus): Promise<ToolchainUpdateInfo | null> {
+/**
+ * 检测单个工具的更新;命令本身失败按「检测失败」处理,不伪装成「未知/无通道」。
+ *
+ * `refresh = true` 表示这是**用户显式**触发的重查(点「重试」「重新检测」,
+ * 或点「更新」前的补检):后端据此绕过失败缓存,让这次真的发出远端请求 ——
+ * 否则网络恢复后点「重试」只会命中 30 秒的失败缓存,徽标闪一下又回「检测失败」。
+ */
+async function checkUpdate(
+  tool: ToolchainStatus,
+  refresh = false,
+): Promise<ToolchainUpdateInfo | null> {
   if (updateInFlight.value[tool.id]) {
     return updateInfo.value[tool.id] ?? null;
   }
@@ -168,6 +177,7 @@ async function checkUpdate(tool: ToolchainStatus): Promise<ToolchainUpdateInfo |
       tool: tool.id,
       // 远端兜底通道按「远端 > 本地」判定,基准必须是页面上显示的那个版本
       current: tool.version,
+      refresh,
     });
     updateInfo.value[tool.id] = info;
     return info;
@@ -179,26 +189,30 @@ async function checkUpdate(tool: ToolchainStatus): Promise<ToolchainUpdateInfo |
   }
 }
 
-/** 扫描完成后对**每条已检出**的行触发:能不能由本应用代跑更新(caps)另说 */
-function checkAllUpdates() {
+/**
+ * 扫描完成后对**每条已检出**的行触发:能不能由本应用代跑更新(caps)另说。
+ * 首屏那次传 `refresh = false`(可以吃缓存),点「重新检测」传 true(强制重查)。
+ */
+function checkAllUpdates(refresh = false) {
   for (const tool of items.value) {
     if (tool.found) {
-      void checkUpdate(tool);
+      void checkUpdate(tool, refresh);
     }
   }
 }
 
-/** 「重试」:清掉旧结论再查一次(失败缓存只有 30 秒,点了就该真的重查) */
+/** 「重试」:清掉旧结论并强制重查(绕过后端的失败缓存,必须真的发出请求) */
 async function retryCheck(tool: ToolchainStatus) {
   delete updateInfo.value[tool.id];
-  await checkUpdate(tool);
+  await checkUpdate(tool, true);
 }
 
 /** 点击「更新」:已最新仅提示;无结论(检测失败/vp 等)时先补检一次,再决定是否执行 */
 async function update(tool: ToolchainStatus) {
   let info = updateInfo.value[tool.id];
   if (!info || info.state === "unknown" || info.state === "check_failed") {
-    info = (await checkUpdate(tool)) ?? updateInfo.value[tool.id];
+    // 用户主动点「更新」时的补检也算显式重查:不能吃上一次的失败缓存
+    info = (await checkUpdate(tool, true)) ?? updateInfo.value[tool.id];
   }
   if (info?.state === "up_to_date") {
     toast.info(t("settings.devEnv.tools.alreadyLatest", { name: displayName(tool) }));
@@ -365,7 +379,8 @@ onMounted(() => {
           {{ t("settings.devEnv.tools.hint") }}
         </p>
       </div>
-      <Button size="sm" variant="outline" :disabled="scanning" @click="scan">
+      <!-- 点「重新检测」是用户显式刷新:更新检测也强制重查(绕过后端失败缓存) -->
+      <Button size="sm" variant="outline" :disabled="scanning" @click="scan(true)">
         <RotateCw class="h-4 w-4" :class="scanning && 'animate-spin'" />
         {{ scanning ? t("settings.devEnv.tools.rescanning") : t("settings.devEnv.tools.rescan") }}
       </Button>

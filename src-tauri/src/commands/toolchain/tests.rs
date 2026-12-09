@@ -20,7 +20,7 @@ use super::process::parse_shell_path_output;
 use super::process::classify_source;
 use super::remote_latest::{
     dotnet_latest_sdk, evaluate, go_latest_from_dl, has_source, is_newer,
-    node_latest_from_index, tag_for_test, resolve_location,
+    node_latest_from_index, resolve_location, should_reuse, tag_for_test,
 };
 // `parse_brew_outdated` 只在 `not(windows)` 下编译(Windows 上 brew 通道恒为
 // NoChannel),导入必须跟它同门控,否则 Windows 的 lib-test 目标会 E0432。
@@ -2060,4 +2060,27 @@ fn brew_outdated_verbose_parses_current_to_latest() {
         parse_brew_outdated("Error: No available formula with the name \"nope\".\n", false),
         Verdict::Failed
     );
+}
+
+// TZD-226 / D2(质量工程师复验):「重试」必须真的重查,不能被 30 秒的失败缓存挡住。
+// 缓存复用规则是纯函数,所以这条判据可以脱离网络钉住:
+//   - 失败结果 + 显式 refresh  => 不复用(必须发请求)
+//   - 失败结果 + 普通刷新       => 30 秒内复用(避免面板来回切换时反复打远端)
+//   - 失败结果超过 30 秒        => 无论是否 refresh 都重查
+//   - 成功结果 30 分钟内        => 一直复用(远端版本不会秒变,refresh 也不重复打)
+#[test]
+fn failed_remote_result_is_not_reused_on_explicit_retry() {
+    use std::time::Duration;
+
+    // 刚失败、用户点「重试」:不复用缓存(= 会真的再查一次)
+    assert!(!should_reuse(None, Duration::from_millis(0), true));
+    // 刚失败、非显式刷新(面板重开):复用 30 秒内的失败结果
+    assert!(should_reuse(None, Duration::from_millis(0), false));
+    // 失败结果过了失败 TTL:即使不 refresh 也要重查
+    assert!(!should_reuse(None, Duration::from_secs(31), false));
+    // 成功结果:30 分钟内复用,refresh 也不额外打远端
+    assert!(should_reuse(Some("1.39.0"), Duration::from_secs(29 * 60), true));
+    assert!(should_reuse(Some("1.39.0"), Duration::from_secs(29 * 60), false));
+    // 成功结果过期:重查
+    assert!(!should_reuse(Some("1.39.0"), Duration::from_secs(31 * 60), false));
 }

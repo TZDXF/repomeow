@@ -21,8 +21,9 @@ const REMOTE_CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 pub(super) fn check_toolchain_update_blocking(
     tool: &str,
     current: Option<&str>,
+    refresh: bool,
 ) -> ToolchainUpdateInfo {
-    let (state, latest) = match detect_update_state(tool, current) {
+    let (state, latest) = match detect_update_state(tool, current, refresh) {
         Verdict::UpToDate => (ToolchainUpdateState::UpToDate, None),
         Verdict::Available(latest) => (ToolchainUpdateState::UpdateAvailable, latest),
         Verdict::NoChannel => (ToolchainUpdateState::Unknown, None),
@@ -40,7 +41,7 @@ pub(super) fn check_toolchain_update_blocking(
 /// 第一通道失败也退:**两条通道查的是同一个问题**(上游有没有比本地新的版本),
 /// 多一次机会;两边都失败才落 `check_failed`。第一通道给了结论(可更新/已最新)
 /// 就不再打远端 —— 包管理器知道得比版本号比较更多(比如 brew 已 pin、已 rebuild)。
-fn detect_update_state(tool: &str, current: Option<&str>) -> Verdict {
+fn detect_update_state(tool: &str, current: Option<&str>, refresh: bool) -> Verdict {
     let exe = cli_hits_on_path(tool).into_iter().next();
     if tool != "brew" && exe.is_none() {
         // 未安装:没有可比较/可更新的对象
@@ -50,9 +51,9 @@ fn detect_update_state(tool: &str, current: Option<&str>) -> Verdict {
     let primary = primary_verdict(tool, exe.as_deref(), source.as_deref());
     match primary {
         Verdict::UpToDate | Verdict::Available(_) => primary,
-        Verdict::NoChannel => remote_latest::verdict(tool, current),
+        Verdict::NoChannel => remote_latest::verdict(tool, current, refresh),
         // 第一通道失败:远端兜底能给出结论就用它,否则保留「检测失败」
-        Verdict::Failed => match remote_latest::verdict(tool, current) {
+        Verdict::Failed => match remote_latest::verdict(tool, current, refresh) {
             Verdict::NoChannel => Verdict::Failed,
             other => other,
         },
@@ -261,6 +262,11 @@ pub(super) fn parse_uv_self_update_dry_run(output: &str) -> (ToolchainUpdateStat
 /// **不能按退出码判定**:实测「有更新」时该命令退出码为 1(up-to-date 时为 0),
 /// 沿用旧的「必须成功才算」会把「有更新」全判成失败。改为先看输出:
 /// 输出空 + 成功 = 已最新,输出空 + 失败 = 检测失败。
+///
+/// 已知前提(质量工程师复验的建议 1,本轮不做交叉校验):这条通道读的是 brew
+/// 自己的 catalog 元数据。`HOMEBREW_NO_AUTO_UPDATE=1` 或被节流的机器上,陈旧
+/// 元数据可能给出假的「已最新」;要彻底消除得对 brew 来源的「已最新」再用发行
+/// tag 交叉校验,属于后续项。
 fn brew_check(args: &[&str]) -> Verdict {
     #[cfg(windows)]
     {
