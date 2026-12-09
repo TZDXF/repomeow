@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use notify::event::{EventKind, ModifyKind};
 use notify::Watcher;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter};
@@ -110,9 +111,28 @@ pub(super) fn unwatch_project_files(root: String) -> AppResult<()> {
     Ok(())
 }
 
-/// 累积单条事件:只记录 `.git` 之外的路径;paths 为空(缓冲区溢出)或累计超限时
+/// 事件是否属于「目录结构级」变更:只有增删改名可能改变树的形状。
+/// 内容写入(`Modify(Data)`)、访问类(打开/关闭句柄)、元数据(权限/时间戳)都不改层级结构,
+/// 据此丢弃可避免「每保存一次正文就刷新整层文件树」。
+/// 注意各平台的差异:Linux inotify 上正文保存只有 Modify/Close(Write),过滤后完全消音;
+/// macOS FSEvents 会在每次正文保存时额外报一个 `Create(File)`,过滤不干净——
+/// 那部分由前端「重列后先比结构签名、相同就不 setState」兜底(两者缺一不可)。
+/// 创建/删除/改名一律保留,宁可多报一次也不能漏掉真实的结构变化。
+fn is_structure_event(kind: &EventKind) -> bool {
+    !matches!(
+        kind,
+        EventKind::Access(_)
+            | EventKind::Modify(ModifyKind::Data(_))
+            | EventKind::Modify(ModifyKind::Metadata(_))
+    )
+}
+
+/// 累积单条事件:只记录 `.git` 之外的结构级事件;paths 为空(缓冲区溢出)或累计超限时
 /// 转 overflow,明细不再有意义,flush 时上报空 paths 让前端全量刷新
 fn record_event(pending: &Mutex<PendingChanges>, root: &Path, event: &notify::Event) {
+    if !is_structure_event(&event.kind) {
+        return;
+    }
     let mut p = pending.lock().unwrap();
     if p.overflow {
         return;
@@ -165,6 +185,10 @@ fn flush(app: &AppHandle, root: &Path, pending: &Mutex<PendingChanges>) {
 #[cfg(test)]
 mod hardening_tests {
     use super::*;
+    use notify::event::{
+        AccessKind, AccessMode, CreateKind, DataChange, EventKind, MetadataKind, ModifyKind,
+        RemoveKind, RenameMode,
+    };
 
     #[test]
     fn watcher_limit_preserves_idempotency() {
@@ -182,5 +206,55 @@ mod hardening_tests {
         let pending = pending.lock().unwrap();
         assert!(pending.overflow);
         assert!(pending.paths.is_empty());
+    }
+
+    fn event_with(kind: EventKind, path: &str) -> notify::Event {
+        let mut event = notify::Event::new(kind);
+        event.paths = vec![PathBuf::from(path)];
+        event
+    }
+
+    /// 保存正文只产生 Data/元数据/访问事件:一条路径都不上报(树不刷新)
+    #[test]
+    fn content_writes_are_not_reported() {
+        for kind in [
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+        ] {
+            let pending = Mutex::new(PendingChanges::default());
+            record_event(
+                &pending,
+                Path::new("/root"),
+                &event_with(kind, "/root/src/main.rs"),
+            );
+            let pending = pending.lock().unwrap();
+            assert!(pending.paths.is_empty(), "{kind:?} 不应上报路径");
+            assert!(!pending.overflow);
+        }
+    }
+
+    /// 增删改名仍要上报:结构变更必须能体现到文件树
+    #[test]
+    fn structure_events_are_reported() {
+        for kind in [
+            EventKind::Create(CreateKind::File),
+            EventKind::Remove(RemoveKind::Folder),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Any)),
+            EventKind::Any,
+        ] {
+            let pending = Mutex::new(PendingChanges::default());
+            record_event(
+                &pending,
+                Path::new("/root"),
+                &event_with(kind, "/root/src/new.rs"),
+            );
+            let pending = pending.lock().unwrap();
+            assert_eq!(
+                pending.paths,
+                vec![PathBuf::from("src/new.rs")],
+                "{kind:?} 应上报"
+            );
+        }
     }
 }
