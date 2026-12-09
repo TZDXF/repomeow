@@ -3,8 +3,10 @@ import type { ProjectFileEntry } from "@/types";
 import {
   buildVisibleRows,
   entryName,
+  orphanedSubdirKeys,
   PREFETCH_MAX_PER_LEVEL,
   prefetchTargets,
+  sameDirStructure,
   sortDirEntries,
 } from "@/lib/lazy-file-tree";
 
@@ -121,5 +123,62 @@ describe("buildVisibleRows", () => {
 
   it("根层未加载时无行", () => {
     expect(buildVisibleRows(new Map(), new Set())).toEqual([]);
+  });
+});
+
+// ── 结构签名与失效子树:文件内容变化不得让文件树重建 ───────────────────────
+describe("sameDirStructure", () => {
+  it("同一批条目视为结构未变(内容变化不改变条目本身)", () => {
+    const before = sortDirEntries([entry("src", true), entry("a.md")]),
+      after = sortDirEntries([entry("a.md"), entry("src", true)]);
+    expect(sameDirStructure(before, after)).toBe(true);
+  });
+
+  it("新增/删除/改名/类型变化都算结构变化", () => {
+    expect(sameDirStructure([entry("a.md")], [entry("a.md"), entry("b.md")])).toBe(false);
+    expect(sameDirStructure([entry("a.md"), entry("b.md")], [entry("a.md")])).toBe(false);
+    expect(sameDirStructure([entry("a.md")], [entry("b.md")])).toBe(false);
+    expect(sameDirStructure([entry("a")], [entry("a", true)])).toBe(false);
+  });
+
+  it("ignored 标记变化也算结构变化(灰显需要更新)", () => {
+    expect(sameDirStructure([entry("logs", true, false)], [entry("logs", true, true)])).toBe(false);
+  });
+
+  it("空层相等", () => {
+    expect(sameDirStructure([], [])).toBe(true);
+  });
+});
+
+describe("orphanedSubdirKeys", () => {
+  const keys = ["", "src", "src/lib", "src/lib/deep", "docs", "docs/img"];
+
+  it("root 层结构不变时不动任何缓存", () => {
+    expect(orphanedSubdirKeys(keys, "", [entry("src", true), entry("docs", true)])).toEqual([]);
+  });
+
+  it("被删掉的子目录连同其子树一并失效", () => {
+    expect(orphanedSubdirKeys(keys, "", [entry("src", true)])).toEqual(["docs", "docs/img"]);
+    expect(orphanedSubdirKeys(keys, "src", [entry("src/lib", true), entry("src/a.md")])).toEqual(
+      [],
+    );
+    expect(orphanedSubdirKeys(keys, "src", [entry("src/a.md")])).toEqual([
+      "src/lib",
+      "src/lib/deep",
+    ]);
+  });
+
+  it("只影响本层的下级键,本层键与无关键保留", () => {
+    expect(orphanedSubdirKeys(["src", "docs/img"], "src", [])).toEqual([]);
+  });
+
+  it("rename 同一批键时按新名字保留", () => {
+    expect(orphanedSubdirKeys(keys, "", [entry("src2", true)])).toEqual([
+      "src",
+      "src/lib",
+      "src/lib/deep",
+      "docs",
+      "docs/img",
+    ]);
   });
 });

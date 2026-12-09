@@ -28,7 +28,7 @@ import { MD_BASE_PATH_KEY, MD_ROOT_PATH_KEY } from "@/components/markdown/keys";
 import ImageViewer from "@/components/files/ImageViewer.vue";
 import VideoViewer from "@/components/files/VideoViewer.vue";
 import { cmd, onListen } from "@/lib/tauri";
-import { extOf, IMAGE_EXTS, VIDEO_EXTS } from "@/lib/file-kind";
+import { extOf, IMAGE_EXTS, isIgnoreRulePath, VIDEO_EXTS } from "@/lib/file-kind";
 import { hasScheme, resolvePath, safeLinkHref } from "@/lib/markdown";
 import { withVisibleMarkdownFrontmatter } from "@/lib/markdown-frontmatter";
 import { openLocalPath, openPathWith, sortOpenWithOptions } from "@/lib/open-with";
@@ -65,8 +65,16 @@ const active = useProjectPageActive(),
   }),
   // ── 选中与预览 ──────────────────────────────────────────────────────────────
   selected = ref<string | null>(null),
-  { listError, listLoading, refreshDirs, revealPath, rootEmpty, toggleFolder, visibleRows } =
-    useLazyProjectFiles({ rootPath, selected });
+  {
+    listError,
+    listLoading,
+    refreshDirs,
+    refreshDescendants,
+    revealPath,
+    rootEmpty,
+    toggleFolder,
+    visibleRows,
+  } = useLazyProjectFiles({ rootPath, selected });
 
 async function openFileFromSearch(path: string) {
   selected.value = path;
@@ -282,6 +290,11 @@ onMounted(async () => {
         dirs.add(p); // 变更对象本身可能是目录:其子树缓存同样作废
       }
       refreshDirs(dirs);
+      // 根层 ignore 规则文件(.gitignore/.ignore)决定**全部后代**的 ignored(灰显)口径,
+      // 但 refreshDirs 对根层只重列根层自身,深层会停在旧口径:连带重列已缓存的下级目录
+      if (payload.paths.some((p) => parentDirOf(p) === "" && isIgnoreRulePath(p))) {
+        refreshDescendants("");
+      }
       const sel = selected.value;
       if (sel && payload.paths.some((p) => sel === p || sel.startsWith(`${p}/`))) {
         void verifySelectedExists(sel);

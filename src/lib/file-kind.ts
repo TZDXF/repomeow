@@ -71,3 +71,12 @@ export function imageMimeOf(path: string): string {
       return "application/octet-stream";
   }
 }
+
+/** ignore 规则文件名:`.gitignore` / `.ignore`(任意层级同名文件都决定后代的 ignored 口径) */
+const IGNORE_RULE_NAMES: readonly string[] = [".gitignore", ".ignore"];
+
+/** 相对路径是否是 ignore 规则文件(只看最后一段文件名) */
+export function isIgnoreRulePath(path: string): boolean {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  return IGNORE_RULE_NAMES.includes(name);
+}
