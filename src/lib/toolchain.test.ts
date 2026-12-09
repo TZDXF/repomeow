@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { groupToolchains, toolchainBadge, TOOLCHAIN_KIND_ORDER } from "./toolchain";
+import {
+  groupToolchains,
+  toolchainBadge,
+  toolchainUpdateBadge,
+  updateVersions,
+  TOOLCHAIN_KIND_ORDER,
+} from "./toolchain";
 import type { ToolchainHint, ToolchainKind, ToolchainStatus } from "@/types";
 
 function tool(
@@ -128,5 +134,50 @@ describe("groupToolchains: brew 复用 apple kind", () => {
     const groups = groupToolchains([tool("brew", "apple", false)]);
     expect(groups.map((group) => group.kind)).toEqual(["apple"]);
     expect(groups[0].tools[0].found).toBe(false);
+  });
+});
+
+// TZD-226:更新检测的三态必须彼此可分。「检测失败」既不能显示成「已是最新」,
+// 也不能显示成「有更新」;「无查询通道」(unknown)则不显示徽标。
+describe("toolchainUpdateBadge", () => {
+  it("有更新 / 已是最新 / 检测失败三态各自独立", () => {
+    expect(toolchainUpdateBadge({ tool: "go", state: "update_available", latest: "1.27.5" })).toBe(
+      "available",
+    );
+    expect(toolchainUpdateBadge({ tool: "go", state: "up_to_date", latest: null })).toBe(
+      "upToDate",
+    );
+    // 检测失败不得落到 upToDate —— 这是「假装最新」的入口
+    expect(toolchainUpdateBadge({ tool: "go", state: "check_failed", latest: null })).toBe(
+      "failed",
+    );
+  });
+
+  it("无查询通道与尚未检测都不显示徽标", () => {
+    expect(toolchainUpdateBadge({ tool: "xcode", state: "unknown", latest: null })).toBe("pending");
+    expect(toolchainUpdateBadge(undefined)).toBe("pending");
+    expect(toolchainUpdateBadge(null)).toBe("pending");
+  });
+});
+
+describe("updateVersions", () => {
+  it("有更新时给出「当前 → 最新」两端", () => {
+    expect(
+      updateVersions({ tool: "go", state: "update_available", latest: "1.27.5" }, "1.27.4"),
+    ).toEqual({ current: "1.27.4", latest: "1.27.5" });
+  });
+
+  it("拿不到目标版本时 latest 为 null(不编造版本号)", () => {
+    expect(
+      updateVersions({ tool: "go", state: "update_available", latest: null }, "1.27.4"),
+    ).toEqual({ current: "1.27.4", latest: null });
+  });
+
+  it("非「有更新」不产出版本对比(检测失败不得显示成有更新)", () => {
+    expect(
+      updateVersions({ tool: "go", state: "check_failed", latest: null }, "1.27.4"),
+    ).toBeNull();
+    expect(updateVersions({ tool: "go", state: "up_to_date", latest: null }, "1.27.4")).toBeNull();
+    expect(updateVersions(undefined, "1.27.4")).toBeNull();
   });
 });

@@ -1887,6 +1887,14 @@ export default {
         updateTo: "Update to {version}",
         upToDate: "Up to date",
         alreadyLatest: "{name} is already up to date",
+        updateAvailable: "Update available",
+        updateAvailableRange: "Update available {current} → {latest}",
+        updateAvailableHint:
+          "A newer upstream version exists; this install source has no one-click update, upgrade from the version section or a terminal",
+        updateCheckFailed: "Check failed",
+        updateCheckFailedHint:
+          "Could not reach the remote version (network/timeout/no public endpoint); this does not mean it is up to date",
+        retryCheck: "Retry",
         uninstall: "Uninstall",
         managedByRustup: "Managed by rustup",
         nodeVersionsLabel: "Node versions:",
