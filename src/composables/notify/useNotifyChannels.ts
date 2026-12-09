@@ -31,8 +31,10 @@ export function useNotifyChannels() {
       }
       channels.value = channelItems;
       logs.value = logItems;
-    } catch {
-      toast.error(t("notifyChannel.loadFailed"));
+    } catch (e) {
+      // 带上后端原始错误(如迁移缺列的 `no such column: options`):
+      // 只有「通知渠道加载失败」一句话时,用户和排障都无法定位。
+      toast.error(t("notifyChannel.loadFailed"), { description: errorText(e) });
     } finally {
       if (sequence === loadSequence) {
         loading.value = false;

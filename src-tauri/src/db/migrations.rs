@@ -15,7 +15,6 @@ const MIGRATION_010: &str = include_str!("../../migrations/010_ai_usage_cached_t
 const MIGRATION_011: &str = include_str!("../../migrations/011_system_schedules.sql");
 const MIGRATION_012: &str = include_str!("../../migrations/012_chat_history.sql");
 const MIGRATION_013: &str = include_str!("../../migrations/013_notify_channels.sql");
-const MIGRATION_014: &str = include_str!("../../migrations/014_notify_channel_options.sql");
 
 /// 当前 schema 版本(= 最新迁移编号)。测试与「老库升级」断言引用这个常量,
 /// 新增迁移时只需改这里与下面的迁移块,不用逐个改测试里的裸数字。
@@ -58,6 +57,28 @@ fn migrate_report_authors(conn: &Connection) -> AppResult<()> {
         ensure_column(conn, table, column, definition)?;
     }
     Ok(())
+}
+
+/// 通知渠道的 schema 自愈:013 建表 + 014 的 `options` 列都不按版本号判定。
+///
+/// 根因(TZD-224):报告作者迁移在开发期曾短暂占用 014 编号(后被改名 015),
+/// 走过该中间态的库会把 `user_version` 推到 14,而 `014_notify_channel_options`
+/// 一次都没执行过。此后 `if version < 14` 永远为假,`options` 列就永久缺失,
+/// `list_channels` 的 SELECT 直接报 `no such column: options`,设置页只能显示
+/// 「通知渠道加载失败」。只看版本号的迁移序列无法自我修复这种情况。
+///
+/// 013 全部是 `CREATE ... IF NOT EXISTS`,重跑安全(`notify_channels` 表本身若缺失
+/// 也能补建);014 按列补齐,`ensure_column` 只读 PRAGMA,列已存在时立即返回。
+/// 两者都在 `001~012` 的版本门之后无条件执行,不能只挂在 `if version < 13/14`
+/// 的门里 —— 那正是被中间态绕过去的地方。
+fn migrate_notify_schema(conn: &Connection) -> AppResult<()> {
+    conn.execute_batch(MIGRATION_013)?;
+    ensure_column(
+        conn,
+        "notify_channels",
+        "options",
+        "TEXT NOT NULL DEFAULT '{}'",
+    )
 }
 
 /// 016 还没随任何 Release 发出去,但仍按 015 的口径用 `ensure_column` 应用:
@@ -124,12 +145,12 @@ pub fn run(conn: &Connection) -> AppResult<()> {
         conn.execute_batch(MIGRATION_012)?;
         conn.pragma_update(None, "user_version", 12)?;
     }
+    // 通知渠道的 schema 自愈(见 `migrate_notify_schema` 注释):不按版本号判定。
+    migrate_notify_schema(conn)?;
     if version < 13 {
-        conn.execute_batch(MIGRATION_013)?;
         conn.pragma_update(None, "user_version", 13)?;
     }
     if version < 14 {
-        conn.execute_batch(MIGRATION_014)?;
         conn.pragma_update(None, "user_version", 14)?;
     }
     if version < 15 {
