@@ -38,7 +38,12 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cmd } from "@/lib/tauri";
-import { groupToolchains, toolchainBadge } from "@/lib/toolchain";
+import {
+  groupToolchains,
+  toolchainBadge,
+  toolchainUpdateBadge,
+  updateVersions,
+} from "@/lib/toolchain";
 import type {
   ToolchainKind,
   ToolchainOp,
@@ -111,7 +116,7 @@ function hintText(tool: ToolchainStatus): string | null {
   return tool.id === "git" ? t("settings.devEnv.tools.gitUnavailable", { hint: text }) : text;
 }
 
-async function scan() {
+async function scan(refresh = false) {
   if (scanning.value) {
     return;
   }
@@ -119,7 +124,7 @@ async function scan() {
   try {
     items.value = await cmd<ToolchainStatus[]>("detect_toolchains");
     scanned.value = true;
-    checkAllUpdates();
+    checkAllUpdates(refresh);
   } catch (e) {
     toast.error(e instanceof Error ? e.message : String(e));
   } finally {
@@ -138,35 +143,76 @@ async function run(tool: string, op: ToolchainOp, version?: string) {
 }
 
 // ---- 「更新」自动检测:扫描完成后并行查询远端版本,点击更新按结果拦截 ──────────
+//
+// 检测分两层(后端):第一层是包管理器通道(winget / brew / rustup / uv 自查),
+// 第二层是公开的远端版本元数据(发行 tag / nodejs.org / go.dev / .NET 元数据)。
+// 任何一层失败都只降级成「检测失败」,绝不降级成「已是最新」。
+//
+// 首屏约束:检测在首扫(detect_toolchains)返回**之后**才触发,不参与首屏渲染;
+// 每工具同一时刻只允许一个在途请求(重新检测连点、更新前补检都不会叠加);
+// 远端结果本身由后端缓存(成功 30 分钟 / 失败 30 秒)。
 
 /** 各工具的更新检测结果(check_toolchain_update 走网络,扫描完成后自动触发) */
-const updateInfo = ref<Record<string, ToolchainUpdateInfo>>({});
+const updateInfo = ref<Record<string, ToolchainUpdateInfo>>({}),
+  /** 在途标记(每工具一个):面板反复点「重新检测」不叠加请求 */
+  updateInFlight = ref<Record<string, boolean>>({});
 
-/** 检测单个工具的更新;失败静默按 unknown 处理(保留手动更新入口,不在面板打开时打扰) */
-async function checkUpdate(tool: ToolchainStatus): Promise<ToolchainUpdateInfo | null> {
+/**
+ * 检测单个工具的更新;命令本身失败按「检测失败」处理,不伪装成「未知/无通道」。
+ *
+ * `refresh = true` 表示这是**用户显式**触发的重查(点「重试」「重新检测」,
+ * 或点「更新」前的补检):后端据此绕过失败缓存,让这次真的发出远端请求 ——
+ * 否则网络恢复后点「重试」只会命中 30 秒的失败缓存,徽标闪一下又回「检测失败」。
+ */
+async function checkUpdate(
+  tool: ToolchainStatus,
+  refresh = false,
+): Promise<ToolchainUpdateInfo | null> {
+  if (updateInFlight.value[tool.id]) {
+    return updateInfo.value[tool.id] ?? null;
+  }
+  updateInFlight.value[tool.id] = true;
   try {
-    const info = await cmd<ToolchainUpdateInfo>("check_toolchain_update", { tool: tool.id });
+    const info = await cmd<ToolchainUpdateInfo>("check_toolchain_update", {
+      tool: tool.id,
+      // 远端兜底通道按「远端 > 本地」判定,基准必须是页面上显示的那个版本
+      current: tool.version,
+      refresh,
+    });
     updateInfo.value[tool.id] = info;
     return info;
   } catch {
-    updateInfo.value[tool.id] = { tool: tool.id, state: "unknown", latest: null };
+    updateInfo.value[tool.id] = { tool: tool.id, state: "check_failed", latest: null };
     return null;
+  } finally {
+    updateInFlight.value[tool.id] = false;
   }
 }
 
-function checkAllUpdates() {
+/**
+ * 扫描完成后对**每条已检出**的行触发:能不能由本应用代跑更新(caps)另说。
+ * 首屏那次传 `refresh = false`(可以吃缓存),点「重新检测」传 true(强制重查)。
+ */
+function checkAllUpdates(refresh = false) {
   for (const tool of items.value) {
-    if (tool.caps.can_update) {
-      void checkUpdate(tool);
+    if (tool.found) {
+      void checkUpdate(tool, refresh);
     }
   }
 }
 
-/** 点击「更新」:已最新仅提示;未知(自动检测失败/vp)时先补检一次,再决定是否执行 */
+/** 「重试」:清掉旧结论并强制重查(绕过后端的失败缓存,必须真的发出请求) */
+async function retryCheck(tool: ToolchainStatus) {
+  delete updateInfo.value[tool.id];
+  await checkUpdate(tool, true);
+}
+
+/** 点击「更新」:已最新仅提示;无结论(检测失败/vp 等)时先补检一次,再决定是否执行 */
 async function update(tool: ToolchainStatus) {
   let info = updateInfo.value[tool.id];
-  if (!info || info.state === "unknown") {
-    info = (await checkUpdate(tool)) ?? updateInfo.value[tool.id];
+  if (!info || info.state === "unknown" || info.state === "check_failed") {
+    // 用户主动点「更新」时的补检也算显式重查:不能吃上一次的失败缓存
+    info = (await checkUpdate(tool, true)) ?? updateInfo.value[tool.id];
   }
   if (info?.state === "up_to_date") {
     toast.info(t("settings.devEnv.tools.alreadyLatest", { name: displayName(tool) }));
@@ -182,6 +228,23 @@ function updateLabel(tool: ToolchainStatus): string {
     ? t("settings.devEnv.tools.updateTo", { version: info.latest })
     : t("settings.devEnv.tools.update");
 }
+
+/** 页面上的更新徽标态(有更新 / 已是最新 / 检测失败 / 无结论) */
+function updateBadge(tool: ToolchainStatus) {
+  return toolchainUpdateBadge(updateInfo.value[tool.id]);
+}
+
+/** 有更新的「当前 → 最新」文案;拿不到目标版本时只说「有更新」 */
+function updateAvailableText(tool: ToolchainStatus): string {
+  const versions = updateVersions(updateInfo.value[tool.id], tool.version);
+  return versions?.latest
+    ? t("settings.devEnv.tools.updateAvailableRange", {
+        current: versions.current ?? "?",
+        latest: versions.latest,
+      })
+    : t("settings.devEnv.tools.updateAvailable");
+}
+
 function install(tool: ToolchainStatus) {
   // dotnet 的 winget id 按大版本区分,先选目标大版本
   if (tool.id === "dotnet") {
@@ -316,7 +379,8 @@ onMounted(() => {
           {{ t("settings.devEnv.tools.hint") }}
         </p>
       </div>
-      <Button size="sm" variant="outline" :disabled="scanning" @click="scan">
+      <!-- 点「重新检测」是用户显式刷新:更新检测也强制重查(绕过后端失败缓存) -->
+      <Button size="sm" variant="outline" :disabled="scanning" @click="scan(true)">
         <RotateCw class="h-4 w-4" :class="scanning && 'animate-spin'" />
         {{ scanning ? t("settings.devEnv.tools.rescanning") : t("settings.devEnv.tools.rescan") }}
       </Button>
@@ -438,26 +502,65 @@ onMounted(() => {
               >
                 {{ t("settings.devEnv.tools.install") }}
               </Button>
-              <template v-if="tool.caps.can_update">
+              <!--
+                更新状态:四态彼此可分,且与 `caps.can_update`(本应用能否代跑更新
+                命令)解耦 —— node、用安装脚本装的 fnm/go/gh、pkg 装的 .NET 没有
+                更新入口,但「上游有没有新版本」照样如实展示。
+                - 有更新:能代跑 -> 「更新到 X」按钮;不能代跑 -> 「有更新 当前 → 最新」徽标
+                - 已是最新 / 检测失败:一律只给徽标(检测失败另给一次重试/更新入口)
+                - 无结论(未触发/无查询通道):不显示徽标,能代跑时保留手动「更新」
+              -->
+              <Badge
+                v-if="updateBadge(tool) === 'upToDate'"
+                variant="outline"
+                class="text-muted-foreground"
+              >
+                {{ t("settings.devEnv.tools.upToDate") }}
+              </Badge>
+              <Badge
+                v-else-if="updateBadge(tool) === 'available' && !tool.caps.can_update"
+                variant="secondary"
+                :title="t('settings.devEnv.tools.updateAvailableHint')"
+              >
+                {{ updateAvailableText(tool) }}
+              </Badge>
+              <template v-else-if="updateBadge(tool) === 'failed'">
                 <Badge
-                  v-if="updateInfo[tool.id]?.state === 'up_to_date'"
                   variant="outline"
-                  class="text-muted-foreground"
+                  class="text-amber-600 dark:text-amber-400"
+                  :title="t('settings.devEnv.tools.updateCheckFailedHint')"
                 >
-                  {{ t("settings.devEnv.tools.upToDate") }}
+                  {{ t("settings.devEnv.tools.updateCheckFailed") }}
                 </Badge>
-                <!-- 检测完成前与已最新时均不展示更新按钮;unknown(检测失败/vp)保留手动入口 -->
                 <Button
-                  v-else-if="updateInfo[tool.id]"
                   size="sm"
-                  :variant="
-                    updateInfo[tool.id]?.state === 'update_available' ? 'default' : 'outline'
-                  "
-                  @click="update(tool)"
+                  variant="outline"
+                  @click="tool.caps.can_update ? update(tool) : retryCheck(tool)"
                 >
-                  {{ updateLabel(tool) }}
+                  {{
+                    tool.caps.can_update
+                      ? t("settings.devEnv.tools.update")
+                      : t("settings.devEnv.tools.retryCheck")
+                  }}
                 </Button>
               </template>
+              <Button
+                v-else-if="updateBadge(tool) === 'available'"
+                size="sm"
+                variant="default"
+                @click="update(tool)"
+              >
+                {{ updateLabel(tool) }}
+              </Button>
+              <!-- 无结论:保留手动更新入口(点击先补检一次再决定是否执行) -->
+              <Button
+                v-else-if="tool.caps.can_update"
+                size="sm"
+                variant="outline"
+                @click="update(tool)"
+              >
+                {{ t("settings.devEnv.tools.update") }}
+              </Button>
               <Button
                 v-if="tool.caps.can_uninstall"
                 size="sm"
