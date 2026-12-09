@@ -548,6 +548,7 @@ export default {
       nameLabel: "Project name",
       namePlaceholder: "Enter project name",
       added: 'Project "{name}" added.',
+      modeTabsLabel: "Add method",
       modeLocal: "Local folder",
       modeClone: "Clone repository",
       cloneDescription: "Clone a remote Git repository locally and add it as a project",

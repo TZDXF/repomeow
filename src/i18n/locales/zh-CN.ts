@@ -517,6 +517,7 @@ export default {
       nameLabel: "项目名称",
       namePlaceholder: "输入项目名称",
       added: "已添加项目「{name}」",
+      modeTabsLabel: "添加方式",
       modeLocal: "本地目录",
       modeClone: "克隆仓库",
       cloneDescription: "从远程 Git 仓库克隆到本地并添加为项目",
