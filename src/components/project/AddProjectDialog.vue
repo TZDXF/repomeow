@@ -481,8 +481,8 @@ function onModeTablistKeydown(event: KeyboardEvent) {
           class="h-7 min-w-0 flex-1 gap-1.5"
           :class="
             mode === m.id
-              ? 'bg-accent font-medium text-foreground hover:bg-accent'
-              : 'text-muted-foreground hover:bg-accent hover:text-foreground'
+              ? 'bg-accent font-medium text-accent-foreground hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent dark:hover:text-accent-foreground'
+              : 'text-muted-foreground hover:text-foreground'
           "
           :aria-selected="mode === m.id"
           :aria-controls="mode === m.id ? `add-project-panel-${m.id}` : undefined"
