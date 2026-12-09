@@ -91,8 +91,10 @@ pub enum ErrorCode {
     AccountTokenInvalid,
     /// 未在候选绝对路径与 PATH 中找到 gh 可执行文件
     GhCliNotFound,
-    /// gh 进程启动失败(权限、超时等)
+    /// gh 进程启动失败(权限等)
     GhCliSpawnFailed,
+    /// gh 调用超过等待上限(瞬时故障,不等于「未安装 / 调用失败」)
+    GhCliTimeout,
     /// gh 已安装但未登录(或 token 已失效,需重新 `gh auth login`)
     GhCliNotLoggedIn,
     /// gh 退出码非零(已排除「未登录」)
@@ -299,6 +301,7 @@ impl ErrorCode {
             Self::AccountTokenInvalid => "account_token_invalid",
             Self::GhCliNotFound => "gh_cli_not_found",
             Self::GhCliSpawnFailed => "gh_cli_spawn_failed",
+            Self::GhCliTimeout => "gh_cli_timeout",
             Self::GhCliNotLoggedIn => "gh_cli_not_logged_in",
             Self::GhCliCommandFailed => "gh_cli_command_failed",
             Self::GhCliOutputParseFailed => "gh_cli_output_parse_failed",

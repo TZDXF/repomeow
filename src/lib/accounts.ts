@@ -76,10 +76,11 @@ export function listAccountRepos(accountId: number): Promise<RemoteRepo[]> {
 }
 
 /**
- * GitHub CLI(gh)探测状态。后端把「未找到 gh / 未登录 / 调用失败」分别映射成 state,
- * 前端据此渲染可读状态,不再把三者统一显示为空列表。
+ * GitHub CLI(gh)探测状态。后端把「未找到 gh / 未登录 / 调用失败 / 探测超时」
+ * 分别映射成 state,前端据此渲染可读状态,不再把四者统一显示为空列表,
+ * 也不把一次慢返回(超时)报成「未检测到 gh / gh 调用失败」。
  */
-export type GhCliState = "available" | "not_found" | "logged_out" | "failed";
+export type GhCliState = "available" | "not_found" | "logged_out" | "failed" | "timeout";
 
 export interface GhCliStatus {
   state: GhCliState;
@@ -101,14 +102,23 @@ export interface GhCliStatus {
   errorCode: string;
   /** 失败时的技术细节(stderr 尾部),不含 token */
   errorMessage: string;
+  /** 本次结果来自缓存 / 上次成功结果(未在本轮成功执行 gh) */
+  cached: boolean;
+  /** 最近一次探测超时或失败,已沿用上次成功状态 */
+  stale: boolean;
+  /** stale=true 时最近一次探测失败的原因(超时 / 调用失败细节) */
+  staleReason: string;
+  /** 结果对应的真实探测时间(epoch 毫秒;缓存命中保留首次探测时间) */
+  probedAtMs: number;
 }
 
 /**
  * 探测 gh 完整状态(路径/版本/登录账号/组织)。
- * 探测本身失败(如 blocking 任务 panic)抛错,由调用方降级为「未知」。
+ * 后端有会话内缓存(与「添加项目 → 账号仓库」共用),`force` 供手动「重新探测」绕过 TTL;
+ * 探测命令本身失败(如 blocking 任务 panic)会抛错,由调用方保留上一份结果。
  */
-export function getGhCliStatus(): Promise<GhCliStatus> {
-  return cmd<GhCliStatus>("get_gh_cli_status");
+export function getGhCliStatus(force = false): Promise<GhCliStatus> {
+  return cmd<GhCliStatus>("get_gh_cli_status", { force });
 }
 
 /** 所有未归档项目的 origin 地址,用于「已添加」匹配 */

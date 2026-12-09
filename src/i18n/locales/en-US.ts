@@ -166,6 +166,7 @@ export default {
     gh_cli_not_logged_in:
       "gh was found but is not logged in (or its token expired). Run gh auth login in a terminal",
     gh_cli_command_failed: "gh call failed",
+    gh_cli_timeout: "gh probe timed out",
     gh_cli_output_parse_failed: "gh returned content that could not be parsed",
     gh_cli_incomplete_credentials: "GitHub CLI (gh) returned incomplete credentials",
     gh_cli_detect_failed: "Failed to detect GitHub CLI",
@@ -2179,7 +2180,13 @@ export default {
       enableGhCliHint:
         'When enabled, a logged-in `gh` CLI appears as an account in the "Add Project → Account Repositories" dropdown.',
       ghUnknown: "gh status not probed yet",
+      ghPending: "Probing gh status…",
       ghRefresh: "Probe again",
+      ghTimeout: "Timed out probing gh status",
+      ghTimeoutHint:
+        "gh took longer than the wait limit (it may be verifying credentials over the network) and was retried once. Click Probe again later — this does not mean gh is not installed",
+      ghStaleNote:
+        "This probe did not succeed; showing the last successful result ({time}): {reason}",
       ghLogin: "Signed-in account",
       ghOrganizations: "Organizations",
       ghOrganizationsEmpty: "(no organizations)",

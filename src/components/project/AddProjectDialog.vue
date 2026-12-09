@@ -7,7 +7,15 @@ import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { open } from "@tauri-apps/plugin-dialog";
 import { toast } from "vue-sonner";
-import { Check, ChevronDown, FolderOpen, FolderGit2, KeyRound, Loader2 } from "@lucide/vue";
+import {
+  Check,
+  ChevronDown,
+  FolderOpen,
+  FolderGit2,
+  KeyRound,
+  Loader2,
+  RefreshCw,
+} from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -29,12 +37,10 @@ import { Input } from "@/components/ui/input";
 import { Popover, PopoverTrigger } from "@/components/ui/popover";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import {
-  getGhCliStatus,
   listAccountRepos,
   listGitAccounts,
   listProjectRemoteUrls,
   normalizeRemoteUrl,
-  type GhCliStatus,
   type GitAccount,
   type RemoteRepo,
 } from "@/lib/accounts";
@@ -43,8 +49,10 @@ import {
   ghCliAccountFromStatus,
   ghStatusDetail,
   ghStatusHint,
+  ghStatusStaleInfo,
 } from "@/lib/gh-cli";
-import { formatIsoDate } from "@/lib/format";
+import { formatIsoDate, formatLocalDateTime } from "@/lib/format";
+import { useGhCliStore } from "@/stores/gh-cli";
 import { useProjectsStore } from "@/stores/projects";
 import { useSettingsStore } from "@/stores/settings";
 import { baseName, cleanPath, joinPath, splitDirName } from "@/lib/path";
@@ -52,6 +60,9 @@ import { baseName, cleanPath, joinPath, splitDirName } from "@/lib/path";
 const { t } = useI18n(),
   store = useProjectsStore(),
   settingsStore = useSettingsStore(),
+  // gh 状态与「设置 → 账号绑定」共用同一份 store:重新打开弹窗不重复探测,
+  // 超时/失败时沿用上次成功结果,加载期不渲染「尚未探测」这类误导态
+  ghStore = useGhCliStore(),
   router = useRouter(),
   // 上一次添加项目用的存放位置,存 localStorage,作为下次的默认值
   LAST_LOCATION_KEY = "repomeow:last-add-location";
@@ -71,6 +82,10 @@ function parentPathOf(p: string): string {
   const { parent } = splitDirName(cleanPath(p));
   // splitDirName 对无父目录的输入返回根分隔符本身,这里按「无父目录」处理
   return parent === "\\" || parent === "/" ? "" : parent;
+}
+
+function probedAtLabel(ms: number): string {
+  return ms > 0 ? formatLocalDateTime(Math.floor(ms / 1000)) : "";
 }
 
 const visible = ref(false),
@@ -102,10 +117,10 @@ const cloneDescription = ref(""),
   repos = ref<RemoteRepo[]>([]),
   reposLoading = ref(false),
   reposError = ref(""),
-  // gh 探测状态:启用 gh 时未安装 / 未登录 / 调用失败各有独立提示,不再只显示空列表
-  ghStatus = ref<GhCliStatus | null>(null),
-  ghHint = computed(() => ghStatusHint(ghStatus.value)),
-  ghDetail = computed(() => ghStatusDetail(ghStatus.value)),
+  // gh 探测状态:未安装 / 未登录 / 调用失败 / 探测超时各有独立提示,不再只显示空列表
+  ghHint = computed(() => ghStatusHint(ghStore.status)),
+  ghDetail = computed(() => ghStatusDetail(ghStore.status)),
+  ghStale = computed(() => ghStatusStaleInfo(ghStore.status)),
   repoSearch = ref(""),
   selectedOwner = ref(""),
   ownerPickerOpen = ref(false),
@@ -153,12 +168,10 @@ async function ensureAccountsLoaded() {
   try {
     const [accs, remoteUrls] = await Promise.all([listGitAccounts(), listProjectRemoteUrls()]),
       // 设置页启用 GitHub CLI 集成时才探测 gh:状态探测给出可读失败态,
-      // 仅 state=available 才并入虚拟账号(其 id 固定为 0,仓库/克隆沿用同一份登录信息)
-      status = settingsStore.enableGhCli ? await getGhCliStatus().catch(() => null) : null,
-      ghAccount = settingsStore.enableGhCli
-        ? ghCliAccountFromStatus(status, GH_CLI_ACCOUNT_ID)
-        : null;
-    ghStatus.value = status;
+      // 仅 state=available 才并入虚拟账号(其 id 固定为 0,仓库/克隆沿用同一份登录信息);
+      // ensure() 读共用 store 的缓存,重新打开弹窗不会重新拉起 gh
+      status = settingsStore.enableGhCli ? await ghStore.ensure() : null,
+      ghAccount = status ? ghCliAccountFromStatus(status, GH_CLI_ACCOUNT_ID) : null;
     accounts.value = ghAccount ? [...accs, ghAccount] : accs;
     addedRemotes.value = new Set(remoteUrls.map(normalizeRemoteUrl));
     if (accounts.value.length > 0 && selectedAccountId.value == null) {
@@ -177,6 +190,7 @@ onCliDataChanged(["account", "project"], async () => {
     return;
   }
   accountsLoaded.value = false;
+  // 账号数据被外部 CLI 改过:gh 状态本身不受影响,仍走共用缓存(不强制重探)
   await ensureAccountsLoaded();
   if (
     selectedAccountId.value != null &&
@@ -497,9 +511,9 @@ function switchMode(m: "local" | "clone" | "account") {
       </form>
 
       <div v-else-if="mode === 'account'" class="flex min-w-0 flex-col gap-3">
-        <!-- gh 已启用但不可用:未安装 / 未登录 / 调用失败分别给可读提示,不显示成空仓库列表 -->
+        <!-- gh 已启用且已知状态但不可用:未安装 / 未登录 / 调用失败 / 探测超时分别给可读提示 -->
         <div
-          v-if="settingsStore.enableGhCli && ghHint"
+          v-if="settingsStore.enableGhCli && ghStore.status && ghHint"
           class="flex flex-col gap-1 rounded-md border border-dashed px-3 py-2.5"
         >
           <p
@@ -511,7 +525,45 @@ function switchMode(m: "local" | "clone" | "account") {
           </p>
           <p class="text-xs text-muted-foreground">{{ t(ghHint.hintKey) }}</p>
           <p v-if="ghDetail" class="text-xs break-all text-muted-foreground">{{ ghDetail }}</p>
+          <p v-if="ghStale" class="text-xs break-all text-muted-foreground">
+            {{
+              t("settings.accounts.ghStaleNote", {
+                time: probedAtLabel(ghStale.probedAtMs),
+                reason: ghStale.reason || t("settings.accounts.ghTimeout"),
+              })
+            }}
+          </p>
+          <Button
+            variant="ghost"
+            size="sm"
+            class="mt-0.5 h-7 w-fit gap-1.5"
+            :disabled="ghStore.loading"
+            @click="ghStore.refresh()"
+          >
+            <RefreshCw class="h-3 w-3" :class="ghStore.loading && 'animate-spin'" />
+            {{ t("settings.accounts.ghRefresh") }}
+          </Button>
         </div>
+        <!-- 可用但本次探测超时/失败:账号照旧展示,只在下方说明「沿用上次结果」 -->
+        <p
+          v-else-if="settingsStore.enableGhCli && ghStale"
+          class="flex flex-col gap-1 rounded-md border border-dashed px-3 py-2.5 text-xs text-muted-foreground"
+        >
+          {{
+            t("settings.accounts.ghStaleNote", {
+              time: probedAtLabel(ghStale.probedAtMs),
+              reason: ghStale.reason || t("settings.accounts.ghTimeout"),
+            })
+          }}
+        </p>
+        <!-- 探测命令本身失败(后端异常):给出原因,不把失败伪装成「没有账号」 -->
+        <p
+          v-if="settingsStore.enableGhCli && ghStore.error"
+          role="alert"
+          class="rounded-md border border-destructive/40 px-3 py-2.5 text-xs break-all text-destructive"
+        >
+          {{ ghStore.error }}
+        </p>
         <div
           v-if="accountsLoading"
           class="flex items-center justify-center gap-2 rounded-md border border-dashed px-3 py-6 text-sm text-muted-foreground"
