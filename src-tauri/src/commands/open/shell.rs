@@ -1,4 +1,5 @@
-use super::*;
+#[cfg(windows)]
+use super::{cmd_available, find_git_bash, find_powershell, find_wt};
 use crate::error::AppResult;
 use serde::Serialize;
 use tauri::AppHandle;
@@ -6,11 +7,14 @@ use tauri::AppHandle;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum ShellKind {
     Cmd,
+    #[cfg(any(windows, test))]
     PowerShell,
+    #[cfg(any(windows, test))]
     GitBash,
 }
 
 impl ShellKind {
+    #[cfg(any(windows, test))]
     pub(super) fn from_setting(value: Option<String>) -> Self {
         match value.as_deref() {
             Some("powershell") => Self::PowerShell,
