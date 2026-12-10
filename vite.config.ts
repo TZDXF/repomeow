@@ -9,6 +9,14 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(async () => ({
   plugins: [vue(), tailwindcss()],
+  optimizeDeps: {
+    include: ["@tauri-apps/plugin-autostart"],
+  },
+  build: {
+    // 首屏入口由 scripts/check-entry-bundle.mjs 单独限制为 500 KiB。
+    // 文件树图标集等路由级懒加载资源体积较大，不参与首屏加载。
+    chunkSizeWarningLimit: 4000,
+  },
   resolve: {
     alias: {
       "@": path.resolve(import.meta.dirname, "./src"),
