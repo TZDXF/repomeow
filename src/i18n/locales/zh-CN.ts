@@ -1737,6 +1737,11 @@ export default {
       description:
         "RepoMeow 提供独立 console 程序 repomeow-cli，供 AI agent 与脚本执行项目、Wiki、报告和 AI 配置管理。",
       externalChanges: "CLI 已更新数据；未保存的编辑已保留，保存将以当前编辑覆盖对应配置。",
+      promptTitle: "CLI 终端提示词",
+      promptHint: "复制并粘贴到全局 AGENTS.md，让 AI 知道何时调用 RepoMeow 的项目终端。",
+      copyPrompt: "复制提示词",
+      promptText:
+        "## RepoMeow CLI 终端\n\n当任务需要运行、观察或交互操作项目终端时，通过 `repomeow-cli terminal` 调用 RepoMeow 桌面终端。适用场景：\n\n- 需要启动、停止或重启项目已发现的 npm scripts 或已登记的自定义命令，例如开发服务器、构建、测试和 lint。\n- 需要持续运行开发服务器等长驻进程，并保留终端会话供后续查看和操作。\n- 需要读取命令输出、跟踪日志、判断执行结果或排查报错。\n- 命令正在等待确认或其他输入，需要向运行中的 PTY 写入内容或回车。\n- 修改代码或配置后，需要重启关联进程使变更生效。\n\n调用前先列出现有终端并复用匹配的会话。命令已运行时读取输出或发送输入，需要应用变更时再重启。执行操作后检查终端输出，确认实际结果。终端仅支持 npm scripts 和自定义命令，由 RepoMeow 桌面应用执行。",
       skillsTitle: "内置技能(Skills)",
       skillsHint:
         "将技能导入资源库后,可在「项目 → AI 资源」部署到各 agent 的 skills 目录,配置 PATH 并重启终端和 AI 工具后,agent 即可直接使用 repomeow-cli 调用 CLI;重复导入会同步最新技能内容,不写入本机程序路径。",

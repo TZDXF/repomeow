@@ -1810,6 +1810,12 @@ export default {
         "RepoMeow includes a separate console executable, repomeow-cli, for AI agents and scripts to manage projects, Wiki, reports and AI configuration.",
       externalChanges:
         "CLI data changed. Unsaved edits were preserved; saving will replace the corresponding configuration with your edits.",
+      promptTitle: "CLI terminal instructions",
+      promptHint:
+        "Copy these instructions into your global AGENTS.md so your agent knows when to use RepoMeow project terminals.",
+      copyPrompt: "Copy instructions",
+      promptText:
+        "## RepoMeow CLI terminal\n\nWhen a task requires running, observing, or interacting with a project terminal, use `repomeow-cli terminal` to control the RepoMeow desktop terminal. Use it when you need to:\n\n- Start, stop, or restart npm scripts discovered in the project or registered custom commands, such as development servers, builds, tests, and lint checks.\n- Keep a long-running process such as a development server running in a persistent terminal session for later inspection and interaction.\n- Read command output, follow logs, determine the actual result, or diagnose errors.\n- Respond to a confirmation or other prompt by writing text or Enter to the running PTY.\n- Restart the relevant process after code or configuration changes so the changes take effect.\n\nList existing terminals first and reuse the matching session. For a command that is already running, read its output or send input; restart it when changes need to be applied. After each operation, inspect the terminal output to confirm the actual result. The terminal supports npm scripts and custom commands and runs through the RepoMeow desktop app.",
       skillsTitle: "Built-in skills",
       skillsHint:
         "Import the skill into the resource library, then deploy it to each agent's skills directory via Project → AI resources; after configuring PATH and restarting terminals and AI tools, agents can call repomeow-cli directly. Importing again refreshes the skill contents without embedding a local executable path.",
