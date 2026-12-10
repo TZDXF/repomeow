@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import { toast } from "vue-sonner";
@@ -189,6 +189,47 @@ const detailViews = useLocalStorage<Record<string, DetailView>>(
       }
     },
   });
+
+// CSS 多列会在 WebKit 中错位绘制玻璃卡片、继承跨列外边距并裁剪列边阴影。
+// 使用零高度 Grid 行测量卡片实际高度，在保留紧凑排布的同时避开这些限制。
+const overviewGrid = ref<HTMLElement | null>(null);
+let overviewObserver: ResizeObserver | undefined;
+
+function updateOverviewRow(item: HTMLElement) {
+  const grid = overviewGrid.value;
+  if (!grid) {
+    return;
+  }
+  const style = getComputedStyle(grid),
+    rowHeight = parseFloat(style.gridAutoRows) || 0,
+    rowGap = parseFloat(style.rowGap) || 16,
+    height = item.getBoundingClientRect().height,
+    span = Math.max(1, Math.ceil((height + rowGap) / (rowHeight + rowGap)));
+  item.style.gridRowEnd = `span ${span}`;
+}
+
+watch(
+  overviewGrid,
+  (grid) => {
+    overviewObserver?.disconnect();
+    overviewObserver = undefined;
+    if (!grid) {
+      return;
+    }
+    overviewObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target instanceof HTMLElement) {
+          updateOverviewRow(entry.target);
+        }
+      }
+    });
+    for (const item of Array.from(grid.children)) {
+      overviewObserver.observe(item);
+    }
+  },
+  { flush: "post" },
+);
+onBeforeUnmount(() => overviewObserver?.disconnect());
 
 // --- 收藏切换(收藏项目在列表中置顶) ---
 async function toggleFavorite() {
@@ -478,22 +519,22 @@ async function saveDesc() {
           <!-- clip-path 限制玻璃卡片的背景采样边界,避免下方终端输出变化在卡片下沿形成闪烁暗带。
                单纯 overflow 裁剪或 contain:paint 无法隔离 backdrop-filter 的背景采样。 -->
           <ScrollArea v-if="project.path_exists" class="min-h-0 flex-1 [clip-path:inset(0)]">
-            <!-- 多列布局按卡片实际高度填列，避免 Grid 同行卡片被最高项撑出空白。
-                 column-width 保留原 360px 最小列宽，宽度不足时自动减为单列。 -->
+            <!-- ResizeObserver 按卡片实际高度设置行跨度;dense 让后续卡片填补较短列。 -->
             <div
               v-if="detailView === 'overview'"
-              class="px-6 pb-2 pt-6 [column-gap:1rem] [column-width:360px]"
+              ref="overviewGrid"
+              class="grid auto-rows-[0px] grid-flow-row-dense items-start gap-4 p-6 [grid-template-columns:repeat(auto-fill,minmax(min(100%,360px),1fr))]"
             >
-              <div class="mb-4 break-inside-avoid empty:hidden">
+              <div class="empty:hidden">
                 <PackageScripts :project="worktreeProject ?? project" />
               </div>
-              <div class="mb-4 break-inside-avoid empty:hidden">
+              <div class="empty:hidden">
                 <DockerCompose :project="worktreeProject ?? project" />
               </div>
-              <div class="mb-4 break-inside-avoid empty:hidden">
+              <div class="empty:hidden">
                 <SpringBootCard :project="worktreeProject ?? project" />
               </div>
-              <div class="mb-4 break-inside-avoid">
+              <div>
                 <CustomCommands :project="worktreeProject ?? project" />
               </div>
             </div>
