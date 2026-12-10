@@ -10,6 +10,7 @@ mod error;
 mod models;
 mod path_util;
 mod scheduler;
+mod service;
 mod terminal_ipc;
 mod time_util;
 mod tray;
@@ -293,6 +294,15 @@ pub fn run() {
             commands::terminal::write_command_session,
             commands::terminal::resize_command_session,
             commands::terminal::remove_command_session,
+            commands::service::list_service_sessions,
+            commands::service::get_service_session,
+            commands::service::get_service_session_logs,
+            commands::service::get_service_pty_output,
+            commands::service::write_service_input,
+            commands::service::resize_service_session,
+            commands::service::restart_service_session,
+            commands::service::stop_service_session,
+            commands::service::remove_service_session,
             commands::files::save_text_file,
             commands::files::list_project_files,
             commands::files::search_project_files,

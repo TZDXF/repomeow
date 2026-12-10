@@ -158,11 +158,18 @@ pub fn set_project_notify_wiki_update(
 }
 
 #[tauri::command]
-pub fn delete_project(db: State<'_, Db>, id: i64) -> AppResult<()> {
-    let conn = db.0.lock().unwrap();
-    let project = get(&conn, id)?;
-    remove(&conn, id)?;
-    crate::commands::git::invalidate_status(&project.path);
-    crate::commands::walk::invalidate(std::path::Path::new(&project.path));
+pub fn delete_project(app: AppHandle, db: State<'_, Db>, id: i64) -> AppResult<()> {
+    let data_root = crate::app_data_dir(&app).ok();
+    {
+        let conn = db.0.lock().unwrap();
+        let project = get(&conn, id)?;
+        remove(&conn, id)?;
+        crate::commands::git::invalidate_status(&project.path);
+        crate::commands::walk::invalidate(std::path::Path::new(&project.path));
+    }
+    // 删除项目后清理其长驻服务,避免 runner/命令变成无主进程;日志保留。
+    if let Some(root) = data_root {
+        let _ = crate::service::remove_for_project(&root, id);
+    }
     Ok(())
 }

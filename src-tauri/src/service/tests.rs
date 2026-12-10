@@ -1,0 +1,259 @@
+use super::*;
+use crate::error::ErrorCode;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+fn temp_dir(label: &str) -> (PathBuf, PathBuf) {
+    let root = std::env::temp_dir().join(format!(
+        "repomeow-service-test-{label}-{}-{}",
+        std::process::id(),
+        crate::time_util::now_ts_nanos()
+    ));
+    let project = root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    (root, project)
+}
+
+fn spec_for(project: &Path, name: &str, command: &str) -> ServiceSpec {
+    ServiceSpec {
+        project_id: 7,
+        project_path: project.to_string_lossy().into_owned(),
+        project_name: "demo".into(),
+        name: name.into(),
+        command: command.into(),
+        cwd: String::new(),
+        label: String::new(),
+        shell: None,
+        source: "test".into(),
+        replace: false,
+    }
+}
+
+fn insert_entry(root: &Path, spec: &ServiceSpec, status: ServiceStatus, pid: Option<u32>) -> u64 {
+    let spec = validate_spec(spec.clone()).unwrap();
+    let key = Registry::key(&spec.project_path, &spec.name);
+    registry::with_registry(root, |registry| {
+        let id = registry.allocate_id();
+        let log_path = registry::log_file_path(root, id)
+            .to_string_lossy()
+            .into_owned();
+        let mut entry = ServiceEntry::new(id, &spec, log_path);
+        entry.generation = 1;
+        entry.status = status;
+        entry.pid = pid;
+        entry.runner_pid = pid;
+        registry.services.insert(key, entry);
+        Ok(id)
+    })
+    .unwrap()
+}
+
+#[test]
+fn ensure_reuses_running_service_and_keeps_id() {
+    let (root, project) = temp_dir("reuse");
+    let spec = spec_for(&project, "dev", "pnpm dev");
+    let id = insert_entry(
+        &root,
+        &spec,
+        ServiceStatus::Running,
+        Some(std::process::id()),
+    );
+    let outcome = ensure(&root, spec.clone()).unwrap();
+    assert!(outcome.reused);
+    assert!(!outcome.created);
+    assert!(!outcome.restarted);
+    assert_eq!(outcome.session.id, id);
+    assert_eq!(outcome.session.status, ServiceStatus::Running);
+
+    // 再 ensure 一次仍是同一 id
+    let again = ensure(&root, spec).unwrap();
+    assert_eq!(again.session.id, id);
+    assert!(again.reused);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn ensure_conflicts_when_running_command_differs() {
+    let (root, project) = temp_dir("conflict");
+    let spec = spec_for(&project, "dev", "pnpm dev");
+    insert_entry(
+        &root,
+        &spec,
+        ServiceStatus::Running,
+        Some(std::process::id()),
+    );
+    let mut changed = spec_for(&project, "dev", "pnpm build");
+    changed.replace = false;
+    let error = ensure(&root, changed).unwrap_err();
+    assert!(error.is_code(ErrorCode::ServiceConflict), "{error}");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn remove_for_project_drops_only_matching_services() {
+    let (root, project) = temp_dir("remove-project");
+    let spec = spec_for(&project, "dev", "pnpm dev");
+    let first = insert_entry(&root, &spec, ServiceStatus::Exited, None);
+    let mut other = spec_for(&project, "api", "pnpm api");
+    other.project_id = 8;
+    let second = insert_entry(&root, &other, ServiceStatus::Exited, None);
+
+    remove_for_project(&root, 7).unwrap();
+    let entries = list(&root, None).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].id, second);
+    assert_ne!(first, second);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn stale_running_entry_is_reconciled_as_exited() {
+    let (root, project) = temp_dir("reconcile");
+    let spec = spec_for(&project, "dev", "pnpm dev");
+    insert_entry(&root, &spec, ServiceStatus::Running, None);
+    let entries = list(&root, Some(7)).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].status, ServiceStatus::Exited);
+    assert!(entries[0].finished_at.is_some());
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn validate_spec_rejects_cwd_outside_project() {
+    let (root, project) = temp_dir("cwd");
+    let mut spec = spec_for(&project, "dev", "echo ok");
+    spec.cwd = root.to_string_lossy().into_owned();
+    let error = validate_spec(spec).unwrap_err();
+    assert!(error.is_code(ErrorCode::InvalidPath), "{error}");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn runner_records_output_exit_code_and_history() {
+    let (root, project) = temp_dir("runner");
+    let spec = spec_for(&project, "dev", "echo REPOMEOW_SERVICE_OK");
+    let id = insert_entry(&root, &spec, ServiceStatus::Starting, None);
+    // 让注册表条目处于可被 runner 认领的 Starting + generation 1 状态,
+    // 并补一条与本 generation 对应的历史记录(start_locked 在真实链路里会写入)
+    registry::with_registry(&root, |registry| {
+        let entry = registry.find_by_id_mut(id).unwrap();
+        entry.generation = 1;
+        entry.status = ServiceStatus::Starting;
+        entry.history.push(ServiceHistoryRecord {
+            generation: 1,
+            command: "echo REPOMEOW_SERVICE_OK".into(),
+            cwd: entry.cwd.clone(),
+            source: "test".into(),
+            started_at: crate::time_util::now_ts(),
+            finished_at: None,
+            exit_code: None,
+        });
+        Ok(())
+    })
+    .unwrap();
+
+    let runs = registry::runs_dir(&root);
+    fs::create_dir_all(&runs).unwrap();
+    let spec_path = runs.join("runner-test.json");
+    let body = serde_json::json!({
+        "data_root": root.to_string_lossy(),
+        "id": id,
+        "generation": 1,
+        "command": "echo REPOMEOW_SERVICE_OK",
+        "cwd": project.to_string_lossy(),
+        "shell": null,
+    });
+    fs::write(&spec_path, serde_json::to_vec(&body).unwrap()).unwrap();
+
+    let code = run_hidden_runner(&spec_path.to_string_lossy());
+    assert_eq!(code, 0);
+    let entry = get(&root, id).unwrap();
+    assert_eq!(entry.status, ServiceStatus::Exited);
+    assert_eq!(entry.exit_code, Some(0));
+    assert!(!entry.history.is_empty());
+    let record = entry.history.last().unwrap();
+    assert_eq!(record.exit_code, Some(0));
+    assert!(record.finished_at.is_some());
+
+    let logs = logs(&root, id, None, None, LOG_READ_MAX_BYTES).unwrap();
+    assert!(
+        logs.content.contains("REPOMEOW_SERVICE_OK"),
+        "{}",
+        logs.content
+    );
+    assert!(logs.content.contains("service started"), "{}", logs.content);
+    assert!(logs.content.contains("service exited"), "{}", logs.content);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn resize_writes_size_for_current_generation() {
+    let (root, project) = temp_dir("resize");
+    let spec = spec_for(&project, "dev", "pnpm dev");
+    let id = insert_entry(
+        &root,
+        &spec,
+        ServiceStatus::Running,
+        Some(std::process::id()),
+    );
+    registry::with_registry(&root, |registry| {
+        registry.find_by_id_mut(id).unwrap().pty = true;
+        Ok(())
+    })
+    .unwrap();
+
+    resize(&root, id, 100, 40).unwrap();
+    let path = registry::size_file_path(&root, id, 1);
+    assert_eq!(fs::read_to_string(path).unwrap(), "100 40");
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn pty_output_reads_raw_bytes_as_base64() {
+    use base64::Engine as _;
+    let (root, project) = temp_dir("pty-output");
+    let spec = spec_for(&project, "dev", "pnpm dev");
+    let id = insert_entry(&root, &spec, ServiceStatus::Exited, None);
+    let entry = get(&root, id).unwrap();
+    let raw = b"hello\x1b[31mred\x1b[0m\n";
+    let log_path = PathBuf::from(&entry.log_path);
+    fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+    fs::write(&log_path, raw).unwrap();
+
+    let output = pty_output(&root, id, None, LOG_READ_MAX_BYTES).unwrap();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(output.content.as_bytes())
+        .unwrap();
+    assert_eq!(decoded, raw);
+    assert_eq!(output.offset, 0);
+    assert_eq!(output.next_offset, raw.len() as u64);
+    assert!(!output.running);
+
+    let later = pty_output(&root, id, Some(5), LOG_READ_MAX_BYTES).unwrap();
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(later.content.as_bytes())
+        .unwrap();
+    assert_eq!(decoded, &raw[5..]);
+    assert_eq!(later.offset, 5);
+    let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn stale_runner_write_is_ignored_after_generation_bump() {
+    let (root, project) = temp_dir("generation");
+    let spec = spec_for(&project, "dev", "pnpm dev");
+    let id = insert_entry(&root, &spec, ServiceStatus::Starting, None);
+    // 模拟服务已被 stop/restart 推进到 generation 2
+    registry::with_registry(&root, |registry| {
+        let entry = registry.find_by_id_mut(id).unwrap();
+        entry.generation = 2;
+        Ok(())
+    })
+    .unwrap();
+    let updated = mark_finished(&root, id, 1, Some(9)).unwrap();
+    assert!(!updated);
+    let entry = get(&root, id).unwrap();
+    assert_eq!(entry.generation, 2);
+    assert_eq!(entry.exit_code, None);
+    let _ = fs::remove_dir_all(root);
+}

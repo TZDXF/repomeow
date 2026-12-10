@@ -245,6 +245,10 @@ pub(super) fn delete_project_impl(
     let id = require_project_id_including_archived(&conn, project_directory)?;
     project_repo::remove(&conn, id)
         .map_err(|error| ToolFailure::from_app("删除项目失败", error))?;
+    drop(conn);
+    drop(db);
+    // 删除项目后清理其长驻服务,避免 runner/命令变成无主进程;日志保留。
+    let _ = crate::service::remove_for_project(&data_root, id);
     Ok(json!({ "projectId": id, "deleted": true }))
 }
 
