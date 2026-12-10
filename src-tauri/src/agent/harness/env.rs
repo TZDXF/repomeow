@@ -1193,6 +1193,7 @@ impl Shell for TokioEnv {
 mod tests {
     use super::*;
     use crate::agent::harness::types::ExecutionEnv;
+    #[cfg(windows)]
     use std::path::PathBuf;
     use std::sync::atomic::AtomicUsize;
 

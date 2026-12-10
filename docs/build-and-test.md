@@ -146,7 +146,7 @@ cargo test --locked -- --test-threads=1 \
   --skip commands::ai::resource_library::tests::sync_pull_push_status_and_remote_gone
 ```
 
-- clippy 严格门禁（`cargo clippy --locked --all-targets -- -D warnings`）目前**在 macOS 上跑不过**：`#[cfg(windows)]` 分支在 Unix 上整体编译掉，触发 `unused import`（`commands/terminal.rs`、`open/shell.rs`）、`unused variable`（`commands/git/lifecycle.rs`）、`never constructed`（`open::ShellKind::PowerShell` / `GitBash`、`error::ErrorCode::MoveRobocopyFailed`、`env_refresh::apply_to_command`）以及 `docker.rs` 的 `large_enum_variant`，共 10 条 error。这些都需要按平台收窄 `cfg` 或单点 `#[allow]` 才能过，属于另一次改动，因此 macos job 只卡 `cargo test`，与 windows job 的 clippy 门禁互不影响。
+- clippy 严格门禁（`cargo clippy --locked --all-targets -- -D warnings`）可在 macOS 本地复跑；Windows 专用 import、变量、枚举 variants 与函数已按平台收窄 `cfg`，避免 Unix 目标编译掉调用方后产生未使用警告。
 - `pnpm test:cli` / `pnpm test:cli:shells` / `scripts/test-cli.ps1` 依赖 Windows PowerShell 与 `.exe` 产物，macOS 上不复跑。
 
 ### 已知限制

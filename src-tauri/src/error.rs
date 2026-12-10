@@ -25,6 +25,7 @@ pub enum ErrorCode {
     MoveSameLocation,
     MoveInsideSelf,
     MoveTargetExists,
+    #[cfg(windows)]
     MoveRobocopyFailed,
 
     // ── Git ───────────────────────────────────────────────────────────
@@ -265,6 +266,7 @@ impl ErrorCode {
             Self::MoveSameLocation => "move_same_location",
             Self::MoveInsideSelf => "move_inside_self",
             Self::MoveTargetExists => "move_target_exists",
+            #[cfg(windows)]
             Self::MoveRobocopyFailed => "move_robocopy_failed",
             // Git
             Self::GitCommandFailed => "git_command_failed",
