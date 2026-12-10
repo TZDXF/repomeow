@@ -183,6 +183,7 @@ Telegram、Slack、Discord、Bark、ntfy、Gotify、自定义 Webhook——都�
 
 - **默认关闭**（TZD-236）。两条路径必须分开看：
   - 还没跑过 016 的库：`ADD COLUMN ... DEFAULT 0` 补列，初始值就是关闭。
+  - 运行时的新库 DDL 以 `db/migrations.rs::migrate_project_notify` 为准；`migrations/016_project_notify.sql` 已随 v0.2.29 发布，按仓库规则保持原样（里面仍是发布时的 `DEFAULT 1`，属发布记录，不再参与执行）。
   - 已经跑过 016 的库（016 曾以 `DEFAULT 1` 随 v0.2.29 发布）：列已存在、`ensure_column` 直接返回，`DEFAULT` 改不动它们；那批「发布默认值 1」由 **017**（`migrate_project_notify_default_off`）在 `user_version < 17` 时一次性改回 0。它是发布默认值而不是用户的选择。
   - 017 只跑一次：到了 17 之后，用户在界面上保存的选择不会再被任何迁移批量改写。
   - 已升级库里的**新建项目**由 `project::repository::add` 显式写 0，不依赖列默认值，所以两条路径的初始值一致。

@@ -167,9 +167,9 @@ mod tests {
 
     #[test]
     fn migration_016_adds_project_notify_flags_default_off() {
-        // 016 没有随任何 Release 发出去,所以升级到这里的库里那条项目行从来没有过
-        // notify_* 列 —— 不存在「用户设置过的值」,补列时的初始值就是产品默认值:
-        // 关闭(TZD-236)。已发布库的存量值不受影响,因为它们的列早已存在。
+        // v15 = 只升到 0.2.28 的库(016 尚未应用):那条项目行从来没有过 notify_* 列,
+        // 也就不存在「用户设置过的值」,补列时的初始值就是产品默认值:关闭(TZD-236)。
+        // 已跑过 016 的 0.2.29 库不在这里,它们的列与行值由 017 处理(见下两个用例)。
         let conn = conn_at_version_15();
         conn.execute(
             "INSERT INTO projects (path, name, description, created_at, updated_at)

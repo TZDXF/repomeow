@@ -124,14 +124,19 @@ pub(crate) fn notify_schema_state(conn: &Connection) -> Result<(), String> {
     }
 }
 
-/// 016 还没随任何 Release 发出去,但仍按 015 的口径用 `ensure_column` 应用:
-/// 两条 `ADD COLUMN` 之间崩溃会留下「首列已存在、版本仍停在 15」的库,
-/// 整段 `execute_batch` 重跑会因首列 dup 而启动失败。
+/// 016 的按列补齐步骤(`ensure_column`),同时承担 TZD-236 之后的初始值定义。
 ///
-/// 默认值 `0`(关闭)只影响**新建库**的列初始值:016 曾以 `DEFAULT 1` 随 v0.2.29
-/// 发布,已跑过它的库列上仍是 `DEFAULT 1`,`ADD COLUMN` 也不会改写任何已存行的值。
-/// 那批「发布默认值 1」由 017(`migrate_project_notify_default_off`)一次性改回 0;
-/// 已升级库里的新建项目由 `project::repository::add` 显式写入 0,两条路径一致。
+/// 历史与两处刻意的差异,只在这里解释:
+/// - `migrations/016_project_notify.sql` 已随 **v0.2.29** 发布,按仓库规则**不再修改**,
+///   所以它里面仍写着 `DEFAULT 1`、文件头仍是发布时的 `in development` —— 那是发布事实
+///   的记录,不是当前运行期的取值。运行时(新库)的初始值以本函数的定义为准。
+/// - 已跑过 016 的库(0.2.29 的 `user_version=16`):`ensure_column` 见到列已存在就直接
+///   返回,既不改列默认值也不改存量行;那批「发布默认值 1」由 017
+///   (`migrate_project_notify_default_off`)一次性改回 0。
+/// - 已升级库里的**新建项目**由 `project::repository::add` 显式写入 0,不依赖列默认值。
+///
+/// 仍然逐列补齐而不是整段 `execute_batch`:两条 `ADD COLUMN` 之间崩溃会留下
+/// 「首列已存在、版本仍停在 15」的库,重跑整段会因首列 dup 而启动失败。
 fn migrate_project_notify(conn: &Connection) -> AppResult<()> {
     for (column, definition) in [
         ("notify_git_update", "INTEGER NOT NULL DEFAULT 0"),
