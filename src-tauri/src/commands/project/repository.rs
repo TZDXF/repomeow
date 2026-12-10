@@ -302,27 +302,6 @@ pub fn unarchive(conn: &Connection, id: i64) -> AppResult<()> {
     Ok(())
 }
 
-/// 开关类写入的「0 行受影响」判定:重写成相同值也是 0 行,不能当成项目不存在。
-///
-/// 旧实现直接复用 `ensure_project_changed`,于是「值已经是目标值」的重复写入会报
-/// `project_not_found`。前端重复点同一个开关(例如首次点击因列表/索引不同步没刷新
-/// 界面)就会弹出「项目不存在」并把开关留在原状(TZD-236)。
-fn ensure_toggled(conn: &Connection, changed: usize, id: i64) -> AppResult<()> {
-    if changed > 0 {
-        return Ok(());
-    }
-    let exists: bool = conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
-        params![id],
-        |r| r.get(0),
-    )?;
-    if exists {
-        Ok(())
-    } else {
-        Err(AppError::coded(ErrorCode::ProjectNotFound, id.to_string()))
-    }
-}
-
 /// 设置/取消收藏:收藏项目在各列表中置顶(组内按收藏时间倒序)
 pub fn set_favorite(conn: &Connection, id: i64, favorite: bool) -> AppResult<()> {
     let favorited_at = if favorite { Some(now_ts()) } else { None };
@@ -330,7 +309,7 @@ pub fn set_favorite(conn: &Connection, id: i64, favorite: bool) -> AppResult<()>
         "UPDATE projects SET favorited_at = ?1 WHERE id = ?2",
         params![favorited_at, id],
     )?;
-    ensure_toggled(conn, changed, id)
+    ensure_project_changed(changed, id)
 }
 
 /// 设置/取消「跟踪更新」:开启后后台循环在远端有更新时自动快进拉取
@@ -340,7 +319,7 @@ pub fn set_auto_pull(conn: &Connection, id: i64, enabled: bool) -> AppResult<()>
         "UPDATE projects SET auto_pull = ?1 WHERE id = ?2",
         params![enabled, id],
     )?;
-    ensure_toggled(conn, changed, id)
+    ensure_project_changed(changed, id)
 }
 
 /// 设置/取消项目级「Wiki 自动增量更新」:本地 HEAD 变化后独立触发,
@@ -350,7 +329,7 @@ pub fn set_wiki_auto_update(conn: &Connection, id: i64, enabled: bool) -> AppRes
         "UPDATE projects SET wiki_auto_update = ?1 WHERE id = ?2",
         params![enabled, id],
     )?;
-    ensure_toggled(conn, changed, id)
+    ensure_project_changed(changed, id)
 }
 
 /// 设置/取消项目级「代码更新通知」:只决定跟踪更新拉取到的更新是否推送,
@@ -360,7 +339,7 @@ pub fn set_notify_git_update(conn: &Connection, id: i64, enabled: bool) -> AppRe
         "UPDATE projects SET notify_git_update = ?1 WHERE id = ?2",
         params![enabled, id],
     )?;
-    ensure_toggled(conn, changed, id)
+    ensure_project_changed(changed, id)
 }
 
 /// 设置/取消项目级「Wiki 更新通知」:只决定自动更新完成是否推送,
@@ -370,7 +349,7 @@ pub fn set_notify_wiki_update(conn: &Connection, id: i64, enabled: bool) -> AppR
         "UPDATE projects SET notify_wiki_update = ?1 WHERE id = ?2",
         params![enabled, id],
     )?;
-    ensure_toggled(conn, changed, id)
+    ensure_project_changed(changed, id)
 }
 
 fn ensure_project_changed(changed: usize, id: i64) -> AppResult<()> {
