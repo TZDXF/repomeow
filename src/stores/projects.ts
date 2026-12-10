@@ -342,49 +342,53 @@ export const useProjectsStore = defineStore("projects", () => {
     projectsById.value.delete(id);
   }
 
+  /**
+   * 就地改写一个项目的字段:列表(会被首页搜索/标签筛选裁剪)与全量索引
+   * (详情页/标题栏按 id 取项目)两处都要改。
+   *
+   * 只改 `projects.value` 是 TZD-236「项目详情页通知开关关不掉」的根因:详情页的
+   * `project` 来自 `getProjectById`(全量索引),筛选态下该 id 不在 `projects.value`
+   * 里，写入成功后详情页仍会显示旧值。
+   */
+  function patchProject(id: number, patch: Partial<Project>) {
+    const inList = projects.value.find((p) => p.id === id),
+      indexed = projectsById.value.get(id);
+    if (inList) {
+      Object.assign(inList, patch);
+    }
+    if (indexed && indexed !== inList) {
+      Object.assign(indexed, patch);
+    }
+  }
+
   /** 设置/取消收藏:成功后就地更新 favorited_at,列表排序由 computed 响应 */
   async function setFavorite(id: number, favorite: boolean) {
     await cmd("set_project_favorite", { id, favorite });
-    const p = projects.value.find((x) => x.id === id);
-    if (p) {
-      p.favorited_at = favorite ? Math.floor(Date.now() / 1000) : null;
-    }
+    patchProject(id, { favorited_at: favorite ? Math.floor(Date.now() / 1000) : null });
   }
 
   /** 设置/取消「跟踪更新」:开启后远端有更新时后台自动快进拉取(无法快进即取消,不提醒) */
   async function setAutoPull(id: number, enabled: boolean) {
     await cmd("set_project_auto_pull", { id, enabled });
-    const p = projects.value.find((x) => x.id === id);
-    if (p) {
-      p.auto_pull = enabled;
-    }
+    patchProject(id, { auto_pull: enabled });
   }
 
   /** 设置/取消项目级「Wiki 自动增量更新」:与跟踪更新相互独立 */
   async function setWikiAutoUpdate(id: number, enabled: boolean) {
     await cmd("set_project_wiki_auto_update", { id, enabled });
-    const p = projects.value.find((x) => x.id === id);
-    if (p) {
-      p.wiki_auto_update = enabled;
-    }
+    patchProject(id, { wiki_auto_update: enabled });
   }
 
   /** 设置/取消项目级「代码更新通知」:只影响是否推送,不影响跟踪更新是否拉取 */
   async function setNotifyGitUpdate(id: number, enabled: boolean) {
     await cmd("set_project_notify_git_update", { id, enabled });
-    const p = projects.value.find((x) => x.id === id);
-    if (p) {
-      p.notify_git_update = enabled;
-    }
+    patchProject(id, { notify_git_update: enabled });
   }
 
   /** 设置/取消项目级「Wiki 更新通知」:只影响是否推送,不影响是否自动更新 */
   async function setNotifyWikiUpdate(id: number, enabled: boolean) {
     await cmd("set_project_notify_wiki_update", { id, enabled });
-    const p = projects.value.find((x) => x.id === id);
-    if (p) {
-      p.notify_wiki_update = enabled;
-    }
+    patchProject(id, { notify_wiki_update: enabled });
   }
 
   /** 拉取已归档项目列表(设置页归档管理用) */

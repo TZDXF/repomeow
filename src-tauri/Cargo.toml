@@ -1,6 +1,6 @@
 [package]
 name = "repomeow"
-version = "0.2.29"
+version = "0.2.30"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2021"
@@ -51,9 +51,7 @@ toml_edit = "0.25.15"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 chrono = { version = "0.4", features = ["serde"] }
-reqwest = { version = "0.13", features = ["json", "blocking"] }
-# OpenAI 兼容请求统一经 SDK；byot 用于向兼容服务商附加思考模式等扩展字段。
-async-openai = { version = "0.42", default-features = false, features = ["rustls", "chat-completion", "model", "byot"] }
+reqwest = { version = "0.13", features = ["json", "blocking", "query"] }
 thiserror = "2"
 # CLI 子命令解析(derive)
 clap = { version = "4", features = ["derive"] }
@@ -130,7 +128,18 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
 [target.'cfg(windows)'.dependencies]
 winreg = "0.56"
 # CLI 模式附加父进程控制台(windows_subsystem="windows" 默认无控制台)
-windows-sys = { version = "0.61", features = ["Win32_System_Console", "Win32_System_Environment", "Win32_UI_WindowsAndMessaging"] }
+# 项目服务 runner:隐藏窗口分离进程(CREATE_NO_WINDOW)与存活探测(OpenProcess/GetExitCodeProcess)
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_Console",
+  "Win32_System_Environment",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+# 项目服务 runner:Unix 用 setsid/进程组分离与 kill(0) 存活探测
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 # 开发保留 panic 回溯的行号，减少符号生成与链接占用；增量编译等仍用 Cargo 默认值。
 # 完整断点/变量调试使用 --profile dev-debug，取舍与测量见 scripts/README-dev-build.md。

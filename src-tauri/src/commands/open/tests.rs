@@ -44,6 +44,7 @@ fn cli_command_lookup() {
     assert_eq!(cli_command(EditorKind::Vscode), Some("code"));
     assert_eq!(cli_command(EditorKind::Sublime), Some("subl"));
     assert_eq!(cli_command(EditorKind::Rustrover), Some("rustrover"));
+    assert_eq!(cli_command(EditorKind::Xcode), Some("xed"));
     assert_eq!(cli_command(EditorKind::Explorer), None);
     assert_eq!(cli_command(EditorKind::Terminal), None);
 }
@@ -68,6 +69,14 @@ fn editor_open_args_line_syntax_per_kind() {
     assert_eq!(
         editor_open_args(EditorKind::Idea, "/p/f.ts", Some(3)),
         vec!["--line".to_string(), "3".to_string(), "/p/f.ts".to_string()]
+    );
+    assert_eq!(
+        editor_open_args(EditorKind::Xcode, "/p/f.swift", Some(3)),
+        vec![
+            "--line".to_string(),
+            "3".to_string(),
+            "/p/f.swift".to_string()
+        ]
     );
     // 无行号 / 行号 0:仅传路径
     assert_eq!(
@@ -804,6 +813,8 @@ fn legacy_editor_cache_is_invalidated_and_reprobed() {
         r#"{"vscode":false,"cursor":false}"#,
     )
     .unwrap();
+    // v2 没有 Xcode;若不 invalidate,非 macOS 会把缺失键当作可用而错误展示 Xcode。
+    db::set_setting(&conn, "editors_available_v2", r#"{"vscode":true}"#).unwrap();
 
     let map = detect_editors_with(&conn, || {
         let mut map = HashMap::new();
@@ -815,6 +826,10 @@ fn legacy_editor_cache_is_invalidated_and_reprobed() {
     assert_eq!(map.get("vscode"), Some(&true));
     // 旧键被清掉,新键写的是新口径的结果
     assert_eq!(db::get_setting(&conn, "editors_available").unwrap(), None);
+    assert_eq!(
+        db::get_setting(&conn, "editors_available_v2").unwrap(),
+        None
+    );
     assert_eq!(
         db::get_setting(&conn, EDITORS_SETTING_KEY)
             .unwrap()

@@ -348,34 +348,33 @@ async function saveDesc() {
                 </template>
               </div>
               <div class="flex max-w-full flex-wrap items-center gap-3">
-                <div
-                  v-if="project.path_exists"
-                  class="flex items-center gap-0.5 rounded-lg border bg-muted/30 p-0.5"
-                >
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    class="h-8"
-                    :title="t('files.entry')"
-                    @click="router.push(`/projects/${project.id}/files`)"
-                  >
-                    <FolderTree class="h-4 w-4" />
-                    {{ t("files.entry") }}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    class="h-8"
-                    :title="t('wiki.entry')"
-                    @click="router.push(`/projects/${project.id}/wiki`)"
-                  >
-                    <BookOpenText class="h-4 w-4" />
-                    {{ t("wiki.entry") }}
-                  </Button>
+                <div class="flex items-center gap-0.5 rounded-lg border bg-muted/30 p-0.5">
+                  <!-- 项目级配置,与工作目录是否存在无关:路径失效(目录被移走)时也要能改通知开关 -->
+                  <ProjectNotifySettings :project="project" />
+                  <template v-if="project.path_exists">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="h-8"
+                      :title="t('files.entry')"
+                      @click="router.push(`/projects/${project.id}/files`)"
+                    >
+                      <FolderTree class="h-4 w-4" />
+                      {{ t("files.entry") }}
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="h-8"
+                      :title="t('wiki.entry')"
+                      @click="router.push(`/projects/${project.id}/wiki`)"
+                    >
+                      <BookOpenText class="h-4 w-4" />
+                      {{ t("wiki.entry") }}
+                    </Button>
+                    <OpenWithMenu :project="worktreeProject ?? project" />
+                  </template>
                 </div>
-                <OpenWithMenu v-if="project.path_exists" :project="worktreeProject ?? project" />
-                <!-- 项目级配置,与工作目录是否存在无关:路径失效(目录被移走)时也要能改通知开关 -->
-                <ProjectNotifySettings :project="project" />
               </div>
             </div>
 

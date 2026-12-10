@@ -254,6 +254,39 @@ describe("projects store 项目通知开关", () => {
     await expect(store.setNotifyWikiUpdate(9, false)).rejects.toThrow("db down");
     expect(store.getProjectById(9)?.notify_wiki_update).toBe(true);
   });
+
+  /**
+   * TZD-236 根因回归:详情页渲染的 project 来自全量索引,首页搜索/标签筛选会把
+   * 该项目从 `projects` 列表里裁掉。只改列表的旧实现因此「命令成功、界面不动」,
+   * 用户看到的就是开关关不掉。
+   */
+  it("项目不在当前列表里时,索引对象(详情页 prop)也必须更新", async () => {
+    const store = useProjectsStore();
+    cmdMock.mockResolvedValueOnce([makeProject(34, "repo-a"), makeProject(14, "repo-b")]);
+    await store.fetchProjects();
+    cmdMock.mockResolvedValueOnce([makeProject(14, "repo-b")]);
+    await store.setQuery("b");
+    expect(store.projects.some((p) => p.id === 34)).toBe(false);
+    expect(store.getProjectById(34)?.notify_git_update).toBe(true);
+
+    cmdMock.mockResolvedValueOnce(undefined);
+    await store.setNotifyGitUpdate(34, false);
+    expect(store.getProjectById(34)?.notify_git_update).toBe(false);
+    // 两个通知开关互不影响
+    expect(store.getProjectById(34)?.notify_wiki_update).toBe(true);
+
+    cmdMock.mockResolvedValueOnce(undefined);
+    await store.setNotifyWikiUpdate(34, false);
+    expect(store.getProjectById(34)?.notify_wiki_update).toBe(false);
+  });
+
+  it("项目同时在列表与索引里时,两处读到的是同一个值", async () => {
+    const store = await storeWithProject(11);
+    cmdMock.mockResolvedValueOnce(undefined);
+    await store.setNotifyGitUpdate(11, false);
+    expect(store.projects.find((p) => p.id === 11)?.notify_git_update).toBe(false);
+    expect(store.getProjectById(11)).toBe(store.projects.find((p) => p.id === 11));
+  });
 });
 
 /** 回归:所有 Git 检查入口共享 15s 路径记录,大仓库不会被聚焦/进页重复扫描 */

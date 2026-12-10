@@ -135,6 +135,7 @@ pub fn app_name_candidates(kind: EditorKind) -> &'static [&'static str] {
         EditorKind::Pycharm => &["pycharm.app", "pycharm ce.app"],
         EditorKind::Clion => &["clion.app"],
         EditorKind::Rustrover => &["rustrover.app"],
+        EditorKind::Xcode => &["xcode.app"],
         _ => &[],
     }
 }
@@ -226,6 +227,7 @@ pub fn display_names(kind: EditorKind) -> &'static [&'static str] {
         EditorKind::Pycharm => &["PyCharm", "PyCharm CE"],
         EditorKind::Clion => &["CLion"],
         EditorKind::Rustrover => &["RustRover"],
+        EditorKind::Xcode => &["Xcode"],
         _ => &[],
     }
 }
@@ -436,6 +438,7 @@ mod tests {
         let toolbox = make_bundle(&y, "IntelliJ IDEA Ultimate.app", None);
         let pycharm = make_bundle(&y, "PyCharm CE.app", None);
         let zed_preview = make_bundle(&y, "Zed Preview.app", None);
+        let xcode = make_bundle(&y, "Xcode.app", None);
         let bundles = collect_app_bundles(std::slice::from_ref(&y));
 
         assert_eq!(bundle_for_kind(EditorKind::Vscode, &bundles), Some(code));
@@ -450,6 +453,7 @@ mod tests {
             bundle_for_kind(EditorKind::Zed, &bundles),
             Some(zed_preview)
         );
+        assert_eq!(bundle_for_kind(EditorKind::Xcode, &bundles), Some(xcode));
         // explorer / terminal / 未安装的都不返回 bundle
         assert_eq!(bundle_for_kind(EditorKind::Explorer, &bundles), None);
         assert_eq!(bundle_for_kind(EditorKind::Goland, &bundles), None);

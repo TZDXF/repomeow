@@ -2154,25 +2154,30 @@ fn write_path_never_allows_push() {
     );
 }
 
-/// 项目级「Wiki 更新通知」开关:存量项目默认推送,关掉后不再派发;
-/// 未登记项目(CLI/临时路径)沿用既有行为(照旧推送)。
+/// 项目级「Wiki 更新通知」开关:默认关闭,显式开启后才派发;
+/// 未登记项目(CLI/临时路径)按关闭处理,与 git 侧未登记路径的 false 默认一致。
 #[test]
 fn wiki_notify_respects_project_flag() {
     let conn = test_conn();
     let dir = std::env::temp_dir().to_string_lossy().to_string();
     let p = crate::commands::project::add(&conn, &dir, "demo", "").unwrap();
-    assert!(p.notify_wiki_update, "存量项目升级后默认推送");
+    assert!(!p.notify_wiki_update, "新建项目默认不推送(TZD-236)");
     let id = p.id;
     let db = crate::db::Db(std::sync::Mutex::new(conn));
 
+    assert!(!project_wiki_notify_enabled(&db, &dir));
+    {
+        let guard = db.0.lock().unwrap();
+        crate::commands::project::set_notify_wiki_update(&guard, id, true).unwrap();
+    }
     assert!(project_wiki_notify_enabled(&db, &dir));
     {
         let guard = db.0.lock().unwrap();
         crate::commands::project::set_notify_wiki_update(&guard, id, false).unwrap();
     }
     assert!(!project_wiki_notify_enabled(&db, &dir));
-    // 未登记路径:不因为查不到开关就静默掉通知
-    assert!(project_wiki_notify_enabled(&db, "/no/such/project"));
+    // 未登记路径:通知默认关闭,没有可显示的开关就不替用户打开
+    assert!(!project_wiki_notify_enabled(&db, "/no/such/project"));
 }
 
 /// AC4 去重规则:只在真投出去时记录版本号(否则用户后开订阅就收不到当前版本)

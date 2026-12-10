@@ -22,7 +22,9 @@ use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 
 use tauri::{AppHandle, Emitter, State};
 
-use crate::commands::open::{hidden, resolve_shell, resolve_shell_choice, ShellKind};
+#[cfg(windows)]
+use crate::commands::open::hidden;
+use crate::commands::open::{resolve_shell, resolve_shell_choice, ShellKind};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{TerminalSessionInfo, TerminalSessionStatus};
 use crate::time_util::now_ts;

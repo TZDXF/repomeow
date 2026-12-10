@@ -1726,8 +1726,12 @@ fn record_app_update_version(conn: &Connection, version: &str, sent: bool) -> Ap
     store_state(conn, APP_UPDATE_STATE_KEY, version)
 }
 
-/// 项目级「Wiki 更新通知」开关(未登记项目按开启处理,保持既有行为)。
-/// 与 `wiki_auto_update` 相互独立:那个决定要不要自动更新,这个只决定要不要推送。
+/// 项目级「Wiki 更新通知」开关。与 `wiki_auto_update` 相互独立:那个决定要不要
+/// 自动更新,这个只决定要不要推送。
+///
+/// 查不到项目行(未登记路径 / 已归档 / 查询出错)时按**关闭**处理:通知默认关闭
+/// (TZD-236),没有可显示的开关就没有理由替用户打开。git 侧的
+/// `GitCheckTarget::notify_git_update` 对未登记路径本来也是 false,这里与它对齐。
 pub(crate) fn project_wiki_notify_enabled(db: &Db, project_path: &str) -> bool {
     let clean = crate::path_util::clean_str(project_path);
     let conn = db.0.lock().unwrap();
@@ -1736,7 +1740,7 @@ pub(crate) fn project_wiki_notify_enabled(db: &Db, project_path: &str) -> bool {
         rusqlite::params![clean],
         |row| row.get::<_, bool>(0),
     )
-    .unwrap_or(true)
+    .unwrap_or(false)
 }
 
 /// Wiki 自动增量更新完成后派发通知(无更新页调用方不应调用,这里再兜一次底)

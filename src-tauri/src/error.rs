@@ -25,6 +25,7 @@ pub enum ErrorCode {
     MoveSameLocation,
     MoveInsideSelf,
     MoveTargetExists,
+    #[cfg(windows)]
     MoveRobocopyFailed,
 
     // ── Git ───────────────────────────────────────────────────────────
@@ -172,6 +173,20 @@ pub enum ErrorCode {
     /// 会话进程启动失败(message 携带底层 OS 错误)
     TerminalSpawnFailed,
 
+    // ── 项目服务(跨会话共享的长驻命令) ─────────────────────────────
+    /// 服务名为空(项目内按 name 共享,必须显式或从脚本/自定义命令派生)
+    ServiceNameRequired,
+    /// 服务不存在
+    ServiceNotFound,
+    /// 同名服务已存在但命令/工作目录不同,需显式 --replace
+    ServiceConflict,
+    /// 服务 runner 启动失败(message 携带底层 OS 错误)
+    ServiceSpawnFailed,
+    /// 启动命令为空
+    ServiceCommandRequired,
+    /// 服务不支持交互输入(旧版非 PTY 服务,或服务未运行)
+    ServiceNotInteractive,
+
     // ── Java / 开发环境 ───────────────────────────────────────────────
     JdkInvalid,
     /// JDK 在线安装失败(网络/资产解析/解压/校验;message 携带 URL、状态码或目标路径)
@@ -251,6 +266,7 @@ impl ErrorCode {
             Self::MoveSameLocation => "move_same_location",
             Self::MoveInsideSelf => "move_inside_self",
             Self::MoveTargetExists => "move_target_exists",
+            #[cfg(windows)]
             Self::MoveRobocopyFailed => "move_robocopy_failed",
             // Git
             Self::GitCommandFailed => "git_command_failed",
@@ -359,6 +375,12 @@ impl ErrorCode {
             // 内嵌终端
             Self::TerminalSessionNotFound => "terminal_session_not_found",
             Self::TerminalSpawnFailed => "terminal_spawn_failed",
+            Self::ServiceNameRequired => "service_name_required",
+            Self::ServiceNotFound => "service_not_found",
+            Self::ServiceConflict => "service_conflict",
+            Self::ServiceSpawnFailed => "service_spawn_failed",
+            Self::ServiceCommandRequired => "service_command_required",
+            Self::ServiceNotInteractive => "service_not_interactive",
             // Java / 开发环境
             Self::JdkInvalid => "jdk_invalid",
             Self::JdkInstallFailed => "jdk_install_failed",

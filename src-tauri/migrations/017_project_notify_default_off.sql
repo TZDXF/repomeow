@@ -1,0 +1,3 @@
+-- App version: 0.2.30
+-- Status: in development
+-- 017 仅推进 user_version，已有通知偏好原样保留。新增项目由 repository::add 显式写入关闭。

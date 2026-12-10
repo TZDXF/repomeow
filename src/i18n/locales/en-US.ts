@@ -223,6 +223,15 @@ export default {
     // Embedded terminal
     terminal_session_not_found: "The terminal session no longer exists",
     terminal_spawn_failed: "Failed to start the terminal process",
+    // project service
+    service_name_required: "Service name is required",
+    service_not_found: "Project service not found",
+    service_conflict:
+      "A service with this name is already running with a different command or directory; use --replace to replace it",
+    service_spawn_failed: "Failed to start the service process",
+    service_command_required: "Service command is required",
+    service_not_interactive:
+      "This service does not accept interactive input (not running, or created by an old version)",
     jdk_invalid: "Not a valid JDK directory (missing bin/java or version unavailable)",
     jdk_install_failed: "Online JDK installation failed",
     toolchain_op_unsupported: "This operation is not supported for the tool",
@@ -635,7 +644,6 @@ export default {
     notify: {
       title: "Update notifications",
       description: "Choose whether this project's changes are pushed to notification channels",
-      partiallyOff: "Some update notifications are off",
       gitLabel: "Code update notification",
       gitHint: "Push when update tracking pulls in new commits",
       wikiLabel: "Wiki update notification",
@@ -1488,6 +1496,8 @@ export default {
     openInClion: "CLion",
     rustrover: "RustRover",
     openInRustrover: "RustRover",
+    xcode: "Xcode",
+    openInXcode: "Xcode",
     explorer: "Explorer",
     openInExplorer: "Explorer",
     finder: "Finder",
@@ -1765,7 +1775,20 @@ export default {
     menuTitle: "Terminal Sessions",
     menuHint: "Click to view command sessions, grouped by project",
     exitCode: "Exit code {code}",
+    servicesTitle: "Services",
+    servicesHint:
+      "Long-running commands created by the CLI or AI, shared across sessions; ids, logs and history persist and restarts keep old logs. Open a service tab to type directly into its PTY.",
+    runningServices: "{count} running service(s)",
+    serviceRestarts: "Restarted {count} time(s)",
+    serviceRestart: "Restart service",
+    serviceStop: "Stop service",
+    serviceRemove: "Remove service (logs kept)",
+    serviceRestarted: "Service restarted",
+    serviceStopped: "Service stopped",
+    serviceRemoved: "Service removed",
+    serviceLogEmpty: "No log output yet; the service may still be starting",
     status: {
+      starting: "Starting",
       running: "Running",
       exited: "Exited",
       stopped: "Stopped",
@@ -1810,6 +1833,12 @@ export default {
         "RepoMeow includes a separate console executable, repomeow-cli, for AI agents and scripts to manage projects, Wiki, reports and AI configuration.",
       externalChanges:
         "CLI data changed. Unsaved edits were preserved; saving will replace the corresponding configuration with your edits.",
+      promptTitle: "CLI terminal instructions",
+      promptHint:
+        "Copy these instructions into your global AGENTS.md so your agent knows when to use RepoMeow project terminals.",
+      copyPrompt: "Copy instructions",
+      promptText:
+        "## RepoMeow CLI terminal\n\nWhen a task requires running, observing, or interacting with a project terminal, use `repomeow-cli terminal` to control the RepoMeow desktop terminal. Use it when you need to:\n\n- Start, stop, or restart npm scripts discovered in the project or registered custom commands, such as development servers, builds, tests, and lint checks.\n- Keep a long-running process such as a development server running in a persistent terminal session for later inspection and interaction.\n- Read command output, follow logs, determine the actual result, or diagnose errors.\n- Respond to a confirmation or other prompt by writing text or Enter to the running PTY.\n- Restart the relevant process after code or configuration changes so the changes take effect.\n\nList existing terminals first and reuse the matching session. For a command that is already running, read its output or send input; restart it when changes need to be applied. After each operation, inspect the terminal output to confirm the actual result. The terminal supports npm scripts and custom commands and runs through the RepoMeow desktop app.",
       skillsTitle: "Built-in skills",
       skillsHint:
         "Import the skill into the resource library, then deploy it to each agent's skills directory via Project → AI resources; after configuring PATH and restarting terminals and AI tools, agents can call repomeow-cli directly. Importing again refreshes the skill contents without embedding a local executable path.",
