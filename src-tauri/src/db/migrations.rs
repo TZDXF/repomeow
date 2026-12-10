@@ -80,6 +80,10 @@ fn migrate_report_authors(conn: &Connection) -> AppResult<()> {
 /// 日志并继续推进版本号;坏掉的通知 schema 由通知页自己报错(前端会把后端的
 /// `no such column: options` 之类原始错误带到 toast)。因此这里的注释不能写成
 /// 「通知是旁路所以不会失败」——它确实会失败,只是失败被刻意吞掉。
+///
+/// 约定:今后任何以 notify 表为前置的迁移,第一条语句必须是
+/// `notify_schema_state(conn).is_ok()` 断言,否则拒绝执行并报明确错误——
+/// 降级只保证应用能启动,不代表后续迁移可以踩在残缺的 schema 上。
 fn migrate_notify_schema(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(MIGRATION_013)?;
     ensure_column(
@@ -88,6 +92,36 @@ fn migrate_notify_schema(conn: &Connection) -> AppResult<()> {
         "options",
         "TEXT NOT NULL DEFAULT '{}'",
     )
+}
+
+/// 通知渠道 schema 是否可用:表存在且 `options` 列存在。
+///
+/// 只读 PRAGMA,不改数据。`run()` 用它把降级原因写进日志(而不是只写一句
+/// 「自愈失败」);后续以 notify 表为前置的迁移也用它做前置断言。
+pub(crate) fn notify_schema_state(conn: &Connection) -> Result<(), String> {
+    let mut statement = conn
+        .prepare("PRAGMA table_info(notify_channels)")
+        .map_err(|error| format!("读取 notify_channels 结构失败: {error}"))?;
+    let mut rows = statement
+        .query([])
+        .map_err(|error| format!("读取 notify_channels 结构失败: {error}"))?;
+    let mut has_options = false;
+    while let Some(row) = rows
+        .next()
+        .map_err(|error| format!("读取 notify_channels 结构失败: {error}"))?
+    {
+        let column: String = row
+            .get(1)
+            .map_err(|error| format!("读取 notify_channels 列名失败: {error}"))?;
+        if column == "options" {
+            has_options = true;
+        }
+    }
+    if has_options {
+        Ok(())
+    } else {
+        Err("缺 notify_channels 表或 options 列".to_string())
+    }
 }
 
 /// 016 还没随任何 Release 发出去,但仍按 015 的口径用 `ensure_column` 应用:
@@ -158,6 +192,13 @@ pub fn run(conn: &Connection) -> AppResult<()> {
     // 且按人工决定降级 —— 失败只记日志并继续启动,通知页会显示具体错误。
     if let Err(error) = migrate_notify_schema(conn) {
         eprintln!("[db] 通知渠道 schema 自愈失败,已跳过(通知页会显示该错误): {error}");
+    }
+    // 自愈是否真的成功要读结构确认:失败被吞掉时至少把缺什么写进日志,且不漏成
+    // 「看起来一切正常」。version 仍照实推进(既定降级),下次启动仍会重试自愈。
+    if let Err(reason) = notify_schema_state(conn) {
+        eprintln!(
+            "[db] 通知渠道 schema 不完整({reason});版本号按既定降级继续推进,下次启动会重试自愈。任何以 notify 表为前置的迁移必须先断言 notify_schema_state(conn).is_ok()"
+        );
     }
     if version < 13 {
         conn.pragma_update(None, "user_version", 13)?;

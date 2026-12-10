@@ -97,6 +97,19 @@ macOS 侧的 `cargo test` 用 `--test-threads=1` 串行跑：`data_sync` / `wiki
 | `terminal_ipc::tests::project_resolution_uses_registered_active_project` | 用例写死 `D:\projects\demo` |
 | `commands::ai::resource_library::tests::sync_pull_push_status_and_remote_gone` | 本地 bare 仓库的默认分支名随 git 全局 `init.defaultBranch` 变化，删除当前分支被拒 |
 
+`--skip` 是「断言写死 Windows 语义」的临时跳过；另有一组 `#[ignore]` 是「需要真实外部条件」的显式忽略，两者口径不同，不要混写。`#[ignore]` 共 8 处，macOS 上实际可见 7 项（`command_pty_vite_shortcut_smoke` 受平台门控未编译进 lib 测试），逐条用 `cargo test --locked --lib -- --list --ignored` 核对：
+
+| `#[ignore]` 的用例 | 生效平台 | 原因 / 需要的外部条件 |
+| --- | --- | --- |
+| `commands::notify::tests::live_feishu_send` | 全平台 | 需要真实飞书 webhook；等价入口是 `pnpm notify:test`（支持 `--dry-run`），它才是改动通知相关代码后的冒烟门禁 |
+| `commands::java::tests::real_world_detect_jdks` | 全平台 | 需要本机真实 JDK 安装（检测路径与版本） |
+| `commands::java::tests::real_world_list_remote_jdks` | 全平台 | 需要联网查询远端 JDK 列表 |
+| `commands::terminal::tests::pty_pwsh_smoke` | Windows | 需要真实 PowerShell + PTY |
+| `commands::terminal::tests::pty_resize_diag` | 全平台 | PTY 尺寸诊断，需要真实终端 |
+| `commands::terminal::tests::command_pty_vite_shortcut_smoke` | Windows | 需要 Windows 终端快捷键行为（macOS 上该用例未编译进 lib 测试，因此 `--list --ignored` 只显示 7 项） |
+| `commands::ai::resource_library::marketplace_remote::tests::live_find_skills_source_and_audits` | 全平台 | 需要公网访问 GitHub / skills.sh |
+| `commands::scan::tests::real_world_ruoyi_scan` | 全平台 | 需要真实若依项目目录 |
+
 `.github/workflows/release.yml`（Release）：`push` tag `v*` 或手动 `workflow_dispatch` 触发，单个 `release` job 按四目标矩阵并行（Windows NSIS、macOS arm64/x64 的 dmg + app、Ubuntu 22.04 的 deb + AppImage），统一由 `tauri-action` 写入同一个 draft Release。更新包签名私钥来自 `update` Environment 的 secrets；签名口令为空，workflow 会显式置为空字符串以避开 Tauri 2.11.4 signer 的静默失败。macOS 发布使用同一 Environment 的 Developer ID 证书与 Apple 凭据：Tauri 签名、公证并装订 `.app`，随后 `scripts/release/notarize-macos.sh` 验证签名与 Gatekeeper，再公证、装订 `.dmg` 并覆盖 draft 资产。Apple secrets 缺失或验证失败时 macOS job 直接失败。配置清单见 `scripts/release/README.md`，用户安装说明见 `README.md`。
 
 ## macOS 本地复跑（Mac mini 真机）

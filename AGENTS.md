@@ -31,7 +31,7 @@
 | `pnpm test:cli --exe <程序>` / `pnpm test:cli:shells --exe <程序>` | Node 内置模块驱动的 CLI 回归 / PS 5.1+7 Actions 包装六组回归，无额外解释器依赖 |
 | `pnpm release:*` | `scripts/release/release.mjs` 本地发布调试(check/build/sign/latest/all/local) |
 
-改动后建议验证:`pnpm lint` + `pnpm test:unit` + `pnpm build`;Rust 侧 `cargo check` / `cargo test`(在 `src-tauri/` 下)。Rust 侧另有 clippy 严格门禁:提交前在 `src-tauri/` 跑 `cargo clippy --locked --all-targets -- -D warnings`(`quality.yml` 的 Rust job 以同一命令卡 PR,0 warning 才通过;新 lint 需改代码或在单点 `#[allow]` 旁写明理由,不加全局 allow)。GitHub Actions 有 `release.yml` 负责正式发布;`quality.yml` 另有独立的 **macos** job(前端 lint/format/单测/构建 + 串行 `cargo test`),macOS 本机复跑步骤与暂时跳过的用例清单见 `docs/build-and-test.md`。
+改动后建议验证:`pnpm lint` + `pnpm test:unit` + `pnpm build`;Rust 侧 `cargo check` / `cargo test`(在 `src-tauri/` 下)。Rust 侧另有 clippy 严格门禁:提交前在 `src-tauri/` 跑 `cargo clippy --locked --all-targets -- -D warnings`(`quality.yml` 的 Rust job 以同一命令卡 PR,0 warning 才通过;新 lint 需改代码或在单点 `#[allow]` 旁写明理由,不加全局 allow)。**该命令只在 Windows 目标成立**:`quality.yml` 的 clippy 步骤跑在 `windows-latest`;macOS 上 `#[cfg(windows)]` 分支被整体编译掉,现有 10 条 dead-code/unused 诊断必然失败(已知限制,见 `docs/build-and-test.md`「macOS 本地复跑」),macOS 以 `cargo test` + 前端门禁为准,不得据此判定 PR 红灯;引用 clippy 通过时须写明目标平台。GitHub Actions 有 `release.yml` 负责正式发布;`quality.yml` 另有独立的 **macos** job(前端 lint/format/单测/构建 + 串行 `cargo test`),macOS 本机复跑步骤、暂时跳过的用例与 `#[ignore]` 清单见 `docs/build-and-test.md`。
 
 ## 可选：Rust 构建缓存（Mr. Boxington / mbx）
 

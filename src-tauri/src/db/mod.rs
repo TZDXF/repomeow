@@ -384,6 +384,44 @@ mod tests {
     }
 
     #[test]
+    fn notify_schema_state_reports_missing_table_and_column() {
+        // 只读状态探针:空库、缺列、自愈完成三种形态都要给出可区分结论。
+        let conn = Connection::open_in_memory().unwrap();
+        assert!(
+            migrations::notify_schema_state(&conn).is_err(),
+            "空库不应报告就绪"
+        );
+        conn.execute_batch("CREATE TABLE notify_channels (id TEXT PRIMARY KEY)")
+            .unwrap();
+        let reason = migrations::notify_schema_state(&conn).expect_err("缺 options 列应报告不完整");
+        assert!(reason.contains("options"), "原因应指出缺列: {reason}");
+
+        migrations::run(&conn).expect("自愈应把缺列补上");
+        assert!(
+            migrations::notify_schema_state(&conn).is_ok(),
+            "自愈后应报告就绪"
+        );
+    }
+
+    #[test]
+    fn notify_schema_rebuilds_even_at_latest_version() {
+        // 版本号已到最新但通知表被外部破坏:自愈不按版本号判定,下次启动要能补建。
+        let conn = conn_at_version_15();
+        migrations::run(&conn).expect("升级到最新版本");
+        assert!(migrations::notify_schema_state(&conn).is_ok());
+
+        conn.execute_batch("DROP TABLE notify_channels;").unwrap();
+        assert!(
+            migrations::notify_schema_state(&conn).is_err(),
+            "缺表应报告不完整"
+        );
+
+        migrations::run(&conn).expect("最新版本的库缺表时仍应自愈补建");
+        assert!(migrations::notify_schema_state(&conn).is_ok());
+        crate::commands::notify::list_channels(&conn).expect("补建后渠道列表应可读取");
+    }
+
+    #[test]
     fn migration_015_completes_partial_interim_v14_state() {
         // 迁移中途崩溃也可能只留下部分列;缺的列要继续补齐,已有的列不能重复添加。
         let conn = legacy_conn_at_version_13();
