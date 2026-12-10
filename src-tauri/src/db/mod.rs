@@ -194,34 +194,31 @@ mod tests {
     }
 
     #[test]
-    fn migration_017_resets_released_default_to_off() {
-        // 0.2.29 的真实状态:两列已存在(DEFAULT 1),016 把所有存量项目写成了 1。
-        // 那是发布默认值而不是用户的选择,017 一次性改回关闭(TZD-236)。
+    fn migration_017_preserves_released_project_preferences() {
         let conn = conn_at_version_15();
-        conn.execute_batch(
-            "ALTER TABLE projects ADD COLUMN notify_git_update INTEGER NOT NULL DEFAULT 1;
-             ALTER TABLE projects ADD COLUMN notify_wiki_update INTEGER NOT NULL DEFAULT 1;",
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO projects \
-             (path, name, description, notify_git_update, notify_wiki_update, created_at, updated_at)
-             VALUES ('/repo/released', 'released', '', 1, 1, 1, 1)",
-            [],
-        )
-        .unwrap();
+        conn.execute_batch(include_str!("../../migrations/016_project_notify.sql"))
+            .unwrap();
         conn.pragma_update(None, "user_version", 16).unwrap();
-
-        migrations::run(&conn).expect("0.2.29 的库应升级到 17");
-        let (git_notify, wiki_notify): (bool, bool) = conn
-            .query_row(
-                "SELECT notify_git_update, notify_wiki_update FROM projects WHERE name = 'released'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+        let choices = [(false, false), (false, true), (true, false), (true, true)];
+        for (git, wiki) in choices {
+            let path = format!("/repo/{git}-{wiki}");
+            conn.execute(
+                "INSERT INTO projects (path, name, description, notify_git_update,
+                 notify_wiki_update, created_at, updated_at) VALUES (?1, ?1, '', ?2, ?3, 1, 1)",
+                rusqlite::params![path, git, wiki],
             )
             .unwrap();
-        assert!(!git_notify, "发布默认值写的开启应被一次性改回关闭");
-        assert!(!wiki_notify, "发布默认值写的开启应被一次性改回关闭");
+        }
+
+        migrations::run(&conn).unwrap();
+        let stored: Vec<(bool, bool)> = conn
+            .prepare("SELECT notify_git_update, notify_wiki_update FROM projects ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(stored, choices);
         assert_eq!(
             conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
                 .unwrap(),

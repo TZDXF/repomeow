@@ -127,7 +127,7 @@ fn set_notify_flags_toggle_independently() {
     );
 }
 
-/// 回归(TZD-236):重复写入同一个值「0 行受影响」不等于项目不存在。
+/// 回归(TZD-236):对已有项目重复设置同一个值应成功。
 /// 前端二次点击(或任一重试)不该拿到 project_not_found,否则界面停在旧值上。
 #[test]
 fn repeated_switch_writes_are_idempotent() {

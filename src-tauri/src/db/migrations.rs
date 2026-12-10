@@ -124,19 +124,8 @@ pub(crate) fn notify_schema_state(conn: &Connection) -> Result<(), String> {
     }
 }
 
-/// 016 的按列补齐步骤(`ensure_column`),同时承担 TZD-236 之后的初始值定义。
-///
-/// 历史与两处刻意的差异,只在这里解释:
-/// - `migrations/016_project_notify.sql` 已随 **v0.2.29** 发布,按仓库规则**不再修改**,
-///   所以它里面仍写着 `DEFAULT 1`、文件头仍是发布时的 `in development` —— 那是发布事实
-///   的记录,不是当前运行期的取值。运行时(新库)的初始值以本函数的定义为准。
-/// - 已跑过 016 的库(0.2.29 的 `user_version=16`):`ensure_column` 见到列已存在就直接
-///   返回,既不改列默认值也不改存量行;那批「发布默认值 1」由 017
-///   (`migrate_project_notify_default_off`)一次性改回 0。
-/// - 已升级库里的**新建项目**由 `project::repository::add` 显式写入 0,不依赖列默认值。
-///
-/// 仍然逐列补齐而不是整段 `execute_batch`:两条 `ADD COLUMN` 之间崩溃会留下
-/// 「首列已存在、版本仍停在 15」的库,重跑整段会因首列 dup 而启动失败。
+/// 按列补齐以支持中断后重试。新列默认关闭，已有列保留原值。
+/// v0.2.29 的列默认开启，新增项目由 repository::add 显式写入关闭。
 fn migrate_project_notify(conn: &Connection) -> AppResult<()> {
     for (column, definition) in [
         ("notify_git_update", "INTEGER NOT NULL DEFAULT 0"),
@@ -144,27 +133,6 @@ fn migrate_project_notify(conn: &Connection) -> AppResult<()> {
     ] {
         ensure_column(conn, "projects", column, definition)?;
     }
-    Ok(())
-}
-
-/// 017:把 016 随 v0.2.29 发布时写下的「默认开启」一次性改回关闭(TZD-236)。
-///
-/// 016 的 `DEFAULT 1` 在升级时把**所有存量项目**都填成了 1 —— 那是发布时的默认值,
-/// 不是用户的选择。用户随后明确要求「代码通知 / Wiki 通知默认全部关闭」,而只改
-/// DDL 初始值对 0.2.29 用户无效(两列已经存在,`ensure_column` 直接返回),所以这里
-/// 用一次版本门把这批行改回 0。
-///
-/// 只跑一次(`version < 17`):之后用户在任何界面上保存的选择都不会再被批量改写。
-/// 代价是 0.2.29 发布后、本版本之前**主动打开过**通知的项目也会被改回关闭 —— 这个
-/// 窗口只有一次发布间隔,且开关本身已修好,重新开启只需一次点击。
-///
-/// 幂等:重跑只是再写一次 0;库里没有项目行时是空操作。
-fn migrate_project_notify_default_off(conn: &Connection) -> AppResult<()> {
-    conn.execute(
-        "UPDATE projects SET notify_git_update = 0, notify_wiki_update = 0 \
-         WHERE notify_git_update != 0 OR notify_wiki_update != 0",
-        [],
-    )?;
     Ok(())
 }
 
@@ -248,7 +216,7 @@ pub fn run(conn: &Connection) -> AppResult<()> {
     // 最新一步用 LATEST_VERSION 而不是裸数字:新增迁移时只改常量与这块,
     // 也避免常量只在测试里被引用而变成 dead_code。
     if version < LATEST_VERSION {
-        migrate_project_notify_default_off(conn)?;
+        // 017 保留已有通知偏好，仅推进版本号。
         conn.pragma_update(None, "user_version", LATEST_VERSION)?;
     }
     Ok(())

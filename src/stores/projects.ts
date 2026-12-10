@@ -348,9 +348,7 @@ export const useProjectsStore = defineStore("projects", () => {
    *
    * 只改 `projects.value` 是 TZD-236「项目详情页通知开关关不掉」的根因:详情页的
    * `project` 来自 `getProjectById`(全量索引),筛选态下该 id 不在 `projects.value`
-   * 里,`find` 返回 undefined,命令成功了界面也不更新;用户再点一次时后端 UPDATE
-   * 影响 0 行(值没变),旧实现还把它当成「项目不存在」报错,于是表现成
-   * 「点了变成禁用样式、怎么也关不掉」。
+   * 里，写入成功后详情页仍会显示旧值。
    */
   function patchProject(id: number, patch: Partial<Project>) {
     const inList = projects.value.find((p) => p.id === id),
