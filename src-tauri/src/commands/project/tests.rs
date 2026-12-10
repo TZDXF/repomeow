@@ -98,32 +98,56 @@ fn set_notify_flags_toggle_independently() {
     let conn = test_conn();
     let dir = std::env::temp_dir().to_string_lossy().to_string();
     let p = add(&conn, &dir, "demo", "").unwrap();
-    // 升级老库后默认为「通知」:有渠道订阅就照旧推送
-    assert!(p.notify_git_update);
-    assert!(p.notify_wiki_update);
+    // 新建项目默认不推送(TZD-236 把初始值改成关闭)
+    assert!(!p.notify_git_update);
+    assert!(!p.notify_wiki_update);
 
-    set_notify_git_update(&conn, p.id, false).unwrap();
-    assert!(!get(&conn, p.id).unwrap().notify_git_update);
+    set_notify_git_update(&conn, p.id, true).unwrap();
+    assert!(get(&conn, p.id).unwrap().notify_git_update);
     // 两个通知开关与拉取/更新开关完全独立
-    assert!(get(&conn, p.id).unwrap().notify_wiki_update);
+    assert!(!get(&conn, p.id).unwrap().notify_wiki_update);
     assert!(!get(&conn, p.id).unwrap().auto_pull);
     assert!(!get(&conn, p.id).unwrap().wiki_auto_update);
 
-    set_notify_wiki_update(&conn, p.id, false).unwrap();
-    assert!(!get(&conn, p.id).unwrap().notify_wiki_update);
-    assert!(!get(&conn, p.id).unwrap().notify_git_update);
-
-    set_notify_git_update(&conn, p.id, true).unwrap();
     set_notify_wiki_update(&conn, p.id, true).unwrap();
+    assert!(get(&conn, p.id).unwrap().notify_wiki_update);
+    assert!(get(&conn, p.id).unwrap().notify_git_update);
+
+    set_notify_git_update(&conn, p.id, false).unwrap();
+    set_notify_wiki_update(&conn, p.id, false).unwrap();
     let restored = get(&conn, p.id).unwrap();
-    assert!(restored.notify_git_update);
-    assert!(restored.notify_wiki_update);
+    assert!(!restored.notify_git_update);
+    assert!(!restored.notify_wiki_update);
 
     assert!(
         matches!(set_notify_git_update(&conn, 9999, true), Err(ref e) if e.is_code(crate::error::ErrorCode::ProjectNotFound))
     );
     assert!(
         matches!(set_notify_wiki_update(&conn, 9999, true), Err(ref e) if e.is_code(crate::error::ErrorCode::ProjectNotFound))
+    );
+}
+
+/// 回归(TZD-236):对已有项目重复设置同一个值应成功。
+/// 前端二次点击(或任一重试)不该拿到 project_not_found,否则界面停在旧值上。
+#[test]
+fn repeated_switch_writes_are_idempotent() {
+    let conn = test_conn();
+    let dir = std::env::temp_dir().to_string_lossy().to_string();
+    let p = add(&conn, &dir, "demo", "").unwrap();
+
+    // 值已经是目标值时再写一次:两次都必须成功
+    set_notify_git_update(&conn, p.id, false).unwrap();
+    set_notify_git_update(&conn, p.id, false).unwrap();
+    set_notify_wiki_update(&conn, p.id, false).unwrap();
+    set_notify_wiki_update(&conn, p.id, false).unwrap();
+    set_auto_pull(&conn, p.id, false).unwrap();
+    set_wiki_auto_update(&conn, p.id, false).unwrap();
+    set_favorite(&conn, p.id, false).unwrap();
+    set_favorite(&conn, p.id, false).unwrap();
+
+    // 不存在的项目仍必须报 not_found(幂等放行不能盖住真错误)
+    assert!(
+        matches!(set_notify_git_update(&conn, 9999, false), Err(ref e) if e.is_code(crate::error::ErrorCode::ProjectNotFound))
     );
 }
 

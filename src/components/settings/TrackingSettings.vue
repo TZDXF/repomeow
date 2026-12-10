@@ -40,7 +40,11 @@ const searchInput = ref(""),
     );
   }),
   trackedCount = computed(() => allProjects.value.filter((p) => p.auto_pull).length),
-  /** 逐项目切换中的开关置灰,避免连点造成命令乱序 */
+  /**
+   * 逐项目切换中的 pending 集合:只用来挡住连点(命令乱序),**不绑定 `disabled`**。
+   * `Switch` 的 `disabled:cursor-not-allowed` / `opacity-50` 会让「关一下」看起来像
+   * 被禁用(TZD-236 同源缺陷),这里改用 `aria-busy` 表示切换中。
+   */
   pendingIds = ref<Set<number>>(new Set());
 
 async function toggle(project: Project, enabled: boolean) {
@@ -58,7 +62,7 @@ async function toggle(project: Project, enabled: boolean) {
   }
 }
 
-/** Wiki 自动更新开关的切换中状态(与跟踪开关分开置灰,互不阻塞) */
+/** Wiki 自动更新开关的切换中状态(与跟踪开关分开,互不阻塞) */
 const wikiPendingIds = ref<Set<number>>(new Set());
 
 async function toggleWiki(project: Project, enabled: boolean) {
@@ -86,7 +90,7 @@ function wikiToggleTitle(): string {
 
 // ── 项目级更新通知(与「是否拉取/是否更新」互不影响) ───────────────────────
 
-/** 两个通知开关各自维护置灰集合,不阻塞拉取/更新开关 */
+/** 两个通知开关各自维护 pending 集合,不阻塞拉取/更新开关 */
 const gitNotifyPendingIds = ref<Set<number>>(new Set()),
   wikiNotifyPendingIds = ref<Set<number>>(new Set());
 
@@ -257,9 +261,11 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
             </td>
             <td class="px-3 py-2">
               <div class="flex justify-center">
+                <!-- 全局已开启时项目值被忽略:这个 disabled 是语义需要,与切换中的 pending 无关 -->
                 <Switch
                   :model-value="p.wiki_auto_update"
-                  :disabled="settings.wikiAutoUpdate || wikiPendingIds.has(p.id)"
+                  :disabled="settings.wikiAutoUpdate"
+                  :aria-busy="wikiPendingIds.has(p.id)"
                   :title="wikiToggleTitle()"
                   @update:model-value="toggleWiki(p, $event)"
                 />
@@ -269,7 +275,7 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
               <div class="flex justify-center">
                 <Switch
                   :model-value="p.auto_pull"
-                  :disabled="pendingIds.has(p.id)"
+                  :aria-busy="pendingIds.has(p.id)"
                   :title="t('settings.tracking.toggleHint')"
                   @update:model-value="toggle(p, $event)"
                 />
@@ -279,7 +285,7 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
               <div class="flex justify-center">
                 <Switch
                   :model-value="p.notify_git_update"
-                  :disabled="gitNotifyPendingIds.has(p.id)"
+                  :aria-busy="gitNotifyPendingIds.has(p.id)"
                   :title="t('settings.tracking.notifyGitHint')"
                   @update:model-value="toggleGitNotify(p, $event)"
                 />
@@ -289,7 +295,7 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
               <div class="flex justify-center">
                 <Switch
                   :model-value="p.notify_wiki_update"
-                  :disabled="wikiNotifyPendingIds.has(p.id)"
+                  :aria-busy="wikiNotifyPendingIds.has(p.id)"
                   :title="t('settings.tracking.notifyWikiHint')"
                   @update:model-value="toggleWikiNotify(p, $event)"
                 />

@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import { Terminal } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
+import { copyToClipboard } from "@/lib/utils";
 import { cmd } from "@/lib/tauri";
 
 interface CliSkillsInstallResult {
@@ -78,6 +79,16 @@ async function installSkills() {
       </p>
       <Button class="mt-3" variant="outline" :disabled="pathBusy" @click="togglePath">
         {{ t(pathStatus.added ? "settings.cli.pathRemove" : "settings.cli.pathAdd") }}
+      </Button>
+    </div>
+    <div class="mt-5 rounded-lg border p-4">
+      <h3 class="text-sm font-semibold">{{ t("settings.cli.promptTitle") }}</h3>
+      <p class="mt-1 text-xs text-muted-foreground">{{ t("settings.cli.promptHint") }}</p>
+      <pre class="mt-3 select-text whitespace-pre-wrap rounded-md bg-muted p-3 text-xs">{{
+        t("settings.cli.promptText")
+      }}</pre>
+      <Button class="mt-3" variant="outline" @click="copyToClipboard(t('settings.cli.promptText'))">
+        {{ t("settings.cli.copyPrompt") }}
       </Button>
     </div>
     <div class="mt-5">

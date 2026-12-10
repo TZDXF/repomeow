@@ -146,9 +146,12 @@ pub fn add(conn: &Connection, path: &str, name: &str, description: &str) -> AppR
         return Err(AppError::coded(ErrorCode::ProjectNameRequired, ""));
     }
     let ts = now_ts();
+    // 更新通知的「初始值」= 关闭(TZD-236)。显式写 0 而不是依赖列默认值:
+    // 已升级过的库(016 早已跑过)列上仍是 `DEFAULT 1`,只改迁移 DDL 对它们无效;
+    // 存量行的 notify_* 值由用户自己决定,这里只影响新建项目。
     conn.execute(
-        "INSERT INTO projects (path, name, description, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO projects          (path, name, description, notify_git_update, notify_wiki_update, created_at, updated_at)
+         VALUES (?1, ?2, ?3, 0, 0, ?4, ?5)",
         params![path, name, description.trim(), ts, ts],
     )
     .map_err(|e| match e {

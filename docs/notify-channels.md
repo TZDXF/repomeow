@@ -6,7 +6,7 @@ RepoMeow 可以把「跟踪更新拉取到的项目代码更新」「Wiki 自动
 
 > 凭据（webhook、密钥、token）只存本机 SQLite，不会回显明文（只显示「是否已设置」与末 4 位），也不会写进投递记录或日志。
 
-项目级开关：`设置 → 跟踪更新` 表格的「代码通知 / Wiki 通知」两列，以及项目详情页右上角的铃铛入口（「更新通知」面板，项目路径失效时仍可用）。关掉后该项目的变化不再推送，但照常自动拉取 / 自动更新 Wiki（通知开关与 `auto_pull` / `wiki_auto_update` 相互独立），关闭期间拉到的更新不会被攒到重开时一次性推送。两个开关默认开启，升级后存量项目的推送行为不变；未登记项目（CLI 临时路径）按开启处理。
+项目级开关：`设置 → 跟踪更新` 表格的「代码通知 / Wiki 通知」两列，以及项目详情页右上角的铃铛入口（「更新通知」面板，项目路径失效时仍可用）。关掉后该项目的变化不再推送，但照常自动拉取 / 自动更新 Wiki（通知开关与 `auto_pull` / `wiki_auto_update` 相互独立），关闭期间拉到的更新不会被攒到重开时一次性推送。新建项目的两个开关默认关闭；升级保留已有偏好，未登记项目按关闭处理。
 
 ## 1. 渠道总表
 
@@ -176,3 +176,17 @@ Telegram、Slack、Discord、Bark、ntfy、Gotify、自定义 Webhook——都�
 凭据语义里还有一条服务端不变量：**kind 变化时不继承旧凭据**。`secret` 留空 = 保留原凭据只适用于同一 kind；把飞书渠道改成 Telegram 且不填新 token 会被拒绝保存，而不是把飞书签名密钥当成 bot token 使用。
 
 `options` 只落白名单 key：`wechat` → `provider`/`uids`，`qq` → `provider`/`targetType`/`targetId`，`telegram` → `chatId`，`ntfy` → `topic`/`server`，`gotify` → `server`；未知 key 丢弃，`uids` 去重，`provider`/`targetType` 大小写归一。
+
+## 6. 项目级更新通知开关（`notify_git_update` / `notify_wiki_update`）
+
+「项目详情页 → 更新通知」和「设置 → 追踪更新」两处开关读写同一对列，语义只有一条：**这个项目的变化要不要推到通知渠道**。它与「跟踪更新」（`auto_pull`，要不要自动快进拉取）、「Wiki 自动增量更新」（`wiki_auto_update`，要不要自动生成）互相独立——关掉通知不会停掉拉取或更新，反过来也一样。
+
+- **默认关闭**（TZD-236）。两条路径必须分开看：
+  - 还没跑过 016 的库：`ADD COLUMN ... DEFAULT 0` 补列，初始值就是关闭。
+  - 运行时的新库 DDL 以 `db/migrations.rs::migrate_project_notify` 为准；`migrations/016_project_notify.sql` 已随 v0.2.29 发布，按仓库规则保持原样（里面仍是发布时的 `DEFAULT 1`，属发布记录，不再参与执行）。
+  - 已经跑过 016 的库保留每个项目的两个开关值，017 只推进版本号。
+  - 已升级库里的**新建项目**由 `project::repository::add` 显式写 0，不依赖列默认值，所以两条路径的初始值一致。
+- **查不到项目行时按关闭处理**：`project_wiki_notify_enabled` 对未登记路径 / 已归档 / 查询失败返回 `false`，与 git 侧 `GitCheckTarget::notify_git_update` 对未登记路径的 `false` 默认对齐（没有可显示的开关，就不替用户打开）。
+- 对已存在的项目重复设置同一个开关值会成功；项目不存在时返回 `project_not_found`。
+- 前端 store 的开关 setter 走 `patchProject`：列表（会被首页搜索/标签筛选裁剪）与按 id 的全量索引（详情页/标题栏读的）**两处都写**。只写列表时，筛选态下的详情页拿不到更新，界面就会表现为「开关关不掉」。
+- 详情页的两个开关**不绑定 `disabled`**（连点由 `pending` 标志直接 return 挡住）：`Switch` 的 `disabled:cursor-not-allowed` / `opacity-50` 会让「关一下」看起来像被禁用。全关是常态，入口按钮不再渲染任何标记点。

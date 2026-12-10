@@ -22,7 +22,7 @@ const MIGRATION_013: &str = include_str!("../../migrations/013_notify_channels.s
 
 /// 当前 schema 版本(= 最新迁移编号)。测试与「老库升级」断言引用这个常量,
 /// 新增迁移时只需改这里与下面的迁移块,不用逐个改测试里的裸数字。
-pub const LATEST_VERSION: i64 = 16;
+pub const LATEST_VERSION: i64 = 17;
 
 /// 015 曾在开发期短暂编号为 014,已应用该中间态的数据库会停在
 /// `user_version=14`,但报告作者列已经存在。已发布的迁移文件不能改写,
@@ -80,6 +80,10 @@ fn migrate_report_authors(conn: &Connection) -> AppResult<()> {
 /// 日志并继续推进版本号;坏掉的通知 schema 由通知页自己报错(前端会把后端的
 /// `no such column: options` 之类原始错误带到 toast)。因此这里的注释不能写成
 /// 「通知是旁路所以不会失败」——它确实会失败,只是失败被刻意吞掉。
+///
+/// 约定:今后任何以 notify 表为前置的迁移,第一条语句必须是
+/// `notify_schema_state(conn).is_ok()` 断言,否则拒绝执行并报明确错误——
+/// 降级只保证应用能启动,不代表后续迁移可以踩在残缺的 schema 上。
 fn migrate_notify_schema(conn: &Connection) -> AppResult<()> {
     conn.execute_batch(MIGRATION_013)?;
     ensure_column(
@@ -90,13 +94,42 @@ fn migrate_notify_schema(conn: &Connection) -> AppResult<()> {
     )
 }
 
-/// 016 还没随任何 Release 发出去,但仍按 015 的口径用 `ensure_column` 应用:
-/// 两条 `ADD COLUMN` 之间崩溃会留下「首列已存在、版本仍停在 15」的库,
-/// 整段 `execute_batch` 重跑会因首列 dup 而启动失败。
+/// 通知渠道 schema 是否可用:表存在且 `options` 列存在。
+///
+/// 只读 PRAGMA,不改数据。`run()` 用它把降级原因写进日志(而不是只写一句
+/// 「自愈失败」);后续以 notify 表为前置的迁移也用它做前置断言。
+pub(crate) fn notify_schema_state(conn: &Connection) -> Result<(), String> {
+    let mut statement = conn
+        .prepare("PRAGMA table_info(notify_channels)")
+        .map_err(|error| format!("读取 notify_channels 结构失败: {error}"))?;
+    let mut rows = statement
+        .query([])
+        .map_err(|error| format!("读取 notify_channels 结构失败: {error}"))?;
+    let mut has_options = false;
+    while let Some(row) = rows
+        .next()
+        .map_err(|error| format!("读取 notify_channels 结构失败: {error}"))?
+    {
+        let column: String = row
+            .get(1)
+            .map_err(|error| format!("读取 notify_channels 列名失败: {error}"))?;
+        if column == "options" {
+            has_options = true;
+        }
+    }
+    if has_options {
+        Ok(())
+    } else {
+        Err("缺 notify_channels 表或 options 列".to_string())
+    }
+}
+
+/// 按列补齐以支持中断后重试。新列默认关闭，已有列保留原值。
+/// v0.2.29 的列默认开启，新增项目由 repository::add 显式写入关闭。
 fn migrate_project_notify(conn: &Connection) -> AppResult<()> {
     for (column, definition) in [
-        ("notify_git_update", "INTEGER NOT NULL DEFAULT 1"),
-        ("notify_wiki_update", "INTEGER NOT NULL DEFAULT 1"),
+        ("notify_git_update", "INTEGER NOT NULL DEFAULT 0"),
+        ("notify_wiki_update", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         ensure_column(conn, "projects", column, definition)?;
     }
@@ -159,6 +192,13 @@ pub fn run(conn: &Connection) -> AppResult<()> {
     if let Err(error) = migrate_notify_schema(conn) {
         eprintln!("[db] 通知渠道 schema 自愈失败,已跳过(通知页会显示该错误): {error}");
     }
+    // 自愈是否真的成功要读结构确认:失败被吞掉时至少把缺什么写进日志,且不漏成
+    // 「看起来一切正常」。version 仍照实推进(既定降级),下次启动仍会重试自愈。
+    if let Err(reason) = notify_schema_state(conn) {
+        eprintln!(
+            "[db] 通知渠道 schema 不完整({reason});版本号按既定降级继续推进,下次启动会重试自愈。任何以 notify 表为前置的迁移必须先断言 notify_schema_state(conn).is_ok()"
+        );
+    }
     if version < 13 {
         conn.pragma_update(None, "user_version", 13)?;
     }
@@ -169,8 +209,14 @@ pub fn run(conn: &Connection) -> AppResult<()> {
         migrate_report_authors(conn)?;
         conn.pragma_update(None, "user_version", 15)?;
     }
-    if version < LATEST_VERSION {
+    if version < 16 {
         migrate_project_notify(conn)?;
+        conn.pragma_update(None, "user_version", 16)?;
+    }
+    // 最新一步用 LATEST_VERSION 而不是裸数字:新增迁移时只改常量与这块,
+    // 也避免常量只在测试里被引用而变成 dead_code。
+    if version < LATEST_VERSION {
+        // 017 保留已有通知偏好，仅推进版本号。
         conn.pragma_update(None, "user_version", LATEST_VERSION)?;
     }
     Ok(())

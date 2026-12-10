@@ -166,8 +166,10 @@ mod tests {
     }
 
     #[test]
-    fn migration_016_adds_project_notify_flags_default_on() {
-        // 存量项目行:升级后默认仍推送(不因新列而被静默掉通知)
+    fn migration_016_adds_project_notify_flags_default_off() {
+        // v15 = 只升到 0.2.28 的库(016 尚未应用):那条项目行从来没有过 notify_* 列,
+        // 也就不存在「用户设置过的值」,补列时的初始值就是产品默认值:关闭(TZD-236)。
+        // 已跑过 016 的 0.2.29 库不在这里,它们的列与行值由 017 处理(见下两个用例)。
         let conn = conn_at_version_15();
         conn.execute(
             "INSERT INTO projects (path, name, description, created_at, updated_at)
@@ -186,9 +188,95 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert!(git_notify, "存量项目的代码更新通知应为默认开启");
-        assert!(wiki_notify, "存量项目的 Wiki 更新通知应为默认开启");
+        assert!(!git_notify, "新补列的代码更新通知初始值应为关闭");
+        assert!(!wiki_notify, "新补列的 Wiki 更新通知初始值应为关闭");
         migrations::run(&conn).expect("升级后再次启动仍应幂等");
+    }
+
+    #[test]
+    fn migration_017_preserves_released_project_preferences() {
+        let conn = conn_at_version_15();
+        conn.execute_batch(include_str!("../../migrations/016_project_notify.sql"))
+            .unwrap();
+        conn.pragma_update(None, "user_version", 16).unwrap();
+        let choices = [(false, false), (false, true), (true, false), (true, true)];
+        for (git, wiki) in choices {
+            let path = format!("/repo/{git}-{wiki}");
+            conn.execute(
+                "INSERT INTO projects (path, name, description, notify_git_update,
+                 notify_wiki_update, created_at, updated_at) VALUES (?1, ?1, '', ?2, ?3, 1, 1)",
+                rusqlite::params![path, git, wiki],
+            )
+            .unwrap();
+        }
+
+        migrations::run(&conn).unwrap();
+        let stored: Vec<(bool, bool)> = conn
+            .prepare("SELECT notify_git_update, notify_wiki_update FROM projects ORDER BY id")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(stored, choices);
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            migrations::LATEST_VERSION
+        );
+    }
+
+    #[test]
+    fn migration_017_never_reverts_choices_after_upgrade() {
+        // 017 只跑一次:已经到 17 的库里,用户手动打开的通知在下一次启动时必须保留。
+        let conn = conn_at_version_15();
+        conn.execute_batch(
+            "ALTER TABLE projects ADD COLUMN notify_git_update INTEGER NOT NULL DEFAULT 1;
+             ALTER TABLE projects ADD COLUMN notify_wiki_update INTEGER NOT NULL DEFAULT 1;",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO projects \
+             (path, name, description, notify_git_update, notify_wiki_update, created_at, updated_at)
+             VALUES ('/repo/chosen', 'chosen', '', 1, 0, 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 17).unwrap();
+
+        migrations::run(&conn).expect("列已存在的库重启应幂等");
+        let (git_notify, wiki_notify): (bool, bool) = conn
+            .query_row(
+                "SELECT notify_git_update, notify_wiki_update FROM projects WHERE name = 'chosen'",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(git_notify, "升级后用户打开的通知不得被翻转");
+        assert!(!wiki_notify, "升级后用户关闭的通知同样保持");
+        migrations::run(&conn).expect("再次启动仍应幂等");
+    }
+
+    #[test]
+    fn project_add_uses_off_initial_value_on_upgraded_schema() {
+        // 列默认值停在 1 的库(0.2.29 就在这个状态,`ensure_column` 不会重建列):
+        // 新建项目也必须以关闭为初始值,所以 `add` 走显式 0 而不是依赖列默认值。
+        let conn = conn_at_version_15();
+        conn.execute_batch(
+            "ALTER TABLE projects ADD COLUMN notify_git_update INTEGER NOT NULL DEFAULT 1;
+             ALTER TABLE projects ADD COLUMN notify_wiki_update INTEGER NOT NULL DEFAULT 1;",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 16).unwrap();
+        migrations::run(&conn).expect("库应可用");
+
+        let dir = std::env::temp_dir().to_string_lossy().to_string();
+        let project = crate::commands::project::add(&conn, &dir, "fresh", "").unwrap();
+        assert!(!project.notify_git_update, "新建项目的代码更新通知应为关闭");
+        assert!(
+            !project.notify_wiki_update,
+            "新建项目的 Wiki 更新通知应为关闭"
+        );
     }
 
     #[test]
@@ -381,6 +469,44 @@ mod tests {
         );
         // 自愈每次启动都会重试一次,仍失败也不能挡住启动
         migrations::run(&conn).expect("降级后再次启动仍应成功");
+    }
+
+    #[test]
+    fn notify_schema_state_reports_missing_table_and_column() {
+        // 只读状态探针:空库、缺列、自愈完成三种形态都要给出可区分结论。
+        let conn = Connection::open_in_memory().unwrap();
+        assert!(
+            migrations::notify_schema_state(&conn).is_err(),
+            "空库不应报告就绪"
+        );
+        conn.execute_batch("CREATE TABLE notify_channels (id TEXT PRIMARY KEY)")
+            .unwrap();
+        let reason = migrations::notify_schema_state(&conn).expect_err("缺 options 列应报告不完整");
+        assert!(reason.contains("options"), "原因应指出缺列: {reason}");
+
+        migrations::run(&conn).expect("自愈应把缺列补上");
+        assert!(
+            migrations::notify_schema_state(&conn).is_ok(),
+            "自愈后应报告就绪"
+        );
+    }
+
+    #[test]
+    fn notify_schema_rebuilds_even_at_latest_version() {
+        // 版本号已到最新但通知表被外部破坏:自愈不按版本号判定,下次启动要能补建。
+        let conn = conn_at_version_15();
+        migrations::run(&conn).expect("升级到最新版本");
+        assert!(migrations::notify_schema_state(&conn).is_ok());
+
+        conn.execute_batch("DROP TABLE notify_channels;").unwrap();
+        assert!(
+            migrations::notify_schema_state(&conn).is_err(),
+            "缺表应报告不完整"
+        );
+
+        migrations::run(&conn).expect("最新版本的库缺表时仍应自愈补建");
+        assert!(migrations::notify_schema_state(&conn).is_ok());
+        crate::commands::notify::list_channels(&conn).expect("补建后渠道列表应可读取");
     }
 
     #[test]

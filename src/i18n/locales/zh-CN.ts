@@ -205,6 +205,13 @@ export default {
     // 内嵌终端
     terminal_session_not_found: "终端会话不存在或已结束",
     terminal_spawn_failed: "终端进程启动失败",
+    // 项目服务
+    service_name_required: "服务名不能为空",
+    service_not_found: "项目服务不存在",
+    service_conflict: "同名服务已在运行且命令或目录不同；如需替换请使用 --replace",
+    service_spawn_failed: "服务进程启动失败",
+    service_command_required: "启动命令不能为空",
+    service_not_interactive: "该服务不支持交互输入(未运行或由旧版本创建)",
     jdk_invalid: "不是有效的 JDK 目录(缺少 bin/java 或无法获取版本)",
     jdk_install_failed: "JDK 在线安装失败",
     toolchain_op_unsupported: "该工具不支持此操作",
@@ -600,7 +607,6 @@ export default {
     notify: {
       title: "更新通知",
       description: "控制该项目的变化是否推送到通知渠道",
-      partiallyOff: "更新通知有部分已关闭",
       gitLabel: "代码更新通知",
       gitHint: "跟踪更新拉取到新提交时推送",
       wikiLabel: "Wiki 更新通知",
@@ -1422,6 +1428,8 @@ export default {
     openInClion: "CLion",
     rustrover: "RustRover",
     openInRustrover: "RustRover",
+    xcode: "Xcode",
+    openInXcode: "Xcode",
     explorer: "资源管理器",
     openInExplorer: "资源管理器",
     finder: "访达",
@@ -1693,7 +1701,20 @@ export default {
     menuTitle: "终端会话",
     menuHint: "点击查看命令会话,按项目分组",
     exitCode: "退出码 {code}",
+    servicesTitle: "服务",
+    servicesHint:
+      "由 CLI / AI 创建的长驻命令，跨会话共享；id、日志与历史持久化，重启不清空旧日志。点击服务页签可直接交互输入。",
+    runningServices: "{count} 个服务运行中",
+    serviceRestarts: "已重启 {count} 次",
+    serviceRestart: "重启服务",
+    serviceStop: "停止服务",
+    serviceRemove: "删除服务（日志保留）",
+    serviceRestarted: "服务已重启",
+    serviceStopped: "服务已停止",
+    serviceRemoved: "服务已删除",
+    serviceLogEmpty: "暂无日志输出；服务可能仍在启动",
     status: {
+      starting: "启动中",
       running: "运行中",
       exited: "已退出",
       stopped: "已停止",
@@ -1737,6 +1758,11 @@ export default {
       description:
         "RepoMeow 提供独立 console 程序 repomeow-cli，供 AI agent 与脚本执行项目、Wiki、报告和 AI 配置管理。",
       externalChanges: "CLI 已更新数据；未保存的编辑已保留，保存将以当前编辑覆盖对应配置。",
+      promptTitle: "CLI 终端提示词",
+      promptHint: "复制并粘贴到全局 AGENTS.md，让 AI 知道何时调用 RepoMeow 的项目终端。",
+      copyPrompt: "复制提示词",
+      promptText:
+        "## RepoMeow CLI 终端\n\n当任务需要运行、观察或交互操作项目终端时，通过 `repomeow-cli terminal` 调用 RepoMeow 桌面终端。适用场景：\n\n- 需要启动、停止或重启项目已发现的 npm scripts 或已登记的自定义命令，例如开发服务器、构建、测试和 lint。\n- 需要持续运行开发服务器等长驻进程，并保留终端会话供后续查看和操作。\n- 需要读取命令输出、跟踪日志、判断执行结果或排查报错。\n- 命令正在等待确认或其他输入，需要向运行中的 PTY 写入内容或回车。\n- 修改代码或配置后，需要重启关联进程使变更生效。\n\n调用前先列出现有终端并复用匹配的会话。命令已运行时读取输出或发送输入，需要应用变更时再重启。执行操作后检查终端输出，确认实际结果。终端仅支持 npm scripts 和自定义命令，由 RepoMeow 桌面应用执行。",
       skillsTitle: "内置技能(Skills)",
       skillsHint:
         "将技能导入资源库后,可在「项目 → AI 资源」部署到各 agent 的 skills 目录,配置 PATH 并重启终端和 AI 工具后,agent 即可直接使用 repomeow-cli 调用 CLI;重复导入会同步最新技能内容,不写入本机程序路径。",

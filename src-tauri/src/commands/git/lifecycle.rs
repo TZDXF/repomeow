@@ -46,6 +46,9 @@ impl Drop for TrackedPid {
 /// 而 PID 是 spawn 后立即拷出的独立副本,始终可达。
 pub fn cleanup_on_exit() {
     // 1) PID 层:taskkill 杀整棵进程树(覆盖孙进程)
+    #[cfg(not(windows))]
+    git_pids().lock().unwrap().clear();
+    #[cfg(windows)]
     let pids: Vec<u32> = git_pids().lock().unwrap().drain().collect();
     #[cfg(windows)]
     {

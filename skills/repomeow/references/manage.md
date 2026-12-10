@@ -1,4 +1,4 @@
-# 标签、自定义命令、常用标记、隐藏项与终端 Tab
+# 标签、自定义命令、常用标记、隐藏项、项目服务与终端 Tab
 
 通过 PATH 直接调用 `repomeow-cli`。`<项目目录>` 指 RepoMeow 登记项目时使用的目录(需未归档)。
 
@@ -49,6 +49,26 @@ repomeow-cli hidden set -p <项目目录> --kind <类型> --target-key <标识> 
 ```
 
 kind 取值:`packageFile` / `packageScript` / `composeFile` / `javaBuild`。隐藏的条目不再在项目详情页展示。
+
+## 项目服务(跨会话共享的长驻命令)
+
+```powershell
+# 幂等启动/复用:--npm / --custom / --command 三选一
+repomeow-cli service up -p <项目目录> --name dev --npm dev
+repomeow-cli service up -p <项目目录> --name dev --custom <自定义命令id>
+repomeow-cli service up -p <项目目录> --name api --command "uvicorn app:app --reload" [--cwd sub] [--label 展示名] [--shell cmd|powershell|gitbash|sh] [--replace]
+
+repomeow-cli service list [-p <项目目录>]
+repomeow-cli service status --id 1
+repomeow-cli service logs --id 1 [--tail 200 | --offset <字节偏移>] [--max-bytes 262144]
+repomeow-cli service input --id 1 --text "y" [--enter]
+repomeow-cli service history --id 1 [--limit 50]
+repomeow-cli service restart --id 1
+repomeow-cli service stop --id 1
+repomeow-cli service remove --id 1
+```
+
+长驻命令(dev server、watch、本地后端)用 `service` 而不是 `terminal create`。服务 key 为「项目路径 + name」,同项目同 name 跨 CLI/AI/桌面会话只运行一份;`up` 已运行直接复用,已退出/停止沿用原 id 重启,不存在才分配新 id。运行中命令或目录不同返回 `service_conflict`,需要替换时加 `--replace`;`--command` 必须配合 `--name`。id 重启后不变,`restarts` / `generation` / `history` 记录每轮启动;日志 append-only,重启/停止只追加标记,旧日志不丢,`logs --offset` 可续读。服务由独立隐藏 runner 以 PTY 托管,CLI/桌面退出不影响;用户在桌面「项目详情 → 终端面板 → 服务」可直接输入、看全屏 TUI、调整尺寸,也可重启/停止/删除;纯 CLI 场景用 `service input --text ... [--enter]` 写入按键。需要“桌面进程内存里的临时 Tab”时仍用 `terminal`。
 
 ## 桌面终端 Tab
 

@@ -40,9 +40,6 @@ pub(crate) fn apply_to_command(cmd: &mut std::process::Command) {
     }
 }
 
-#[cfg(not(windows))]
-pub(crate) fn apply_to_command(_cmd: &mut std::process::Command) {}
-
 /// 读取一个注册表环境键下的全部字符串值(REG_SZ / REG_EXPAND_SZ),
 /// 其他类型(DWORD 等)不作为文本环境变量,跳过
 #[cfg(windows)]
