@@ -372,9 +372,9 @@ async function saveDesc() {
                       <BookOpenText class="h-4 w-4" />
                       {{ t("wiki.entry") }}
                     </Button>
+                    <OpenWithMenu :project="worktreeProject ?? project" />
                   </template>
                 </div>
-                <OpenWithMenu v-if="project.path_exists" :project="worktreeProject ?? project" />
               </div>
             </div>
 
