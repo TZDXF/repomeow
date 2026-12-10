@@ -1496,6 +1496,8 @@ export default {
     openInClion: "CLion",
     rustrover: "RustRover",
     openInRustrover: "RustRover",
+    xcode: "Xcode",
+    openInXcode: "Xcode",
     explorer: "Explorer",
     openInExplorer: "Explorer",
     finder: "Finder",

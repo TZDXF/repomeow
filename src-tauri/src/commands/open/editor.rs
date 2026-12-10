@@ -167,7 +167,7 @@ pub fn open_in_editor(
 
 /// 编辑器 CLI 的打开参数:带行号时按各 CLI 语法拼接,无行号时仅传路径。
 /// VSCode 系用 `-g file:line`(-g 复用已有窗口);Zed / Sublime 直接 `file:line`;
-/// JetBrains 系启动器用 `--line <n> <path>`
+/// JetBrains 系启动器与 Xcode 的 `xed` 用 `--line <n> <path>`
 pub(super) fn editor_open_args(kind: EditorKind, path: &str, line: Option<u32>) -> Vec<String> {
     match line {
         Some(n) if n > 0 => match kind {

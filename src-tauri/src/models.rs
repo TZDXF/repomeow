@@ -754,6 +754,7 @@ pub enum EditorKind {
     Pycharm,
     Clion,
     Rustrover,
+    Xcode,
     Terminal,
 }
 

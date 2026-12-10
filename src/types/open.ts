@@ -13,6 +13,7 @@ export type EditorKind =
   | "pycharm"
   | "clion"
   | "rustrover"
+  | "xcode"
   | "terminal";
 
 /** 用户在设置中配置的外部打开方式。命令支持 {path} 与 {line} 占位符。 */

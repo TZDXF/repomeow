@@ -155,6 +155,14 @@ export const OPEN_WITH_OPTIONS: readonly BuiltInOpenWithOption[] = [
     custom: false,
   },
   {
+    id: "xcode",
+    kind: "xcode",
+    icon: Code,
+    labelKey: "openWith.xcode",
+    descKey: "openWith.openInXcode",
+    custom: false,
+  },
+  {
     id: "terminal",
     kind: "terminal",
     icon: Terminal,

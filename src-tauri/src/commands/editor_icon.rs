@@ -27,7 +27,7 @@ const ICON_CACHE_SETTING_KEY: &str = "editor_icon_cache";
 const ICON_SIZE: u32 = 64;
 
 /// 全部可提取图标的打开方式(含 explorer / terminal)
-const ALL_KINDS: [EditorKind; 15] = [
+const ALL_KINDS: [EditorKind; 16] = [
     EditorKind::Explorer,
     EditorKind::Vscode,
     EditorKind::Cursor,
@@ -42,6 +42,7 @@ const ALL_KINDS: [EditorKind; 15] = [
     EditorKind::Pycharm,
     EditorKind::Clion,
     EditorKind::Rustrover,
+    EditorKind::Xcode,
     EditorKind::Terminal,
 ];
 

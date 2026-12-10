@@ -42,10 +42,10 @@ pub use terminal::*;
 /// 带 schema 版本:探测口径本身变过(旧版只用 `which` 查 PATH,新版 macOS 优先枚举
 /// `/Applications` 等目录),老用户的旧结果必须失效,否则升级后界面照旧是空的。
 /// 版本号变动时把旧键写进 `LEGACY_EDITORS_SETTING_KEYS`,读取时清掉。
-const EDITORS_SETTING_KEY: &str = "editors_available_v2";
+const EDITORS_SETTING_KEY: &str = "editors_available_v3";
 
-/// 需要清理的历史缓存键(旧的纯 PATH 探测结果)
-const LEGACY_EDITORS_SETTING_KEYS: &[&str] = &["editors_available"];
+/// 需要清理的历史缓存键(旧探测口径,或不含后续新增编辑器的缓存)
+const LEGACY_EDITORS_SETTING_KEYS: &[&str] = &["editors_available", "editors_available_v2"];
 
 /// 命令类编辑器登记表:(kind, 前端 id, CLI 命令名)。
 /// 可用性只用 where/which 查 PATH,不扫描任何安装目录;
@@ -64,6 +64,7 @@ const EDITOR_CLI_TABLE: &[(EditorKind, &str, &str)] = &[
     (EditorKind::Pycharm, "pycharm", "pycharm"),
     (EditorKind::Clion, "clion", "clion"),
     (EditorKind::Rustrover, "rustrover", "rustrover"),
+    (EditorKind::Xcode, "xcode", "xed"),
 ];
 
 pub(crate) fn cli_command(kind: EditorKind) -> Option<&'static str> {

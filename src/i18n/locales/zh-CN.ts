@@ -1428,6 +1428,8 @@ export default {
     openInClion: "CLion",
     rustrover: "RustRover",
     openInRustrover: "RustRover",
+    xcode: "Xcode",
+    openInXcode: "Xcode",
     explorer: "资源管理器",
     openInExplorer: "资源管理器",
     finder: "访达",
