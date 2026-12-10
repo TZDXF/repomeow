@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { DropdownMenuContent } from "@/components/common/project-floating-content";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import {
@@ -10,6 +10,7 @@ import {
   LoaderCircle,
   Plus,
   RotateCcw,
+  Server,
   Square,
   SquareTerminal,
   Trash2,
@@ -17,6 +18,8 @@ import {
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import ServiceLogView from "@/components/terminal/ServiceLogView.vue";
+import ServiceTerminalView from "@/components/terminal/ServiceTerminalView.vue";
 import TerminalView from "@/components/terminal/TerminalView.vue";
 import { VueDraggable } from "vue-draggable-plus";
 import {
@@ -25,9 +28,15 @@ import {
   type TerminalCapabilities,
 } from "@/lib/terminal";
 import { useProjectPageActive } from "@/composables/useProjectPageState";
+import {
+  listServiceSessions,
+  removeServiceSession,
+  restartServiceSession,
+  stopServiceSession,
+} from "@/lib/service";
 import { useSettingsStore, type TerminalKind } from "@/stores/settings";
 import { useTerminalStore } from "@/stores/terminal";
-import type { Project, TerminalSessionInfo } from "@/types";
+import type { Project, ServiceSessionInfo, TerminalSessionInfo } from "@/types";
 
 /**
  * 项目详情页底部内嵌终端面板:按项目过滤会话,页签可拖拽排序,
@@ -42,9 +51,46 @@ const pageActive = useProjectPageActive(),
   /** Windows 下各 shell 的可用性(决定新建菜单项是否禁用);非 Windows 不显示类型选择 */
   capabilities = ref<TerminalCapabilities | null>(null);
 
+/** 当前项目由 RepoMeow 管理的长驻服务(与终端 Tab 分开,按项目 id 归属) */
+const services = ref<ServiceSessionInfo[]>([]),
+  /** 当前查看的服务;null 表示查看终端 Tab */
+  activeServiceId = ref<number | null>(null),
+  activeService = computed(
+    () => services.value.find((s) => s.id === activeServiceId.value) ?? null,
+  ),
+  runningServiceCount = computed(() => services.value.filter((s) => s.status === "running").length);
+
+let serviceTimer: number | undefined;
+
+async function loadServices() {
+  try {
+    services.value = await listServiceSessions(props.project.id);
+  } catch {
+    // 后端不可用/项目未登记时静默失败,不影响终端本身
+  }
+  if (
+    activeServiceId.value !== null &&
+    !services.value.some((s) => s.id === activeServiceId.value)
+  ) {
+    activeServiceId.value = null;
+  }
+}
+
 onMounted(() => {
   void store.init();
   void getTerminalCapabilities().then((c) => (capabilities.value = c));
+  void loadServices();
+  serviceTimer = window.setInterval(() => {
+    if (pageActive.value) {
+      void loadServices();
+    }
+  }, 2000);
+});
+
+onBeforeUnmount(() => {
+  if (serviceTimer !== undefined) {
+    window.clearInterval(serviceTimer);
+  }
 });
 
 /** 新建终端可选的 shell 类型(仅 Windows 展示菜单) */
@@ -181,6 +227,89 @@ async function clearFinished() {
     toast.error(String(e));
   }
 }
+
+// ── 服务操作(只读日志 + 重启/停止/删除)────────────────────────
+
+function selectTerminal(id: number) {
+  activeServiceId.value = null;
+  store.activeId = id;
+}
+
+function selectService(id: number) {
+  activeServiceId.value = activeServiceId.value === id ? null : id;
+}
+
+function serviceDotClass(s: ServiceSessionInfo) {
+  if (s.status === "running") {
+    return "bg-emerald-500 animate-pulse";
+  }
+  if (s.status === "starting") {
+    return "bg-sky-500 animate-pulse";
+  }
+  if (s.status === "stopped") {
+    return "bg-amber-500";
+  }
+  return s.exit_code !== null && s.exit_code !== 0 ? "bg-red-500" : "bg-muted-foreground/50";
+}
+
+function serviceTitle(s: ServiceSessionInfo) {
+  return [
+    s.command,
+    t(`terminal.status.${s.status}`),
+    s.restarts ? t("terminal.serviceRestarts", { count: s.restarts }) : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+async function restartService() {
+  if (!activeService.value) {
+    return;
+  }
+  try {
+    await restartServiceSession(activeService.value.id);
+    toast.success(t("terminal.serviceRestarted"));
+    await loadServices();
+  } catch (e) {
+    toast.error(String(e));
+  }
+}
+
+async function stopService() {
+  if (!activeService.value) {
+    return;
+  }
+  try {
+    await stopServiceSession(activeService.value.id);
+    toast.success(t("terminal.serviceStopped"));
+    await loadServices();
+  } catch (e) {
+    toast.error(String(e));
+  }
+}
+
+async function removeService() {
+  if (!activeService.value) {
+    return;
+  }
+  const id = activeService.value.id;
+  try {
+    await removeServiceSession(id);
+    activeServiceId.value = null;
+    toast.success(t("terminal.serviceRemoved"));
+    await loadServices();
+  } catch (e) {
+    toast.error(String(e));
+  }
+}
+
+watch(
+  () => props.project.id,
+  () => {
+    activeServiceId.value = null;
+    void loadServices();
+  },
+);
 </script>
 
 <template>
@@ -201,6 +330,13 @@ async function clearFinished() {
       >
         <LoaderCircle class="h-3 w-3 animate-spin" />
         {{ t("terminal.runningCount", { count: runningCount }) }}
+      </span>
+      <span
+        v-if="runningServiceCount"
+        class="flex items-center gap-1 text-emerald-600 dark:text-emerald-400"
+      >
+        <Server class="h-3 w-3" />
+        {{ t("terminal.runningServices", { count: runningServiceCount }) }}
       </span>
       <ChevronUp class="ml-auto h-3.5 w-3.5" />
     </button>
@@ -233,10 +369,10 @@ async function clearFinished() {
               v-for="s in orderedList"
               :key="s.id"
               class="group flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent"
-              :class="active?.id === s.id && 'bg-accent text-foreground'"
-              :data-tab-active="active?.id === s.id || undefined"
+              :class="!activeService && active?.id === s.id && 'bg-accent text-foreground'"
+              :data-tab-active="(!activeService && active?.id === s.id) || undefined"
               :title="`${s.command} · ${t(`terminal.status.${s.status}`)}`"
-              @click="store.activeId = s.id"
+              @click="selectTerminal(s.id)"
             >
               <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="terminalStatusDotClass(s)" />
               <span class="max-w-40 truncate">{{ s.label }}</span>
@@ -257,6 +393,37 @@ async function clearFinished() {
               </button>
             </div>
           </VueDraggable>
+          <!-- 服务页签:由 CLI / AI 创建的长驻命令;PTY 服务可直接交互,可重启/停止/删除 -->
+          <div v-if="services.length" class="ml-1 flex shrink-0 items-center gap-1 border-l pl-2">
+            <span
+              class="flex items-center gap-1 text-[10px] font-medium tracking-wide text-muted-foreground/70 uppercase"
+              :title="t('terminal.servicesHint')"
+            >
+              <Server class="h-3 w-3" />
+              {{ t("terminal.servicesTitle") }}
+            </span>
+            <button
+              v-for="s in services"
+              :key="`service-${s.id}`"
+              type="button"
+              class="flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition-colors hover:bg-accent"
+              :class="
+                activeService?.id === s.id ? 'bg-accent text-foreground' : 'text-muted-foreground'
+              "
+              :title="serviceTitle(s)"
+              @click="selectService(s.id)"
+            >
+              <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="serviceDotClass(s)" />
+              <span class="max-w-32 truncate">{{ s.label || s.name }}</span>
+              <span
+                v-if="s.restarts"
+                class="shrink-0 rounded bg-muted px-1 text-[10px]"
+                :title="t('terminal.serviceRestarts', { count: s.restarts })"
+              >
+                ↻{{ s.restarts }}
+              </span>
+            </button>
+          </div>
           <!-- 新建按钮:主按钮直接创建默认终端,旁边的箭头单独选择 shell 类型 -->
           <div class="flex shrink-0 items-center">
             <Button
@@ -303,8 +470,39 @@ async function clearFinished() {
             </DropdownMenu>
           </div>
         </div>
+        <!-- 服务操作:停止仅运行中可用;重启/删除始终可用(日志与历史保留) -->
+        <template v-if="activeService">
+          <Button
+            v-if="activeService.status === 'running'"
+            variant="ghost"
+            size="icon"
+            class="h-7 w-7 shrink-0"
+            :title="t('terminal.serviceStop')"
+            @click="stopService"
+          >
+            <Square class="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-7 w-7 shrink-0"
+            :title="t('terminal.serviceRestart')"
+            @click="restartService"
+          >
+            <RotateCcw class="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-7 w-7 shrink-0"
+            :title="t('terminal.serviceRemove')"
+            @click="removeService"
+          >
+            <Trash2 class="h-3.5 w-3.5" />
+          </Button>
+        </template>
         <!-- 交互式 Shell 没有停止/启动状态,仅命令会话展示停止与重启 -->
-        <template v-if="active && !active.interactive">
+        <template v-else-if="active && !active.interactive">
           <Button
             v-if="active.status === 'running'"
             variant="ghost"
@@ -326,7 +524,7 @@ async function clearFinished() {
           </Button>
         </template>
         <Button
-          v-if="hasFinished"
+          v-if="!activeService && hasFinished"
           variant="ghost"
           size="icon"
           class="h-7 w-7 shrink-0"
@@ -346,7 +544,17 @@ async function clearFinished() {
         </Button>
       </div>
       <div class="min-h-0 flex-1">
-        <TerminalView v-if="active" :key="active.id" :session-id="active.id" />
+        <ServiceTerminalView
+          v-if="activeService?.pty"
+          :key="`service-pty-${activeService.id}`"
+          :service="activeService"
+        />
+        <ServiceLogView
+          v-else-if="activeService"
+          :key="`service-${activeService.id}`"
+          :service="activeService"
+        />
+        <TerminalView v-else-if="active" :key="active.id" :session-id="active.id" />
         <div
           v-else
           class="flex h-full flex-col items-center justify-center gap-1 text-sm text-muted-foreground"

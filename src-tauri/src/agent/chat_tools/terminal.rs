@@ -48,7 +48,10 @@ fn clean_terminal_output(text: &str) -> String {
 }
 
 /// 解析创建 tab 的工作目录:绝对路径或项目相对路径都必须落在项目根内。
-fn resolve_ai_cwd(project_path: &str, cwd: Option<&str>) -> Result<String, ToolExecutionError> {
+pub(super) fn resolve_ai_cwd(
+    project_path: &str,
+    cwd: Option<&str>,
+) -> Result<String, ToolExecutionError> {
     let root = Path::new(project_path);
     let root_canonical = root.canonicalize().map_err(|e| {
         tool_err(AppError::coded(

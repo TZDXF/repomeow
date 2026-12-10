@@ -1,11 +1,11 @@
 ---
 name: repomeow
-description: 用 RepoMeow CLI 管理 RepoMeow 的本地开发项目:项目登记/归档、Wiki 生成/更新/查询与配置、标签/自定义命令/常用标记/隐藏项、日报周报与调度、AI 配置/提示词/用量、Git 平台账号、项目文件搜索与写入、桌面终端 Tab 启停。当任务涉及 RepoMeow 登记项目的管理或自动化操作时使用。
+description: 用 RepoMeow CLI 管理 RepoMeow 的本地开发项目:项目登记/归档、Wiki 生成/更新/查询与配置、标签/自定义命令/常用标记/隐藏项、日报周报与调度、AI 配置/提示词/用量、Git 平台账号、项目文件搜索与写入、桌面终端 Tab 启停、跨会话共享的项目服务(长驻 dev server / watch / 后端)。当任务涉及 RepoMeow 登记项目的管理或自动化操作时使用。
 ---
 
 # RepoMeow CLI
 
-通过 PATH 直接调用 `repomeow-cli`,无需指定可执行文件路径。首参数传入子命令即进入 CLI 模式;普通命令不打开窗口,`terminal` 命令会启动或唤醒桌面应用。
+通过 PATH 直接调用 `repomeow-cli`,无需指定可执行文件路径。首参数传入子命令即进入 CLI 模式;普通命令不打开窗口,`terminal` 命令会启动或唤醒桌面应用,`service` 由独立隐藏 runner 以 PTY 无头运行、可在桌面终端面板直接交互与查看。
 
 约定:命令成功结果以 JSON 写 stdout(`--help` / `--version` 为纯文本);失败以含 code/message/detail 字段的 JSON 写 stderr 且退出码非 0。`repomeow-cli <分组> --help` 可查看各命令参数。
 
@@ -22,11 +22,13 @@ description: 用 RepoMeow CLI 管理 RepoMeow 的本地开发项目:项目登记
 | `tag` / `script` / `pin` / `hidden` | 标签、自定义命令、常用命令标记、条目隐藏 | [references/manage.md](references/manage.md) |
 | `ai` / `prompt` / `account` / `file` | AI 配置/模型/连接测试/用量、提示词、Git 平台账号、项目文件搜索与写入 | [references/settings.md](references/settings.md) |
 | `terminal` | 桌面终端 Tab 列表、输出、输入、创建、启动、停止与重启 | [references/manage.md](references/manage.md) |
+| `service` | 跨会话共享的长驻服务(dev server/watch/本地后端):幂等启动、日志、历史、重启/停止/删除 | [references/manage.md](references/manage.md) |
 
 ## 通用注意
 
-- 需要登记状态的 `project`/`tag`/`script`/`pin`/`hidden`/`report` 项目级操作要求项目已登记且未归档,否则返回 `project_not_found`(`project get/archive/unarchive/delete` 可操作已归档项目)。`project read-file`、Wiki 与 `file` 直接按路径操作,不要求登记;`terminal create` 与终端 `-p` 过滤要求已登记且未归档。
+- 需要登记状态的 `project`/`tag`/`script`/`pin`/`hidden`/`report` 项目级操作要求项目已登记且未归档,否则返回 `project_not_found`(`project get/archive/unarchive/delete` 可操作已归档项目)。`project read-file`、Wiki 与 `file` 直接按路径操作,不要求登记;`terminal create`、终端/服务的 `-p` 过滤与 `service up` 要求已登记且未归档。
 - 数据目录默认 `~/.repomeow`,可用环境变量 `REPOMEOW_DATA_DIR` 覆盖。
 - GUI 与 CLI 使用相同数据目录时，写入完成后 GUI 自动刷新相关视图，通常在 1 秒内加查询耗时；调度器同步唤醒，无需重启。两端均支持 `REPOMEOW_DATA_DIR` 隔离数据。
-- 删除、清空、全量覆盖配置/调度、整本 Wiki 重生成、文件覆盖及终端输入/启停仅在用户明确要求的范围内执行;报告生成前确认日期与作者口径,避免错误消耗 AI 额度。
+- 长驻启动命令(dev server / watch / 本地后端)优先用 `service up` 而不是 `terminal create`:同项目同 name 跨会话只起一份,id/日志/历史持久化,桌面退出不影响;service 由 PTY 托管,用户可在终端面板「服务」页签直接输入,CLI 侧用 `service input`,读取输出用 `service logs`,不要反复重启同一服务。
+- 删除、清空、全量覆盖配置/调度、整本 Wiki 重生成、文件覆盖及终端输入/启停、服务重启/停止/删除仅在用户明确要求的范围内执行;报告生成前确认日期与作者口径,避免错误消耗 AI 额度。
 - AI 配置和账号 token 属于敏感信息,不要写入日志、临时技能或仓库;注意 `--token` 可能进入 shell 历史。普通文件读写优先使用 agent 原生工具,只有需要 RepoMeow 的文件过滤或项目目录约束时才使用 `file`。

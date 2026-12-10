@@ -18,6 +18,7 @@ pub mod prompt;
 pub mod report;
 pub mod scan;
 pub mod script;
+pub mod service;
 pub mod tag;
 pub mod terminal;
 pub mod toolchain;

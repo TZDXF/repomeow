@@ -7,6 +7,7 @@ export * from "./open";
 export * from "./overview";
 export * from "./project";
 export * from "./report";
+export * from "./service";
 export * from "./toolchain";
 export * from "./usage";
 export * from "./wiki";

@@ -14,6 +14,7 @@ mod cmds;
 mod config;
 mod file;
 mod report;
+mod service;
 pub(crate) mod terminal;
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,7 @@ use cmds::*;
 use config::*;
 use file::*;
 use report::*;
+use service::*;
 use terminal::*;
 use util::*;
 use wiki::*;
@@ -83,6 +85,11 @@ pub fn chat_tools(app: AppHandle, ctx: ChatToolContext) -> Vec<AgentTool> {
         create_terminal_tab_tool(&app, &ctx),
         stop_terminal_tab_tool(&app, &ctx),
         restart_terminal_tab_tool(&app, &ctx),
+        list_project_services_tool(&app, &ctx),
+        ensure_project_service_tool(&app, &ctx),
+        read_project_service_logs_tool(&app, &ctx),
+        restart_project_service_tool(&app, &ctx),
+        stop_project_service_tool(&app, &ctx),
         set_wiki_model_tool(&app, &ctx),
     ]
 }

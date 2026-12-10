@@ -17,6 +17,7 @@ mod pin_tool;
 mod project_tool;
 mod report_tool;
 mod script_tool;
+mod service_tool;
 pub(crate) mod skills;
 mod tag_tool;
 mod terminal_tool;
@@ -88,6 +89,9 @@ enum Commands {
     /// 桌面应用内终端 Tab 查询与启停控制(桌面未运行时自动启动)
     #[command(subcommand)]
     Terminal(TerminalCommands),
+    /// 项目服务:跨会话共享、无头运行、日志持久的长驻命令
+    #[command(subcommand)]
+    Service(ServiceCommands),
 }
 
 #[derive(Debug, Subcommand)]
@@ -659,6 +663,109 @@ enum TerminalCommands {
 }
 
 #[derive(Debug, Subcommand)]
+enum ServiceCommands {
+    /// 确保服务在运行:运行中复用,已退出则沿用原 id 重启,不存在则创建
+    Up {
+        /// RepoMeow 中项目登记使用的目录
+        #[arg(short = 'p', long)]
+        project_directory: String,
+        /// 服务名(项目内共享标识;npm/custom 缺省取脚本/命令名)
+        #[arg(long)]
+        name: Option<String>,
+        /// 启动 npm script(如 dev)
+        #[arg(long)]
+        npm: Option<String>,
+        /// package.json 所在项目相对目录,根目录为 .
+        #[arg(long)]
+        package: Option<String>,
+        /// 启动已登记的自定义命令(script list 的 id)
+        #[arg(long)]
+        custom: Option<i64>,
+        /// 启动任意 shell 命令原文(需同时给 --name)
+        #[arg(long)]
+        command: Option<String>,
+        /// 工作目录(项目相对或项目内绝对路径;缺省项目根)
+        #[arg(long)]
+        cwd: Option<String>,
+        /// 展示名(缺省同 name)
+        #[arg(long)]
+        label: Option<String>,
+        /// 显式 shell:cmd / powershell / gitbash / sh(缺省按平台)
+        #[arg(long)]
+        shell: Option<String>,
+        /// 同名服务运行中但命令/目录不同时,允许替换并重启
+        #[arg(long)]
+        replace: bool,
+    },
+    /// 列出项目服务(缺省全部项目)
+    List {
+        /// 限定单个项目(RepoMeow 登记目录)
+        #[arg(short = 'p', long)]
+        project_directory: Option<String>,
+    },
+    /// 查看单个服务状态(含 generation/restarts/历史命令)
+    Status {
+        /// 服务 id(来自 service list / up)
+        #[arg(long)]
+        id: u64,
+    },
+    /// 读取服务日志(tail 与 offset 二选一)
+    Logs {
+        /// 服务 id
+        #[arg(long)]
+        id: u64,
+        /// 返回最近 N 行
+        #[arg(long)]
+        tail: Option<usize>,
+        /// 从指定字节偏移续读(与 --tail 二选一)
+        #[arg(long)]
+        offset: Option<u64>,
+        /// 单次最多返回字节数(默认 256KB,上限同默认)
+        #[arg(long)]
+        max_bytes: Option<usize>,
+    },
+    /// 向运行中的 PTY 服务写入输入(--enter 追加回车)
+    Input {
+        /// 服务 id
+        #[arg(long)]
+        id: u64,
+        /// 要写入的文本;传空字符串并配合 --enter 可仅发送回车
+        #[arg(long)]
+        text: String,
+        /// 在文本后追加回车
+        #[arg(long)]
+        enter: bool,
+    },
+    /// 按原命令/目录重启:id 不变,日志追加 restart 标记
+    Restart {
+        /// 服务 id
+        #[arg(long)]
+        id: u64,
+    },
+    /// 停止服务(整棵进程树);id/日志/历史保留
+    Stop {
+        /// 服务 id
+        #[arg(long)]
+        id: u64,
+    },
+    /// 查看服务命令历史(每次启动/重启一条)
+    History {
+        /// 服务 id
+        #[arg(long)]
+        id: u64,
+        /// 最多返回条数(1-50)
+        #[arg(long)]
+        limit: Option<usize>,
+    },
+    /// 删除服务条目(运行中先停止;日志文件保留)
+    Remove {
+        /// 服务 id
+        #[arg(long)]
+        id: u64,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum TerminalCreateCommands {
     /// 执行已发现的 npm script
     Npm {
@@ -749,25 +856,27 @@ enum FileCommands {
 
 /// CLI 首参数白名单:命中即进入 CLI 模式。
 fn is_cli_head(arg: &str) -> bool {
-    matches!(
-        arg,
-        "wiki"
-            | "project"
-            | "report"
-            | "tag"
-            | "script"
-            | "pin"
-            | "hidden"
-            | "ai"
-            | "prompt"
-            | "account"
-            | "file"
-            | "terminal"
-            | "-h"
-            | "--help"
-            | "-V"
-            | "--version"
-    )
+    arg == crate::service::RUNNER_ARG
+        || matches!(
+            arg,
+            "wiki"
+                | "project"
+                | "report"
+                | "tag"
+                | "script"
+                | "pin"
+                | "hidden"
+                | "ai"
+                | "prompt"
+                | "account"
+                | "file"
+                | "terminal"
+                | "service"
+                | "-h"
+                | "--help"
+                | "-V"
+                | "--version"
+        )
 }
 
 /// 判断是否应以 CLI 模式运行(在 Tauri 初始化前调用)。
@@ -778,8 +887,23 @@ pub fn is_cli_mode() -> bool {
         .is_some_and(|arg| is_cli_head(&arg))
 }
 
+/// 内部 runner 参数:首个参数为 `__service-runner` 时返回 spec 文件路径。
+fn runner_spec_arg() -> Option<String> {
+    let mut args = env::args_os().skip(1);
+    let head = args.next()?;
+    if head == std::ffi::OsStr::new(crate::service::RUNNER_ARG) {
+        args.next()?.into_string().ok()
+    } else {
+        None
+    }
+}
+
 /// 以 CLI 模式执行并返回进程退出码。
 pub fn run_cli_blocking() -> i32 {
+    // runner 不初始化 tokio、不附加父控制台、不输出 JSON:它只负责拉起命令并写日志。
+    if let Some(spec_path) = runner_spec_arg() {
+        return crate::service::run_hidden_runner(&spec_path);
+    }
     #[cfg(windows)]
     attach_parent_console();
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -1186,6 +1310,59 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
             token,
         }) => update_account_impl(id, &label, base_url.as_deref(), token.as_deref(), None).await,
         Commands::Account(AccountCommands::Remove { id }) => remove_account_impl(id, None),
+        // ── 项目服务(无头 runner)────────────────────────────────────
+        Commands::Service(ServiceCommands::Up {
+            project_directory,
+            name,
+            npm,
+            package,
+            custom,
+            command,
+            cwd,
+            label,
+            shell,
+            replace,
+        }) => {
+            blocking_tool("启动项目服务任务失败", move || {
+                service_tool::up_impl(
+                    &project_directory,
+                    name,
+                    npm,
+                    package,
+                    custom,
+                    command,
+                    cwd,
+                    label,
+                    shell,
+                    replace,
+                )
+            })
+            .await
+        }
+        Commands::Service(ServiceCommands::List { project_directory }) => {
+            service_tool::list_impl(project_directory.as_deref())
+        }
+        Commands::Service(ServiceCommands::Status { id }) => service_tool::status_impl(id),
+        Commands::Service(ServiceCommands::Logs {
+            id,
+            tail,
+            offset,
+            max_bytes,
+        }) => service_tool::logs_impl(id, tail, offset, max_bytes),
+        Commands::Service(ServiceCommands::Input { id, text, enter }) => {
+            service_tool::input_impl(id, &text, enter)
+        }
+        Commands::Service(ServiceCommands::Restart { id }) => {
+            blocking_tool("重启项目服务任务失败", move || {
+                service_tool::restart_impl(id)
+            })
+            .await
+        }
+        Commands::Service(ServiceCommands::Stop { id }) => service_tool::stop_impl(id),
+        Commands::Service(ServiceCommands::History { id, limit }) => {
+            service_tool::history_impl(id, limit)
+        }
+        Commands::Service(ServiceCommands::Remove { id }) => service_tool::remove_impl(id),
         // ── 项目文件 / 桌面终端 ───────────────────────────────────────
         Commands::Terminal(command) => terminal_tool::execute(command).await,
         Commands::File(FileCommands::List {

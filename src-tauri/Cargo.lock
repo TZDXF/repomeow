@@ -4455,6 +4455,7 @@ dependencies = [
  "ignore",
  "image",
  "jsonschema",
+ "libc",
  "notify",
  "objc2",
  "objc2-app-kit",

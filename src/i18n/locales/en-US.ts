@@ -223,6 +223,15 @@ export default {
     // Embedded terminal
     terminal_session_not_found: "The terminal session no longer exists",
     terminal_spawn_failed: "Failed to start the terminal process",
+    // project service
+    service_name_required: "Service name is required",
+    service_not_found: "Project service not found",
+    service_conflict:
+      "A service with this name is already running with a different command or directory; use --replace to replace it",
+    service_spawn_failed: "Failed to start the service process",
+    service_command_required: "Service command is required",
+    service_not_interactive:
+      "This service does not accept interactive input (not running, or created by an old version)",
     jdk_invalid: "Not a valid JDK directory (missing bin/java or version unavailable)",
     jdk_install_failed: "Online JDK installation failed",
     toolchain_op_unsupported: "This operation is not supported for the tool",
@@ -1764,7 +1773,20 @@ export default {
     menuTitle: "Terminal Sessions",
     menuHint: "Click to view command sessions, grouped by project",
     exitCode: "Exit code {code}",
+    servicesTitle: "Services",
+    servicesHint:
+      "Long-running commands created by the CLI or AI, shared across sessions; ids, logs and history persist and restarts keep old logs. Open a service tab to type directly into its PTY.",
+    runningServices: "{count} running service(s)",
+    serviceRestarts: "Restarted {count} time(s)",
+    serviceRestart: "Restart service",
+    serviceStop: "Stop service",
+    serviceRemove: "Remove service (logs kept)",
+    serviceRestarted: "Service restarted",
+    serviceStopped: "Service stopped",
+    serviceRemoved: "Service removed",
+    serviceLogEmpty: "No log output yet; the service may still be starting",
     status: {
+      starting: "Starting",
       running: "Running",
       exited: "Exited",
       stopped: "Stopped",
