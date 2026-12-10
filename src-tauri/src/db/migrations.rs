@@ -22,7 +22,7 @@ const MIGRATION_013: &str = include_str!("../../migrations/013_notify_channels.s
 
 /// 当前 schema 版本(= 最新迁移编号)。测试与「老库升级」断言引用这个常量,
 /// 新增迁移时只需改这里与下面的迁移块,不用逐个改测试里的裸数字。
-pub const LATEST_VERSION: i64 = 16;
+pub const LATEST_VERSION: i64 = 17;
 
 /// 015 曾在开发期短暂编号为 014,已应用该中间态的数据库会停在
 /// `user_version=14`,但报告作者列已经存在。已发布的迁移文件不能改写,
@@ -127,13 +127,39 @@ pub(crate) fn notify_schema_state(conn: &Connection) -> Result<(), String> {
 /// 016 还没随任何 Release 发出去,但仍按 015 的口径用 `ensure_column` 应用:
 /// 两条 `ADD COLUMN` 之间崩溃会留下「首列已存在、版本仍停在 15」的库,
 /// 整段 `execute_batch` 重跑会因首列 dup 而启动失败。
+///
+/// 默认值 `0`(关闭)只影响**新建库**的列初始值:016 曾以 `DEFAULT 1` 随 v0.2.29
+/// 发布,已跑过它的库列上仍是 `DEFAULT 1`,`ADD COLUMN` 也不会改写任何已存行的值。
+/// 那批「发布默认值 1」由 017(`migrate_project_notify_default_off`)一次性改回 0;
+/// 已升级库里的新建项目由 `project::repository::add` 显式写入 0,两条路径一致。
 fn migrate_project_notify(conn: &Connection) -> AppResult<()> {
     for (column, definition) in [
-        ("notify_git_update", "INTEGER NOT NULL DEFAULT 1"),
-        ("notify_wiki_update", "INTEGER NOT NULL DEFAULT 1"),
+        ("notify_git_update", "INTEGER NOT NULL DEFAULT 0"),
+        ("notify_wiki_update", "INTEGER NOT NULL DEFAULT 0"),
     ] {
         ensure_column(conn, "projects", column, definition)?;
     }
+    Ok(())
+}
+
+/// 017:把 016 随 v0.2.29 发布时写下的「默认开启」一次性改回关闭(TZD-236)。
+///
+/// 016 的 `DEFAULT 1` 在升级时把**所有存量项目**都填成了 1 —— 那是发布时的默认值,
+/// 不是用户的选择。用户随后明确要求「代码通知 / Wiki 通知默认全部关闭」,而只改
+/// DDL 初始值对 0.2.29 用户无效(两列已经存在,`ensure_column` 直接返回),所以这里
+/// 用一次版本门把这批行改回 0。
+///
+/// 只跑一次(`version < 17`):之后用户在任何界面上保存的选择都不会再被批量改写。
+/// 代价是 0.2.29 发布后、本版本之前**主动打开过**通知的项目也会被改回关闭 —— 这个
+/// 窗口只有一次发布间隔,且开关本身已修好,重新开启只需一次点击。
+///
+/// 幂等:重跑只是再写一次 0;库里没有项目行时是空操作。
+fn migrate_project_notify_default_off(conn: &Connection) -> AppResult<()> {
+    conn.execute(
+        "UPDATE projects SET notify_git_update = 0, notify_wiki_update = 0 \
+         WHERE notify_git_update != 0 OR notify_wiki_update != 0",
+        [],
+    )?;
     Ok(())
 }
 
@@ -210,8 +236,14 @@ pub fn run(conn: &Connection) -> AppResult<()> {
         migrate_report_authors(conn)?;
         conn.pragma_update(None, "user_version", 15)?;
     }
-    if version < LATEST_VERSION {
+    if version < 16 {
         migrate_project_notify(conn)?;
+        conn.pragma_update(None, "user_version", 16)?;
+    }
+    // 最新一步用 LATEST_VERSION 而不是裸数字:新增迁移时只改常量与这块,
+    // 也避免常量只在测试里被引用而变成 dead_code。
+    if version < LATEST_VERSION {
+        migrate_project_notify_default_off(conn)?;
         conn.pragma_update(None, "user_version", LATEST_VERSION)?;
     }
     Ok(())

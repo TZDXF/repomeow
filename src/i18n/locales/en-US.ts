@@ -635,7 +635,6 @@ export default {
     notify: {
       title: "Update notifications",
       description: "Choose whether this project's changes are pushed to notification channels",
-      partiallyOff: "Some update notifications are off",
       gitLabel: "Code update notification",
       gitHint: "Push when update tracking pulls in new commits",
       wikiLabel: "Wiki update notification",

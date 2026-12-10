@@ -20,16 +20,16 @@ const { t } = useI18n(),
   props = defineProps<{ project: Project }>(),
   store = useProjectsStore(),
   open = ref(false),
-  /** 两个开关各自置灰,避免连点乱序;值以 store 为准,失败时不改 */
+  /**
+   * 两个开关各自防连点(命令乱序),值以 store 为准,失败时不改。
+   * 刻意不用 `disabled`:那会给开关加上 disabled:cursor-not-allowed / opacity-50,
+   * 让「关一下」看起来像被禁用(TZD-236 的「鼠标变成禁用样式」)。连点由 pending
+   * 标志直接忽略,视觉上开关始终可点。
+   */
   pendingGit = ref(false),
   pendingWiki = ref(false),
   notifyGit = computed(() => props.project.notify_git_update),
-  notifyWiki = computed(() => props.project.notify_wiki_update),
-  /** 任一通知关闭时触发按钮上加一个小提示点,提示用户这里有「不全推送」的状态 */
-  muted = computed(() => !props.project.notify_git_update || !props.project.notify_wiki_update),
-  triggerTitle = computed(() =>
-    muted.value ? t("projects.notify.partiallyOff") : t("projects.notify.title"),
-  );
+  notifyWiki = computed(() => props.project.notify_wiki_update);
 
 watch(
   () => props.project.id,
@@ -71,20 +71,17 @@ async function toggleWiki(enabled: boolean) {
 
 <template>
   <Popover v-model:open="open">
+    <!-- 旧实现在任一开关关闭时给触发按钮画一个琥珀色小点,全关时它也在;更新通知
+         默认关闭后「全关」是常态,标记点元素连同只为它存在的 i18n 文案一起移除(TZD-236)。 -->
     <PopoverTrigger as-child>
       <Button
         variant="outline"
         size="icon"
         class="relative h-8 w-8 shrink-0"
-        :title="triggerTitle"
-        :aria-label="triggerTitle"
+        :title="t('projects.notify.title')"
+        :aria-label="t('projects.notify.title')"
       >
-        <BellRing class="h-4 w-4" :class="muted ? 'text-muted-foreground' : ''" />
-        <span
-          v-if="muted"
-          class="absolute -right-0.5 -top-0.5 size-1.5 rounded-full bg-amber-500"
-          aria-hidden="true"
-        />
+        <BellRing class="h-4 w-4" />
       </Button>
     </PopoverTrigger>
 
@@ -105,7 +102,7 @@ async function toggleWiki(enabled: boolean) {
           <Switch
             class="mt-1 shrink-0"
             :model-value="notifyGit"
-            :disabled="pendingGit"
+            :aria-busy="pendingGit"
             :title="t('projects.notify.gitLabel')"
             @update:model-value="toggleGit"
           />
@@ -121,7 +118,7 @@ async function toggleWiki(enabled: boolean) {
           <Switch
             class="mt-1 shrink-0"
             :model-value="notifyWiki"
-            :disabled="pendingWiki"
+            :aria-busy="pendingWiki"
             :title="t('projects.notify.wikiLabel')"
             @update:model-value="toggleWiki"
           />
