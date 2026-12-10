@@ -600,7 +600,6 @@ export default {
     notify: {
       title: "更新通知",
       description: "控制该项目的变化是否推送到通知渠道",
-      partiallyOff: "更新通知有部分已关闭",
       gitLabel: "代码更新通知",
       gitHint: "跟踪更新拉取到新提交时推送",
       wikiLabel: "Wiki 更新通知",

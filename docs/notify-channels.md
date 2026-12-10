@@ -176,3 +176,18 @@ Telegram、Slack、Discord、Bark、ntfy、Gotify、自定义 Webhook——都�
 凭据语义里还有一条服务端不变量：**kind 变化时不继承旧凭据**。`secret` 留空 = 保留原凭据只适用于同一 kind；把飞书渠道改成 Telegram 且不填新 token 会被拒绝保存，而不是把飞书签名密钥当成 bot token 使用。
 
 `options` 只落白名单 key：`wechat` → `provider`/`uids`，`qq` → `provider`/`targetType`/`targetId`，`telegram` → `chatId`，`ntfy` → `topic`/`server`，`gotify` → `server`；未知 key 丢弃，`uids` 去重，`provider`/`targetType` 大小写归一。
+
+## 6. 项目级更新通知开关（`notify_git_update` / `notify_wiki_update`）
+
+「项目详情页 → 更新通知」和「设置 → 追踪更新」两处开关读写同一对列，语义只有一条：**这个项目的变化要不要推到通知渠道**。它与「跟踪更新」（`auto_pull`，要不要自动快进拉取）、「Wiki 自动增量更新」（`wiki_auto_update`，要不要自动生成）互相独立——关掉通知不会停掉拉取或更新，反过来也一样。
+
+- **默认关闭**（TZD-236）。两条路径必须分开看：
+  - 还没跑过 016 的库：`ADD COLUMN ... DEFAULT 0` 补列，初始值就是关闭。
+  - 运行时的新库 DDL 以 `db/migrations.rs::migrate_project_notify` 为准；`migrations/016_project_notify.sql` 已随 v0.2.29 发布，按仓库规则保持原样（里面仍是发布时的 `DEFAULT 1`，属发布记录，不再参与执行）。
+  - 已经跑过 016 的库（016 曾以 `DEFAULT 1` 随 v0.2.29 发布）：列已存在、`ensure_column` 直接返回，`DEFAULT` 改不动它们；那批「发布默认值 1」由 **017**（`migrate_project_notify_default_off`）在 `user_version < 17` 时一次性改回 0。它是发布默认值而不是用户的选择。
+  - 017 只跑一次：到了 17 之后，用户在界面上保存的选择不会再被任何迁移批量改写。
+  - 已升级库里的**新建项目**由 `project::repository::add` 显式写 0，不依赖列默认值，所以两条路径的初始值一致。
+- **查不到项目行时按关闭处理**：`project_wiki_notify_enabled` 对未登记路径 / 已归档 / 查询失败返回 `false`，与 git 侧 `GitCheckTarget::notify_git_update` 对未登记路径的 `false` 默认对齐（没有可显示的开关，就不替用户打开）。
+- **开关写入是幂等的**：`UPDATE` 影响 0 行只说明「值已经是目标值」，`repository::ensure_toggled` 会再查一次行是否存在，只有行真的不存在才报 `project_not_found`。旧实现把「0 行」直接当成不存在，重复点同一个开关会弹「项目不存在」并把界面留在旧值上。
+- 前端 store 的开关 setter 走 `patchProject`：列表（会被首页搜索/标签筛选裁剪）与按 id 的全量索引（详情页/标题栏读的）**两处都写**。只写列表时，筛选态下的详情页拿不到更新，界面就会表现为「开关关不掉」。
+- 详情页的两个开关**不绑定 `disabled`**（连点由 `pending` 标志直接 return 挡住）：`Switch` 的 `disabled:cursor-not-allowed` / `opacity-50` 会让「关一下」看起来像被禁用。全关是常态，入口按钮不再渲染任何标记点。
