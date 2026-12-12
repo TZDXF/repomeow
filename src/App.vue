@@ -162,7 +162,7 @@ onMounted(async () => {
     });
   }
   store.fetchProjects({ withGit: !isTrayPopup });
-  pinsStore.fetchPins();
+  void (isTrayPopup ? pinsStore.fetchPins() : pinsStore.initialize());
   // 另一窗口(托盘弹窗/主窗口)切换收藏后同步刷新;保留已有 git 状态避免闪烁
   onListen("projects://favorite-changed", () => {
     store.fetchProjects({ withGit: false });

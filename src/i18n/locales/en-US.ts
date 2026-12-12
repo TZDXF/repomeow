@@ -202,6 +202,7 @@ export default {
     hidden_item_type_unknown: "Unknown hidden item type",
     hidden_item_key_required: "Hidden item key is required",
     pin_type_unknown: "Unknown pin type",
+    pin_card_invalid: "Invalid card settings or order. Refresh and try again.",
     pin_key_required: "Pin key is required",
     pin_label_command_required: "Pin label and command are required",
     // open
@@ -1048,6 +1049,7 @@ export default {
       update_wiki: "Update wiki",
       regenerate_wiki: "Regenerate wiki",
       list_custom_commands: "Custom commands",
+      command_cards: "Manage command cards",
       add_custom_command: "Add custom command",
       update_custom_command: "Edit custom command",
       delete_custom_command: "Delete custom command",

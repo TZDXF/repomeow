@@ -367,6 +367,8 @@ pub fn run() {
             commands::hidden::set_hidden_item,
             commands::pin::list_pinned_commands,
             commands::pin::set_pinned_command,
+            commands::pin::import_command_cards,
+            commands::pin::change_command_card,
             commands::report::list_report_history,
             commands::report::get_report_history,
             commands::report::delete_report_history,

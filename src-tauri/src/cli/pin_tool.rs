@@ -93,3 +93,17 @@ pub(super) fn set_hidden_impl(
         "hidden": hidden_flag,
     }))
 }
+
+pub(super) fn change_card_impl(
+    project_directory: &str,
+    change: pin::CardChange,
+    data_root: Option<&Path>,
+) -> Result<Value, ToolFailure> {
+    let root = data_root_or_default(data_root)?;
+    let db = open_db(&root)?;
+    let mut conn = db.0.lock().unwrap();
+    let project_id = require_project_id(&conn, project_directory)?;
+    pin::change_card(&mut conn, project_id, change)
+        .map_err(|error| ToolFailure::from_app("修改命令卡片失败", error))?;
+    Ok(json!({"projectId":project_id,"updated":true}))
+}

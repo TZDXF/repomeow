@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { useLocalStorage } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import { VueDraggable } from "vue-draggable-plus";
 import { Play, StarOff, Pencil, Terminal, MoreHorizontal } from "@lucide/vue";
@@ -21,7 +20,6 @@ import { cardSessionId, cardIcon, orderCards } from "@/lib/command-cards";
 import { COMMAND_ICONS, commandIcon } from "@/lib/command-icons";
 import { usePinnedRunner } from "@/composables/usePinnedRunner";
 import { usePinsStore } from "@/stores/pins";
-import { useProjectOverviewStore } from "@/stores/project-overview";
 import type { Project, PinnedCommand } from "@/types";
 
 interface Appearance {
@@ -32,20 +30,18 @@ interface Appearance {
 const props = defineProps<{ project: Project }>(),
   { t } = useI18n(),
   pins = usePinsStore(),
-  overview = useProjectOverviewStore(),
   emit = defineEmits<{ selectTerminal: [id: number] }>(),
   terminal = useTerminalStore(),
   { runPinned, runCompose } = usePinnedRunner(props, (id) => emit("selectTerminal", id)),
   projectId = props.project.id,
-  order = useLocalStorage<number[]>(`repomeow.command-order.${projectId}`, []),
-  styles = useLocalStorage<Record<number, Appearance>>(`repomeow.command-cards.${projectId}`, {}),
+  pendingOrder = ref<number[]>(),
   favorites = computed(() => pins.pinsOf(projectId)),
   cards = computed({
     get() {
-      return orderCards(favorites.value, order.value);
+      return pendingOrder.value ? orderCards(favorites.value, pendingOrder.value) : favorites.value;
     },
     set(items: PinnedCommand[]) {
-      order.value = items.map((p) => p.id);
+      void reorder(items.map((p) => p.id));
     },
   }),
   editing = ref<PinnedCommand>(),
@@ -59,30 +55,29 @@ const props = defineProps<{ project: Project }>(),
     },
   });
 
-watch(
-  favorites,
-  (items) => {
-    if (items.some((p) => p.kind === "customCommand")) {
-      void overview.refresh(projectId);
-    }
-    if (editing.value && !items.some((p) => p.id === editing.value?.id)) {
-      editing.value = undefined;
-    }
-  },
-  { immediate: true },
-);
+async function reorder(ids: number[]) {
+  pendingOrder.value = ids;
+  try {
+    await pins.changeCard(projectId, { action: "reorder", ids });
+  } catch (error) {
+    toast.error(String(error));
+  } finally {
+    pendingOrder.value = undefined;
+  }
+}
+watch(favorites, (items) => {
+  if (editing.value && !items.some((p) => p.id === editing.value?.id)) {
+    editing.value = undefined;
+  }
+});
 
 function compose(p: PinnedCommand) {
   return p.kind === "composeService" || p.kind === "composeFile";
 }
 function defaults(p: PinnedCommand) {
   const known = p.kind === "packageScript" && ["dev", "start", "build"].includes(p.label),
-    custom =
-      p.kind === "customCommand"
-        ? overview.cached(projectId)?.custom_commands.find((c) => String(c.id) === p.target_key)
-        : undefined,
     context = p.kind === "composeService" ? p.target_key.split("\n")[0] : p.cwd,
-    description = custom?.description || t(known ? `pins.${p.label}Desc` : `pins.${p.kind}`);
+    description = p.description || t(known ? `pins.${p.label}Desc` : `pins.${p.kind}`);
   return {
     name: known ? t(`pins.${p.label}`) : p.label,
     description: context && context !== "." ? `${description} · ${context}` : description,
@@ -90,7 +85,20 @@ function defaults(p: PinnedCommand) {
   };
 }
 const appearances = computed(
-  () => new Map(favorites.value.map((p) => [p.id, { ...defaults(p), ...styles.value[p.id] }])),
+  () =>
+    new Map(
+      favorites.value.map((p) => {
+        const base = defaults(p);
+        return [
+          p.id,
+          {
+            name: p.card_name ?? base.name,
+            description: p.card_description ?? base.description,
+            icon: p.card_icon ?? base.icon,
+          },
+        ];
+      }),
+    ),
 );
 function selectExisting(pin: PinnedCommand) {
   const id = cardSessionId(props.project, pin, terminal.sessions);
@@ -116,21 +124,30 @@ function edit(p: PinnedCommand) {
   editing.value = p;
   draft.value = { ...appearances.value.get(p.id) };
 }
-function save() {
+async function save() {
   const p = editing.value;
   if (!p) {
     return;
   }
   const base = defaults(p),
-    override: Appearance = {};
+    overrides = { name: "", description: "", icon: "" };
   for (const key of ["name", "description", "icon"] as const) {
     const value = draft.value[key]?.trim();
     if (value && value !== base[key]) {
-      override[key] = value;
+      overrides[key] = value;
     }
   }
-  styles.value[p.id] = override;
-  opened.value = false;
+  try {
+    await pins.changeCard(
+      projectId,
+      Object.values(overrides).some(Boolean)
+        ? { action: "update", id: p.id, ...overrides }
+        : { action: "reset", id: p.id },
+    );
+    opened.value = false;
+  } catch (error) {
+    toast.error(String(error));
+  }
 }
 </script>
 <template>
@@ -138,6 +155,7 @@ function save() {
     <VueDraggable
       v-if="cards.length"
       v-model="cards"
+      :disabled="!!pendingOrder"
       :animation="160"
       :force-fallback="true"
       :fallback-tolerance="5"
@@ -150,11 +168,11 @@ function save() {
         <ContextMenu>
           <ContextMenuTrigger as-child>
             <div
-              class="group flex h-full min-w-0 cursor-grab items-center rounded-lg border bg-card text-card-foreground transition-colors hover:border-primary/40 hover:bg-accent/30"
+              class="group flex h-full min-w-0 items-center rounded-lg border bg-card text-card-foreground transition-colors hover:border-primary/40 hover:bg-accent/30"
             >
               <button
                 type="button"
-                class="flex cursor-grab active:cursor-grabbing min-h-17 min-w-0 flex-1 select-none items-center gap-2.5 self-stretch rounded-lg py-2 pl-3 pr-1 text-left"
+                class="flex cursor-default min-h-17 min-w-0 flex-1 select-none items-center gap-2.5 self-stretch rounded-lg py-2 pl-3 pr-1 text-left"
                 :title="t('pins.run', { name: appearances.get(pin.id)?.name })"
                 :aria-label="t('pins.run', { name: appearances.get(pin.id)?.name })"
                 @click="selectExisting(pin)"
@@ -162,7 +180,7 @@ function save() {
                 @keydown.enter.prevent="!$event.repeat && run(pin)"
               >
                 <span
-                  class="flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
+                  class="flex size-8 shrink-0 cursor-grab items-center justify-center rounded-lg bg-primary/10 text-primary active:cursor-grabbing"
                   ><component
                     :is="commandIcon(appearances.get(pin.id)?.icon ?? '') ?? Terminal"
                     class="size-4"

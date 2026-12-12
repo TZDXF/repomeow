@@ -54,6 +54,23 @@ const result = await withTemp('repomeow-console-', async root => {
   await call(['script', 'update', '--id', script.id, '--name', 'custom', '--command', 'echo updated']);
   await call(['pin', 'set', '-p', project, '--kind', 'customCommand', '--target-key', script.id,
     '--pinned', 'true', '--label', 'custom', '--command', 'echo updated']);
+  const cards = async () => (await call(['pin', 'list', '-p', project])).pins;
+  const [{ id: cardId }] = await cards();
+  await call(['pin', 'update', '-p', project, '--id', cardId, '--name', '启动', '--icon', 'rocket']);
+  await call(['pin', 'update', '-p', project, '--id', cardId, '--description', '启动本地服务']);
+  await call(['pin', 'set', '-p', project, '--kind', 'packageScript', '--target-key', '.\nbuild',
+    '--pinned', 'true', '--label', 'build', '--command', 'pnpm build']);
+  const buildId = (await cards())[1].id;
+  await call(['pin', 'reorder', '-p', project, '--ids', `${buildId},${cardId}`]);
+  await call(['pin', 'reorder', '-p', project, '--ids', `${cardId},${cardId}`], 1);
+  const reordered = await cards();
+  assert.deepEqual(reordered.map(p => p.id), [buildId, cardId]);
+  assert.equal(reordered[1].card_name, '启动');
+  assert.equal(reordered[1].card_icon, 'rocket');
+  assert.equal(reordered[1].card_description, '启动本地服务');
+  assert.equal(reordered[1].command, 'echo updated');
+  await call(['pin', 'reset', '-p', project, '--id', cardId]);
+  assert.equal((await cards())[1].card_name, null);
   await call(['hidden', 'set', '-p', project, '--kind', 'packageFile', '--target-key', 'package.json', '--hidden', 'true']);
   await call(['hidden', 'set', '-p', project, '--kind', 'packageFile', '--target-key', 'package.json', '--hidden', 'false']);
   await call(['script', 'delete', '--id', script.id]);
@@ -146,7 +163,7 @@ const result = await withTemp('repomeow-console-', async root => {
   await call(['tag', 'delete', '--id', tag.id]);
   await call(['project', 'delete', '-p', project]);
   assert.equal((await call(['project', 'list'])).projects.length, 0);
-  assert.equal(calls, process.platform === 'win32' ? 59 : 56);
+  assert.equal(calls, process.platform === 'win32' ? 69 : 66);
   return { passed: true, calls, exe, tag };
 });
 console.log(JSON.stringify(result));

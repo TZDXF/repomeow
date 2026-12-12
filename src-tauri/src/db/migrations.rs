@@ -22,7 +22,7 @@ const MIGRATION_013: &str = include_str!("../../migrations/013_notify_channels.s
 
 /// 当前 schema 版本(= 最新迁移编号)。测试与「老库升级」断言引用这个常量,
 /// 新增迁移时只需改这里与下面的迁移块,不用逐个改测试里的裸数字。
-pub const LATEST_VERSION: i64 = 17;
+pub const LATEST_VERSION: i64 = 18;
 
 /// 015 曾在开发期短暂编号为 014,已应用该中间态的数据库会停在
 /// `user_version=14`,但报告作者列已经存在。已发布的迁移文件不能改写,
@@ -213,10 +213,14 @@ pub fn run(conn: &Connection) -> AppResult<()> {
         migrate_project_notify(conn)?;
         conn.pragma_update(None, "user_version", 16)?;
     }
+    if version < 17 {
+        // 017 保留已有通知偏好，仅推进版本号。
+        conn.pragma_update(None, "user_version", 17)?;
+    }
     // 最新一步用 LATEST_VERSION 而不是裸数字:新增迁移时只改常量与这块,
     // 也避免常量只在测试里被引用而变成 dead_code。
     if version < LATEST_VERSION {
-        // 017 保留已有通知偏好，仅推进版本号。
+        conn.execute_batch(include_str!("../../migrations/018_command_cards.sql"))?;
         conn.pragma_update(None, "user_version", LATEST_VERSION)?;
     }
     Ok(())

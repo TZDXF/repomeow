@@ -83,12 +83,12 @@ const entries = computed<PinEntry[]>(() => {
 });
 
 function kindIcon(p: PinnedCommand) {
-  return p.kind === "composeFile" ? FileCode : Container;
+  return commandIcon(p.card_icon ?? "") ?? (p.kind === "composeFile" ? FileCode : Container);
 }
 
 /** npm/自定义命令行首执行按钮图标:自定义命令带图标时与 ScriptItem 一致渲染自定义图标 */
 function runIcon(p: PinnedCommand) {
-  return p.kind === "customCommand" && p.icon ? commandIcon(p.icon) : undefined;
+  return commandIcon(p.card_icon ?? p.icon ?? "");
 }
 </script>
 
@@ -111,7 +111,7 @@ function runIcon(p: PinnedCommand) {
           <Play v-else class="h-3.5 w-3.5" />
         </Button>
         <span class="min-w-0 flex-1 truncate text-xs" :title="e.pin.command">
-          {{ e.pin.label }}
+          {{ e.pin.card_name ?? e.pin.label }}
         </span>
       </div>
       <!-- compose 文件/孤儿服务:与详情页对齐,行不可点击,Play/Square/菜单独立按钮常显 -->
@@ -124,7 +124,7 @@ function runIcon(p: PinnedCommand) {
           class="min-w-0 flex-1 truncate font-mono text-xs"
           :title="e.pin.kind === 'composeFile' ? e.pin.target_key : e.pin.command"
         >
-          {{ e.pin.label }}
+          {{ e.pin.card_name ?? e.pin.label }}
         </span>
         <span
           v-if="e.pin.kind === 'composeService'"
@@ -186,8 +186,13 @@ function runIcon(p: PinnedCommand) {
         :key="s.id"
         class="flex items-center gap-1.5 rounded-md px-2 py-1 pl-7 transition-colors hover:bg-accent"
       >
-        <span class="min-w-0 flex-1 truncate font-mono text-xs" :title="s.label">
-          {{ s.label }}
+        <component
+          v-if="s.card_icon"
+          :is="kindIcon(s)"
+          class="size-3.5 shrink-0 text-muted-foreground"
+        />
+        <span class="min-w-0 flex-1 truncate font-mono text-xs" :title="s.card_name ?? s.label">
+          {{ s.card_name ?? s.label }}
         </span>
         <Button
           variant="ghost"

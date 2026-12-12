@@ -2,6 +2,7 @@
 // 托盘弹窗按项目分组展示;主窗口与托盘弹窗是独立 Pinia 实例,靠 projects://pins-changed 事件同步
 import { ref } from "vue";
 import { defineStore } from "pinia";
+import { importLegacyCards } from "@/lib/legacy-command-cards";
 import { cmd } from "@/lib/tauri";
 import type { PinnedCommand, PinKind } from "@/types";
 
@@ -26,6 +27,32 @@ export const usePinsStore = defineStore("pins", () => {
     }
     pins.value = fresh;
     loaded.value = true;
+  }
+
+  async function initialize() {
+    const current = await cmd<PinnedCommand[]>("list_pinned_commands", {});
+    let imported = false;
+    await importLegacyCards(localStorage, current, async (payload) => {
+      await cmd("import_command_cards", { ...payload });
+      imported = true;
+    });
+    if (imported || loadSequence) {
+      await fetchPins();
+    } else {
+      pins.value = current;
+      loaded.value = true;
+    }
+  }
+
+  async function changeCard(
+    projectId: number,
+    change:
+      | { action: "update"; id: number; name: string; description: string; icon: string }
+      | { action: "reset"; id: number }
+      | { action: "reorder"; ids: number[] },
+  ) {
+    await cmd("change_command_card", { projectId, change });
+    await fetchPins();
   }
 
   /** 首次使用前确保已加载(详情页组件挂载时调用) */
@@ -71,5 +98,15 @@ export const usePinsStore = defineStore("pins", () => {
     }
   }
 
-  return { pins, loaded, fetchPins, ensureLoaded, pinsOf, isPinned, setPinned };
+  return {
+    pins,
+    loaded,
+    initialize,
+    changeCard,
+    fetchPins,
+    ensureLoaded,
+    pinsOf,
+    isPinned,
+    setPinned,
+  };
 });

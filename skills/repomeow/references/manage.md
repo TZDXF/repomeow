@@ -37,9 +37,17 @@ repomeow-cli pin list [-p <项目目录>]
 # 标记/取消
 repomeow-cli pin set -p <项目目录> --kind <类型> --target-key <标识> --pinned true [--label 名] [--command 内容] [--cwd 目录]
 repomeow-cli pin set -p <项目目录> --kind <类型> --target-key <标识> --pinned false
+repomeow-cli pin update -p <项目目录> --id <卡片ID> [--name 名称] [--description 简介] [--icon rocket]
+repomeow-cli pin reorder -p <项目目录> --ids 3,1,2
+repomeow-cli pin reset -p <项目目录> --id <卡片ID>
 ```
 
-kind 取值:`packageScript`(target-key 为 `<package目录>:<脚本名>`)、`composeFile`、`composeService`、`customCommand`(target-key 为命令 id)、`javaBuild`。标记后出现在系统托盘弹窗的快捷入口。
+先用 `pin list -p <项目目录>` 读取按展示顺序排列的 `pins`。`--id` 指卡片 `id`，不是 `project_id` 或自定义命令的 `target_key`。`card_name`、`card_description`、`card_icon` 为 SQLite 中的展示覆盖，`null` 表示沿用原始命令或界面默认值；`sort_order` 为空的卡片按标记顺序排在末尾。
+
+- `update` 至少传一个字段，省略保留原值，空字符串清除对应覆盖。图标使用小写标识，如 `rocket`、`package`、`server`、`terminal`、`hammer`。`reset` 清除全部展示覆盖，保留顺序。两者都不修改执行命令或工作目录。
+- `reorder` 传入该项目全部卡片 ID（用英文逗号连接，不含空格），不能漏项、重复或跨项目。若列表已变化，重新查询后再排序。
+
+kind 取值:`packageScript`(target-key 为 `<package目录>\n<脚本名>`，中间为实际换行，根目录为 `.`)、`composeFile`、`composeService`、`customCommand`(target-key 为命令 id)、`javaBuild`。标记后出现在系统托盘弹窗的快捷入口。
 
 ## 隐藏项
 

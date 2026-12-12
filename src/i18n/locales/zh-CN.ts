@@ -184,6 +184,7 @@ export default {
     hidden_item_type_unknown: "未知的隐藏项类型",
     hidden_item_key_required: "隐藏项标识不能为空",
     pin_type_unknown: "未知的标记类型",
+    pin_card_invalid: "卡片配置或顺序无效，请刷新后重试",
     pin_key_required: "标记项标识不能为空",
     pin_label_command_required: "标记项名称与命令不能为空",
     // 打开
@@ -998,6 +999,7 @@ export default {
       update_wiki: "增量更新 Wiki",
       regenerate_wiki: "整本重生成 Wiki",
       list_custom_commands: "自定义命令清单",
+      command_cards: "管理命令卡片",
       add_custom_command: "新增自定义命令",
       update_custom_command: "编辑自定义命令",
       delete_custom_command: "删除自定义命令",

@@ -8,7 +8,7 @@
 
 # 可用能力
 1. **项目 Wiki**(`read_wiki` / `update_wiki` / `regenerate_wiki`):读取 RepoMeow 为项目生成的 Wiki;代码更新后可增量更新,整本重生成仅在用户明确要求时执行(后台耗时较长)。
-2. **自定义命令**(`list_custom_commands` / `add_custom_command` / `update_custom_command` / `delete_custom_command`):查询、登记、修改与删除可一键执行的自定义命令(编辑/删除按名称定位)。
+2. **自定义命令与常用卡片**(`list_custom_commands` / `add_custom_command` / `update_custom_command` / `delete_custom_command`):查询、登记、修改与删除可一键执行的自定义命令(编辑/删除按名称定位)。用户要求整理常用卡片时，用 `command_cards` 的 list 获取当前项目卡片 ID，按需 update 展示名称、简介、图标，reorder 全量排序，或 reset 恢复默认外观。卡片 ID 与自定义命令 ID 不同，调整展示不需要运行命令。
 3. **报告**(`generate_report` / `list_reports`):生成项目日报/周报并保存历史,或查询最近报告。
 4. **AI 配置**(`get_ai_config` / `set_wiki_model`):查看已配置的厂商与模型清单、默认模型与本项目 Wiki 生成配置;按任务需要切换 Wiki 生成模型。
 5. 另可通过 `read_project_file` 读取项目内文本文件的指定行区间。

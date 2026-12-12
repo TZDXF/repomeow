@@ -27,6 +27,7 @@ mod types;
 mod util;
 mod wiki_tool;
 
+use crate::commands::pin::CardChange;
 use account_tool::*;
 use ai_tool::*;
 use file_tool::*;
@@ -440,6 +441,33 @@ enum ScriptCommands {
 
 #[derive(Debug, Subcommand)]
 enum PinCommands {
+    /// 编辑卡片展示信息；省略保留，空串恢复默认，不更改命令内容
+    Update {
+        #[arg(short = 'p', long)]
+        project_directory: String,
+        #[arg(long)]
+        id: i64,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        icon: Option<String>,
+    },
+    /// 重置卡片名称、简介和图标，保留排序
+    Reset {
+        #[arg(short = 'p', long)]
+        project_directory: String,
+        #[arg(long)]
+        id: i64,
+    },
+    /// 按逗号分隔的全部卡片 ID 排序
+    Reorder {
+        #[arg(short = 'p', long)]
+        project_directory: String,
+        #[arg(long, value_delimiter = ',', required = true)]
+        ids: Vec<i64>,
+    },
     /// 列出常用命令标记(缺省列出全部项目)
     List {
         /// 限定单个项目(RepoMeow 登记目录)
@@ -1019,7 +1047,8 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
         Commands::Tag(_) => &["tag", "project"],
         Commands::Script(ScriptCommands::List { .. }) => &[],
         Commands::Script(_) => &["script", "pin"],
-        Commands::Pin(PinCommands::Set { .. }) => &["pin"],
+        Commands::Pin(PinCommands::List { .. }) => &[],
+        Commands::Pin(_) => &["pin"],
         Commands::Hidden(HiddenCommands::Set { .. }) => &["hidden"],
         Commands::Ai(
             AiCommands::ConfigGet
@@ -1233,6 +1262,30 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
         ),
         Commands::Script(ScriptCommands::Delete { id }) => delete_command_impl(id, None),
         // ── 常用命令标记 / 隐藏项 ─────────────────────────────────────
+        Commands::Pin(PinCommands::Update {
+            project_directory,
+            id,
+            name,
+            description,
+            icon,
+        }) => change_card_impl(
+            &project_directory,
+            CardChange::Update {
+                id,
+                name,
+                description,
+                icon,
+            },
+            None,
+        ),
+        Commands::Pin(PinCommands::Reset {
+            project_directory,
+            id,
+        }) => change_card_impl(&project_directory, CardChange::Reset { id }, None),
+        Commands::Pin(PinCommands::Reorder {
+            project_directory,
+            ids,
+        }) => change_card_impl(&project_directory, CardChange::Reorder { ids }, None),
         Commands::Pin(PinCommands::List { project_directory }) => {
             list_pins_impl(project_directory.as_deref(), None)
         }

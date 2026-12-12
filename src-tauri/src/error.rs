@@ -142,6 +142,7 @@ pub enum ErrorCode {
     HiddenItemTypeUnknown,
     HiddenItemKeyRequired,
     PinTypeUnknown,
+    PinCardInvalid,
     PinKeyRequired,
     PinLabelCommandRequired,
 
@@ -354,6 +355,7 @@ impl ErrorCode {
             Self::HiddenItemTypeUnknown => "hidden_item_type_unknown",
             Self::HiddenItemKeyRequired => "hidden_item_key_required",
             Self::PinTypeUnknown => "pin_type_unknown",
+            Self::PinCardInvalid => "pin_card_invalid",
             Self::PinKeyRequired => "pin_key_required",
             Self::PinLabelCommandRequired => "pin_label_command_required",
             // 打开

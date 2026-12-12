@@ -85,6 +85,45 @@ pub(super) fn list_custom_commands_tool(app: &AppHandle, ctx: &ChatToolContext) 
     )
 }
 
+pub(super) fn command_cards_tool(app: &AppHandle, ctx: &ChatToolContext) -> AgentTool {
+    let app = app.clone();
+    let project_id = ctx.project_id;
+    tool(
+        "command_cards",
+        "管理命令卡片",
+        "先用 list 查看当前项目的常用卡片和 ID。仅在用户要求时用 update 修改卡片展示字段(省略保留，空串恢复默认)、reset 恢复外观、reorder 按全部卡片 ID 排序。不会执行命令。新增常用自定义命令请用 add_custom_command 的 pinned 参数。",
+        json!({
+            "type": "object",
+            "properties": {
+                "action": {"type":"string", "enum":["list","update","reset","reorder"]},
+                "id": {"type":"integer", "description":"update/reset 使用的卡片 ID"},
+                "ids": {"type":"array", "items":{"type":"integer"}},
+                "name": {"type":"string"},
+                "description": {"type":"string"},
+                "icon": {"type":"string", "description":"例如 rocket、server、package、hammer、terminal、database、cloud、bug、globe、zap"}
+            },
+            "required": ["action"],
+            "additionalProperties": false
+        }),
+        true,
+        move |args, _| {
+            let app = app.clone();
+            Box::pin(async move {
+                let id = project_id.ok_or_else(|| tool_err(AppError::coded(ErrorCode::ProjectNotFound, "")))?;
+                let db = app.state::<Db>();
+                if args["action"] == "list" {
+                    let cards = pin::list(&db.0.lock().unwrap(), Some(id)).map_err(tool_err)?;
+                    return text_result(json!(cards).to_string());
+                }
+                let change = serde_json::from_value(args).map_err(|_| tool_err(invalid_arg("action/id/ids")))?;
+                pin::change_card(&mut db.0.lock().unwrap(), id, change).map_err(tool_err)?;
+                pin::emit_changed(&app, id);
+                text_result("命令卡片已更新。")
+            })
+        },
+    )
+}
+
 fn save_pin(conn: &Connection, command: &CustomCommand, pinned: Option<bool>) -> AppResult<()> {
     if let Some(value) = pinned {
         pin::set_pinned(

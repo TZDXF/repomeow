@@ -71,6 +71,7 @@ pub fn chat_tools(app: AppHandle, ctx: ChatToolContext) -> Vec<AgentTool> {
         read_wiki_tool(&app, &ctx),
         update_wiki_tool(&app, &ctx),
         regenerate_wiki_tool(&app, &ctx),
+        command_cards_tool(&app, &ctx),
         list_custom_commands_tool(&app, &ctx),
         add_custom_command_tool(&app, &ctx),
         update_custom_command_tool(&app, &ctx),
