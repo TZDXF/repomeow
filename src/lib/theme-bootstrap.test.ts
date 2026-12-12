@@ -32,14 +32,17 @@ describe("首帧主题缓存恢复", () => {
     expect(result.dark).toBe(theme !== "light");
   });
 
-  it.each(["island", "pixel", "glass-pro"])("保留已有 %s 皮肤", (themeSkin) => {
+  it.each(["island", "pixel"])("保留已有 %s 皮肤", (themeSkin) => {
     expect(applyCache(JSON.stringify({ themeSkin })).attributes.get("data-theme")).toBe(themeSkin);
   });
 
-  it.each([null, "broken", '{"themeSkin":"unknown"}', '{"themeSkin":"default"}'])(
-    "缓存无效或默认皮肤时不设置主题属性: %s",
-    (raw) => {
-      expect(applyCache(raw).attributes.has("data-theme")).toBe(false);
-    },
-  );
+  it.each([
+    null,
+    "broken",
+    '{"themeSkin":"unknown"}',
+    '{"themeSkin":"glass-pro"}',
+    '{"themeSkin":"default"}',
+  ])("缓存无效或默认皮肤时不设置主题属性: %s", (raw) => {
+    expect(applyCache(raw).attributes.has("data-theme")).toBe(false);
+  });
 });

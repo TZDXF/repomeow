@@ -30,7 +30,7 @@
    ========================================================================== */
 
 /* ── 1. 选中态:填充 + 文字色 + 600 字重 + 1px 描边环 ───────────────────────── */
-:root:not(:is([data-theme="glassmorphism"], [data-theme="glass-pro"]))
+:root:not([data-theme="glassmorphism"])
   .segmented-control
   > :is([aria-pressed="true"], [aria-selected="true"], [data-active]) {
   background-color: var(--segmented-active-surface);
@@ -43,7 +43,7 @@
 /* ── 2. 选中态悬停:重申整套选中取值,只加深内环 ──────────────────────────────
    组件自带的 hover:bg-accent / hover:text-foreground 以及 pixel 的 Palette Swap
    都会在悬停瞬间把选中项换回 accent 底,这里全部重申为选中态令牌。 */
-:root:not(:is([data-theme="glassmorphism"], [data-theme="glass-pro"]))
+:root:not([data-theme="glassmorphism"])
   .segmented-control
   > :is([aria-pressed="true"], [aria-selected="true"], [data-active]):not(:disabled):hover {
   background-color: var(--segmented-active-surface);
@@ -55,14 +55,14 @@
 }
 
 /* ── 3. 未选中静态:局部前景色(不动全站 --muted-foreground) ─────────────────── */
-:root:not(:is([data-theme="glassmorphism"], [data-theme="glass-pro"]))
+:root:not([data-theme="glassmorphism"])
   .segmented-control
   > :not(:is([aria-pressed="true"], [aria-selected="true"], [data-active])) {
   color: var(--segmented-inactive-foreground);
 }
 
 /* ── 4. 未选中悬停:换到 hover 底 + hover 前景,与选中态完全不同貌 ──────────── */
-:root:not(:is([data-theme="glassmorphism"], [data-theme="glass-pro"]))
+:root:not([data-theme="glassmorphism"])
   .segmented-control
   > :not(:is([aria-pressed="true"], [aria-selected="true"], [data-active])):not(:disabled):hover {
   background-color: var(--segmented-hover-surface);
@@ -80,7 +80,7 @@
    选中悬停(0,7,0)严格压过基础选中悬停(0,6,0)与 style.css 末尾的 Palette Swap(0,5,0)。
    :not(:is(玻璃…)) 挂在 :root 上,匹配上恒为真,只作为玻璃排除的显式声明与特异性来源;
    不能写成 :root:not(…) [data-theme="pixel"] —— 那会要求 pixel 主题挂在 :root 的后代上,永不命中。 */
-:root[data-theme="pixel"]:not(:is([data-theme="glassmorphism"], [data-theme="glass-pro"]))
+:root[data-theme="pixel"]:not([data-theme="glassmorphism"])
   .segmented-control
   > :is([aria-pressed="true"], [aria-selected="true"], [data-active]) {
   box-shadow:
@@ -95,7 +95,7 @@
 /* pixel 选中项悬停:Palette Swap 的黄底不得吃掉卡片底;投影与静止态逐字一致
    (pixel 皮肤零过渡,悬停位移的 Pixel Perfect Drop 只属于未选中项),
    :not(:disabled) 用于压过 style.css 末尾的无层 Palette Swap(同特异性时后出现者胜)。 */
-:root[data-theme="pixel"]:not(:is([data-theme="glassmorphism"], [data-theme="glass-pro"]))
+:root[data-theme="pixel"]:not([data-theme="glassmorphism"])
   .segmented-control
   > :is([aria-pressed="true"], [aria-selected="true"], [data-active]):not(:disabled):hover {
   transform: none;

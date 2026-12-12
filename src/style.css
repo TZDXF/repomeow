@@ -2,7 +2,6 @@
 @import "tw-animate-css";
 @import "shadcn-vue/tailwind.css";
 @import "./styles/glassmorphism.css";
-@import "./styles/glass-pro.css";
 /* TZD-222 分段控件三态基线:必须排在两个玻璃皮肤文件之后,且规则内部显式排除玻璃作用域 */
 @import "./styles/segmented-control.css";
 

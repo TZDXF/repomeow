@@ -15,7 +15,7 @@ const THEME_CHANGED_EVENT = "settings://theme-changed",
   OPEN_WITH_CHANGED_EVENT = "settings://open-with-changed";
 
 export type ThemeMode = "system" | "light" | "dark";
-export type ThemeSkin = "default" | "island" | "pixel" | "glassmorphism" | "glass-pro";
+export type ThemeSkin = "default" | "island" | "pixel" | "glassmorphism";
 export type MdTheme = "default" | "github" | "notion" | "serif";
 export type Language = SupportedLocale;
 export type ProjectsViewMode = "grid" | "table";
@@ -168,8 +168,7 @@ export const useSettingsStore = defineStore("settings", () => {
       snapshot.themeSkin === "default" ||
       snapshot.themeSkin === "island" ||
       snapshot.themeSkin === "pixel" ||
-      snapshot.themeSkin === "glassmorphism" ||
-      snapshot.themeSkin === "glass-pro"
+      snapshot.themeSkin === "glassmorphism"
     ) {
       themeSkin.value = snapshot.themeSkin;
     }
@@ -403,8 +402,7 @@ export const useSettingsStore = defineStore("settings", () => {
       savedSkin === "default" ||
       savedSkin === "island" ||
       savedSkin === "pixel" ||
-      savedSkin === "glassmorphism" ||
-      savedSkin === "glass-pro"
+      savedSkin === "glassmorphism"
     ) {
       themeSkin.value = savedSkin;
     }

@@ -2628,11 +2628,6 @@ export default {
       islandDesc: "Creamy picture-book style with teal accents",
       pixel: "8-Bit Pixel",
       pixelDesc: "Retro pixel-game look with PICO-8 palette and hard-edge shadows",
-      glassPro: "Glassmorphism Pro",
-      glassProDesc:
-        "Flowing auroras, iridescent highlights and layered frosted glass with luminous depth",
-      glassProEnabledNotice:
-        "Full glass effects are on and may use more GPU power and battery. Switch themes if the interface feels slow.",
       glassmorphism: "Glassmorphism",
       glassmorphismDesc:
         "Soft light, frosted glass and champagne accents, with a nocturne dark mode",

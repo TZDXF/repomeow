@@ -1,7 +1,7 @@
 /* Inspired by StyleKit Nocturne Glassmorphism:
    https://www.stylekit.top/zh/styles/glassmorphism
    仅皮肤作用域内生效;模糊限制在主要表面,不改变滚动容器/定位层的 containing block。 */
-:is(:root, .theme-preview):is([data-theme="glassmorphism"], [data-theme="glass-pro"]) {
+:is(:root, .theme-preview)[data-theme="glassmorphism"] {
   --background: #e8eef4;
   --foreground: #203047;
   --card: rgb(255 255 255 / 10%);
@@ -56,7 +56,7 @@
     radial-gradient(ellipse at 35% 35%, rgb(228 184 99 / 12%), transparent 55%);
 }
 
-:is(:root, .theme-preview):is([data-theme="glassmorphism"], [data-theme="glass-pro"]).dark {
+:is(:root, .theme-preview)[data-theme="glassmorphism"].dark {
   --background: #0b1322;
   --foreground: #edf2f8;
   --popover: #16233a;
@@ -88,28 +88,24 @@
     radial-gradient(ellipse at 35% 35%, rgb(228 184 99 / 8%), transparent 55%);
 }
 
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
-  :is(.app-surface, [data-slot="tray-popup"]) {
+[data-theme="glassmorphism"] :is(.app-surface, [data-slot="tray-popup"]) {
   background-color: var(--background);
   background-image: var(--glass-scene);
 }
 
 /* 终端文字画布保持透明,在整个面板(含工具栏)下统一做磨砂,避免只模糊输出区。 */
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"]) [data-terminal-panel] {
+[data-theme="glassmorphism"] [data-terminal-panel] {
   background-color: var(--card);
   -webkit-backdrop-filter: blur(16px) saturate(135%);
   backdrop-filter: blur(16px) saturate(135%);
 }
 
 /* 不覆盖 body:托盘窗口外围必须保持透明。噪点作为背景层而非遮挡交互的覆盖层。 */
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
-  .app-surface
-  > [data-tauri-drag-region] {
+[data-theme="glassmorphism"] .app-surface > [data-tauri-drag-region] {
   background-color: rgb(255 255 255 / 6%);
 }
 
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
-  :is([data-slot="card"], .project-card, .theme-choice) {
+[data-theme="glassmorphism"] :is([data-slot="card"], .project-card, .theme-choice) {
   background-color: var(--card);
   background-image:
     linear-gradient(rgb(255 255 255 / 8%), transparent 55%),
@@ -124,12 +120,12 @@
     box-shadow 500ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"]) .project-card:hover {
+[data-theme="glassmorphism"] .project-card:hover {
   background-color: rgb(255 255 255 / 14%);
   border-color: var(--ring);
 }
 
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
+[data-theme="glassmorphism"]
   :is(
     [data-slot="dialog-content"],
     [data-slot="alert-dialog-content"],
@@ -151,7 +147,7 @@
 
 /* as-child 的 Trigger 会覆盖 data-slot;用 Button 自带的 group/button 标记兜底,
    同时覆盖 dropdown/popover/dialog 等组合组件,不修改生成的 ui 组件。 */
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
+[data-theme="glassmorphism"]
   :is(
     [data-slot="button"],
     [class~="group/button"],
@@ -163,13 +159,13 @@
   transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
+[data-theme="glassmorphism"]
   :is([data-slot="button"], [class~="group/button"])[data-variant="outline"] {
   background-color: rgb(255 255 255 / 8%);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 22%);
 }
 
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
+[data-theme="glassmorphism"]
   :is([data-slot="button"], [class~="group/button"])[data-variant="outline"]:not(:disabled):is(
     :hover,
     [aria-expanded="true"]
@@ -180,7 +176,7 @@
 
 /* 系统关闭透明效果/浏览器不支持模糊时提供不透明后备。 */
 @supports not (backdrop-filter: blur(40px)) {
-  :is([data-theme="glassmorphism"], [data-theme="glass-pro"])
+  [data-theme="glassmorphism"]
     :is([data-slot="card"], .project-card, .theme-choice, [data-terminal-panel]) {
     background: var(--popover);
   }
@@ -214,7 +210,7 @@
    日历格子触发器走 buttonVariants(ghost) 却没有 data-variant 属性,
    会被 :not([data-variant]) 误判成默认变体按钮(全部格子被刷成主色淡底,
    盖掉选中实心态与节假日红绿着色),按 data-slot 显式排除。 */
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
+[data-theme="glassmorphism"]
   :is([data-slot="button"], [class~="group/button"]):is(
     [data-variant="default"],
     :not([data-variant])
@@ -225,7 +221,7 @@
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 22%);
 }
 
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
+[data-theme="glassmorphism"]
   :is([data-slot="button"], [class~="group/button"]):is(
     [data-variant="default"],
     :not([data-variant])
@@ -237,29 +233,27 @@
 }
 
 /* 外框和按钮共享胶囊几何,留出安全间距;裁剪 hover 背景,焦点改为内描边。 */
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"]) .segmented-control {
+[data-theme="glassmorphism"] .segmented-control {
   border-radius: 9999px;
   padding: 3px;
   gap: 2px;
   overflow: hidden;
 }
 
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
-  .segmented-control
-  > :is([aria-pressed], [aria-selected]) {
+[data-theme="glassmorphism"] .segmented-control > :is([aria-pressed], [aria-selected]) {
   border-radius: 9999px;
   min-width: 0;
 }
 
 /* 分段切换:选中态独立于普通 hover,保持与其他 Tab 激活态同一套视觉(见下方统一规则),
    不改变布局尺寸。 */
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
+[data-theme="glassmorphism"]
   .segmented-control
   > :is([aria-pressed="true"], [aria-selected="true"]) {
   font-weight: 600;
 }
 
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
+[data-theme="glassmorphism"]
   .segmented-control
   > :is([aria-pressed="false"], [aria-selected="false"]):not(:disabled):hover {
   background-color: var(--accent);
@@ -274,7 +268,7 @@
    - 只在 :focus-visible 生效:Chromium 不把指针点击判定为 focus-visible,
      所以鼠标点页签不会突现轮廓;键盘 Tab / 方向键一定命中;
    - 颜色只取主题令牌 --ring,不新增颜色,也不改各皮肤的选中态取值。 */
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
+[data-theme="glassmorphism"]
   :is(
     [role="tab"],
     .segmented-control > :is([aria-pressed], [aria-selected], [data-active])
@@ -294,7 +288,7 @@
      (它们没有 ARIA 选中语义,单靠样式无法选中)。
    内描边而非外投影:标题栏 tab 条 overflow-x-auto 与分段控件 overflow:hidden
    都会裁掉元素外的阴影。 */
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
+[data-theme="glassmorphism"]
   :is(
     [role="tab"][aria-selected="true"],
     .segmented-control > :is([aria-pressed="true"], [aria-selected="true"]),
@@ -311,7 +305,7 @@
 /* 激活项悬停:保持 --tab-active-surface 与 --tab-active-foreground 不变,
    只把描边环换成更深一档并加一层内高光 —— 换底会让文字与填充的对比度掉到 4.5:1 以下,
    而底色不变时文字对比度在普通/悬停两态完全一致。未选中项才走 accent hover。 */
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
+[data-theme="glassmorphism"]
   :is(
     [role="tab"][aria-selected="true"],
     .segmented-control > :is([aria-pressed="true"], [aria-selected="true"]),
@@ -329,15 +323,14 @@
 }
 
 /* 高光阴影不应吞掉组件原来的键盘焦点提示。 */
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"])
-  :is([data-slot="button"], [class~="group/button"]):focus-visible {
+[data-theme="glassmorphism"] :is([data-slot="button"], [class~="group/button"]):focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -3px;
 }
 
 /* ChatDock 圆形入口:bg-card 在本主题下是低透明白,需补足模糊与方向性阴影,
    否则悬浮在页面内容上几乎不可见。 */
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"]) .chat-fab {
+[data-theme="glassmorphism"] .chat-fab {
   background-color: rgb(255 255 255 / 10%);
   border-color: var(--border);
   box-shadow: var(--glass-shadow);
@@ -349,25 +342,25 @@
     box-shadow 500ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"]) .chat-fab:hover {
+[data-theme="glassmorphism"] .chat-fab:hover {
   background-color: rgb(255 255 255 / 16%);
   border-color: var(--ring);
   color: var(--primary);
 }
 
-:is([data-theme="glassmorphism"], [data-theme="glass-pro"]) .chat-fab:focus-visible {
+[data-theme="glassmorphism"] .chat-fab:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
 }
 
 @supports not (backdrop-filter: blur(40px)) {
-  :is([data-theme="glassmorphism"], [data-theme="glass-pro"]) .chat-fab {
+  [data-theme="glassmorphism"] .chat-fab {
     background: var(--popover);
   }
 }
 
 @media (prefers-reduced-transparency: reduce) {
-  :is([data-theme="glassmorphism"], [data-theme="glass-pro"]) .chat-fab {
+  [data-theme="glassmorphism"] .chat-fab {
     background: var(--popover);
     -webkit-backdrop-filter: none;
     backdrop-filter: none;
@@ -375,7 +368,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  :is([data-theme="glassmorphism"], [data-theme="glass-pro"]) .chat-fab {
+  [data-theme="glassmorphism"] .chat-fab {
     transition: none;
   }
 }

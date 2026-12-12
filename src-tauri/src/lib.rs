@@ -64,22 +64,19 @@ pub(crate) fn runtime_data_root() -> std::path::PathBuf {
 
 /// 追加到 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 的 Chromium 特性开关。
 ///
-/// - `WebGPU`:WebView2 默认不启用(与 Edge 浏览器策略不同),玻璃拟态 Pro 的 shaders 动态背景依赖它;
 /// - `msWebView2EnableDraggableRegions`:让 CSS `app-region`(前端 `app-drag-region` 类)生效。
 ///   WebView2 在命中测试阶段把该区域按标题栏处理,窗口拖动交给系统移动循环,触屏/触笔/鼠标一致;
 ///   Tauri 内置 `data-tauri-drag-region` 只监听 `mousedown`,触屏拖不动(上游 tauri#4746 仍未修)。
 #[cfg(any(target_os = "windows", test))]
-const WEBVIEW2_ENABLED_FEATURES: &[&str] = &["WebGPU", "msWebView2EnableDraggableRegions"];
+const WEBVIEW2_ENABLED_FEATURES: &[&str] = &["msWebView2EnableDraggableRegions"];
 
 /// 把应用依赖的 Chromium 开关并入已有的浏览器参数串,保留其中全部参数。
 ///
 /// `--enable-features` 在 Chromium 命令行里重复出现时只有最后一个生效,所以不能再追加一个,
-/// 必须并进已有列表;`--enable-unsafe-webgpu` 是独立开关,缺了才补。
+/// 必须并进已有列表,避免覆盖用户已经开启的特性。
 #[cfg(any(target_os = "windows", test))]
 fn merge_webview2_browser_args(existing: &str) -> String {
     const ENABLE_FEATURES: &str = "--enable-features=";
-    const UNSAFE_WEBGPU: &str = "--enable-unsafe-webgpu";
-
     let args: Vec<&str> = existing.split_whitespace().collect();
     let mut features: Vec<&str> = args
         .iter()
@@ -105,9 +102,6 @@ fn merge_webview2_browser_args(existing: &str) -> String {
         }
     }
     merged.extend(enable_features);
-    if !args.contains(&UNSAFE_WEBGPU) {
-        merged.push(UNSAFE_WEBGPU.to_string());
-    }
     merged.join(" ")
 }
 
@@ -551,7 +545,7 @@ mod tests {
     fn webview2_args_enable_required_features_from_scratch() {
         assert_eq!(
             merge_webview2_browser_args(""),
-            "--enable-features=WebGPU,msWebView2EnableDraggableRegions --enable-unsafe-webgpu"
+            "--enable-features=msWebView2EnableDraggableRegions"
         );
     }
 
@@ -559,16 +553,12 @@ mod tests {
     fn webview2_args_keep_user_args_and_merge_enable_features() {
         // Chromium 的 --enable-features 以最后一次出现为准:并入同一个列表,
         // 用户自己开的特性才不会被应用追加的那一个顶掉
-        let merged = merge_webview2_browser_args(
-            "--flag=1 --enable-features=Foo --enable-unsafe-webgpu --flag=2",
-        );
+        let merged = merge_webview2_browser_args("--flag=1 --enable-features=Foo --flag=2");
         assert_eq!(
             merged,
-            "--flag=1 --enable-features=Foo,WebGPU,msWebView2EnableDraggableRegions \
-             --enable-unsafe-webgpu --flag=2"
+            "--flag=1 --enable-features=Foo,msWebView2EnableDraggableRegions --flag=2"
         );
         assert_eq!(merged.matches("--enable-features").count(), 1);
-        assert_eq!(merged.matches("--enable-unsafe-webgpu").count(), 1);
     }
 
     #[test]

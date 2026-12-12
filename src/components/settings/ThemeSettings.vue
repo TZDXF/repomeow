@@ -2,7 +2,6 @@
 import { useI18n } from "vue-i18n";
 import { computed, onMounted, onUnmounted, ref, type Component } from "vue";
 import { Monitor, Moon, Sun } from "@lucide/vue";
-import { toast } from "vue-sonner";
 import { useSettingsStore, type ThemeMode, type ThemeSkin } from "@/stores/settings";
 
 import ThemeChoicePreview from "./ThemeChoicePreview.vue";
@@ -30,9 +29,6 @@ async function selectSkin(value: ThemeSkin) {
     return;
   }
   await store.setThemeSkin(value);
-  if (value === "glass-pro") {
-    toast.warning(t("settings.skin.glassProEnabledNotice"));
-  }
 }
 
 const OPTIONS: { value: ThemeMode; labelKey: string; descriptionKey: string; icon: Component }[] = [
@@ -78,11 +74,6 @@ const OPTIONS: { value: ThemeMode; labelKey: string; descriptionKey: string; ico
       value: "glassmorphism",
       labelKey: "settings.skin.glassmorphism",
       descriptionKey: "settings.skin.glassmorphismDesc",
-    },
-    {
-      value: "glass-pro",
-      labelKey: "settings.skin.glassPro",
-      descriptionKey: "settings.skin.glassProDesc",
     },
   ];
 </script>

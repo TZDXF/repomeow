@@ -420,12 +420,10 @@ describe("分段控件三态令牌(TZD-222)", () => {
 describe("分段控件统一规则作用域与线索", () => {
   const normalized = ruleCss.replace(/\s+/g, " ");
 
-  it("显式排除两种玻璃皮肤,玻璃继续走自己的 --tab-active-*", () => {
+  it("显式排除玻璃皮肤,玻璃继续走自己的 --tab-active-*", () => {
     // 皮肤只挂在 documentElement 上,所以作用域必须是 :root:not(...):
     // 裸 :not(:is(...)) 前缀会命中玻璃皮肤里的任意非玻璃祖先,反而漏进玻璃作用域。
-    expect(normalized).toMatch(
-      /:root:not\(:is\(\[data-theme="glassmorphism"\], \[data-theme="glass-pro"\]\)\)/,
-    );
+    expect(normalized).toMatch(/:root:not\(\[data-theme="glassmorphism"\]\)/);
     // 反向守卫:每条命中 .segmented-control 的规则都必须带玻璃排除作用域或 pixel 皮肤前缀,
     // 不允许出现「裸 .segmented-control」规则漏进玻璃皮肤。
     const scopedSelectors = rules(ruleCssCode)
@@ -434,7 +432,7 @@ describe("分段控件统一规则作用域与线索", () => {
     expect(scopedSelectors.length).toBeGreaterThan(0);
     for (const selector of scopedSelectors) {
       expect(selector, `规则缺少玻璃排除作用域: ${selector}`).toMatch(
-        /^(?::root:not\(:is\(\[data-theme="glassmorphism"\], \[data-theme="glass-pro"\]\)\)|:root\[data-theme="pixel"\]:not\(:is\(\[data-theme="glassmorphism"\], \[data-theme="glass-pro"\]\)\))(?:\.dark)?\s*\.segmented-control/,
+        /^(?::root:not\(\[data-theme="glassmorphism"\]\)|:root\[data-theme="pixel"\]:not\(\[data-theme="glassmorphism"\]\))(?:\.dark)?\s*\.segmented-control/,
       );
     }
     // 玻璃的激活态令牌与规则保持原样(本文件不得声明 --tab-active-*)
@@ -561,12 +559,12 @@ describe("分段控件统一规则作用域与线索", () => {
     expect(ruleCssCode).not.toMatch(/#[0-9a-f]{3,8}|rgba?\(|hsla?\(|oklch\(/i);
   });
 
-  it("在 style.css 里排在两个玻璃皮肤文件之后导入", () => {
+  it("在 style.css 里排在玻璃皮肤文件之后导入", () => {
     const imports = [...styleCss.matchAll(/@import "(?<path>\.\/styles\/[^"]+)";/g)].map(
       ({ groups }) => groups!.path!,
     );
     expect(imports.indexOf("./styles/segmented-control.css"), "缺少或错位 @import").toBeGreaterThan(
-      imports.indexOf("./styles/glass-pro.css"),
+      imports.indexOf("./styles/glassmorphism.css"),
     );
   });
 });

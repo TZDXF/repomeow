@@ -2,16 +2,15 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 // 回归守卫(node 环境无法做真实渲染,但可以从主题令牌解析出实际生效的填充/文字色):
-// 玻璃拟态 / 玻璃拟态 Pro 下 bg-accent(白 14% / 薰衣草 18%)与未选中底几乎同价,
+// 玻璃拟态下 bg-accent(白 14% / 薰衣草 18%)与未选中底几乎同价,
 // 标题栏项目 tab、终端页签、资源库 tab、分段控件选中项都看不出当前项,激活态改用
 // --tab-active-* 主题令牌标记。这里锁住四件事:
-// 1) 令牌亮/暗各有一套,且落在两种玻璃皮肤作用域内;
+// 1) 令牌亮/暗各有一套,且落在玻璃皮肤作用域内;
 // 2) 统一激活规则同时覆盖 ARIA 页签、分段控件与 data-tab-active 挂点;
-// 3) 两种主题 × 亮/暗四种组合,普通态与悬停态的「文字 vs 填充」对比度均 ≥ 4.5:1;
+// 3) 亮/暗两种组合,普通态与悬停态的「文字 vs 填充」对比度均 ≥ 4.5:1;
 // 4) 悬停不换底:只加强描边环与内高光,否则对比度会被拉低(见下方注释);
 // 5) 键盘焦点环与选中态互不吞没:页签/分段控件共用一条 :focus-visible 规则,不再整段关掉描边。
-const glassCss = readFileSync(new URL("./glassmorphism.css", import.meta.url), "utf8"),
-  glassProCss = readFileSync(new URL("./glass-pro.css", import.meta.url), "utf8");
+const glassCss = readFileSync(new URL("./glassmorphism.css", import.meta.url), "utf8");
 
 const componentSources = {
   "标题栏 tab / 「更多」弹层": "./../components/common/TitleTabs.vue",
@@ -164,18 +163,10 @@ function resolve(
   throw new Error(`无法解析的颜色值: ${value}`);
 }
 
-/** 两套主题 × 亮/暗的生效令牌(glass-pro.css 在 glassmorphism.css 之后导入,覆盖前者) */
+/** 亮/暗模式的生效令牌 */
 const themeVars = {
   玻璃拟态亮: declarations(tokenBlocks(glassCss, '[data-theme="glassmorphism"]', false)),
   玻璃拟态暗: declarations(tokenBlocks(glassCss, '[data-theme="glassmorphism"]', true)),
-  "玻璃拟态 Pro 亮": declarations([
-    ...tokenBlocks(glassCss, '[data-theme="glass-pro"]', false),
-    ...tokenBlocks(glassProCss, '[data-theme="glass-pro"]', false),
-  ]),
-  "玻璃拟态 Pro 暗": declarations([
-    ...tokenBlocks(glassCss, '[data-theme="glass-pro"]', true),
-    ...tokenBlocks(glassProCss, '[data-theme="glass-pro"]', true),
-  ]),
 };
 
 const hoverRule = glassCss.slice(
@@ -205,11 +196,9 @@ describe("玻璃主题 Tab 激活态", () => {
     }
   });
 
-  it("激活规则限定在两种玻璃皮肤作用域,不改其他主题", () => {
+  it("激活规则限定在玻璃皮肤作用域,不改其他主题", () => {
     const block = glassCss.slice(glassCss.indexOf("/* Tab 激活态统一规则"));
-    expect(block).toMatch(
-      /:is\(\[data-theme="glassmorphism"\], \[data-theme="glass-pro"\]\)\s*:is\(/,
-    );
+    expect(block).toMatch(/\[data-theme="glassmorphism"\]\s*:is\(/);
     expect(block).toMatch(/\[role="tab"\]\[aria-selected="true"\]/);
     expect(block).toMatch(/\.segmented-control\s*>\s*:is\(\[aria-pressed="true"\]/);
     expect(block).toMatch(/\[data-tab-active\]/);
@@ -286,16 +275,6 @@ const focusVars = {
     ...tokenBlocks(glassCss, '[data-theme="glassmorphism"]', false),
     ...tokenBlocks(glassCss, '[data-theme="glassmorphism"]', true),
   ]),
-  "玻璃拟态 Pro 亮": declarations([
-    ...tokenBlocks(glassCss, '[data-theme="glass-pro"]', false),
-    ...tokenBlocks(glassProCss, '[data-theme="glass-pro"]', false),
-  ]),
-  "玻璃拟态 Pro 暗": declarations([
-    ...tokenBlocks(glassCss, '[data-theme="glass-pro"]', false),
-    ...tokenBlocks(glassCss, '[data-theme="glass-pro"]', true),
-    ...tokenBlocks(glassProCss, '[data-theme="glass-pro"]', false),
-    ...tokenBlocks(glassProCss, '[data-theme="glass-pro"]', true),
-  ]),
 };
 
 /** 去掉注释后按块抽规则,避免注释里的选择器文本/花括号干扰匹配 */
@@ -307,7 +286,7 @@ function rules(css: string) {
 
 describe("玻璃主题页签/分段控件键盘焦点环", () => {
   it("玻璃作用域内共用一条 :focus-visible 规则,同时覆盖 ARIA 页签与分段控件", () => {
-    for (const css of [glassCss, glassProCss]) {
+    for (const css of [glassCss]) {
       // 旧实现在 .segmented-control 下按 role=tab 关掉了整条描边,焦点环因此不可见
       expect(css).not.toMatch(/outline:\s*none/);
       expect(css).not.toMatch(/outline-style:\s*none/);
@@ -317,10 +296,8 @@ describe("玻璃主题页签/分段控件键盘焦点环", () => {
       ({ selector }) => selector.includes(":focus-visible") && selector.includes('[role="tab"]'),
     );
     expect(rule, "缺少覆盖页签的 :focus-visible 规则").toBeTruthy();
-    // 皮肤作用域:只改两种玻璃皮肤,不波及 default / island / pixel
-    expect(rule!.selector).toMatch(
-      /^:is\([^)]*\[data-theme="glassmorphism"\][^)]*\[data-theme="glass-pro"\]\)/,
-    );
+    // 皮肤作用域:只改玻璃皮肤,不波及 default / island / pixel
+    expect(rule!.selector).toMatch(/^\[data-theme="glassmorphism"\]/);
     // 同一条规则既覆盖页签,也覆盖分段控件(含只有 data-active 的原生按钮)
     expect(rule!.selector).toMatch(/\.segmented-control\s*>\s*:is\(/);
     expect(rule!.selector).toMatch(/\[aria-pressed\]/);
