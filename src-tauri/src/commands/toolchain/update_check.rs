@@ -36,11 +36,7 @@ pub(super) fn check_toolchain_update_blocking(
     }
 }
 
-/// 先走第一通道,不适用(或失败)时退到远端发行元数据(`remote_latest`)。
-///
-/// 第一通道失败也退:**两条通道查的是同一个问题**(上游有没有比本地新的版本),
-/// 多一次机会;两边都失败才落 `check_failed`。第一通道给了结论(可更新/已最新)
-/// 就不再打远端 —— 包管理器知道得比版本号比较更多(比如 brew 已 pin、已 rebuild)。
+/// Homebrew 的发行进度可能落后于上游,有对应包时只报告 brew 能执行的更新。
 fn detect_update_state(tool: &str, current: Option<&str>, refresh: bool) -> Verdict {
     let exe = cli_hits_on_path(tool).into_iter().next();
     if tool != "brew" && exe.is_none() {
@@ -48,6 +44,12 @@ fn detect_update_state(tool: &str, current: Option<&str>, refresh: bool) -> Verd
         return Verdict::NoChannel;
     }
     let source = exe.as_deref().map(classify_source);
+    #[cfg(not(windows))]
+    if source.as_deref() == Some("brew") {
+        if let Some(verdict) = brew_verdict(tool, brew_check) {
+            return verdict;
+        }
+    }
     let primary = primary_verdict(tool, exe.as_deref(), source.as_deref());
     match primary {
         Verdict::UpToDate | Verdict::Available(_) => primary,
@@ -66,7 +68,6 @@ fn primary_verdict(tool: &str, exe: Option<&Path>, source: Option<&str>) -> Verd
         "rustup" | "rustc" | "cargo" => rustup_check(tool),
         // uv:包管理器安装的走包管理器检测,独立安装(安装脚本)的用自带 dry-run 预检
         "uv" if source == Some("winget") => winget_check("astral-sh.uv"),
-        "uv" if source == Some("brew") => brew_check(&["outdated", "--verbose", "uv"]),
         "uv" => match exe {
             Some(exe) => uv_self_check(exe),
             None => Verdict::NoChannel,
@@ -78,14 +79,6 @@ fn primary_verdict(tool: &str, exe: Option<&Path>, source: Option<&str>) -> Verd
         _ => {
             if cfg!(windows) {
                 winget_id(tool).map_or(Verdict::NoChannel, |id| winget_check(&id))
-            } else if source == Some("brew") {
-                match tool {
-                    "nvm" | "fnm" | "git" | "gh" | "go" => {
-                        brew_check(&["outdated", "--verbose", tool])
-                    }
-                    "dotnet" => brew_check(&["outdated", "--verbose", "--cask", "dotnet-sdk"]),
-                    _ => Verdict::NoChannel,
-                }
             } else {
                 // 非包管理器来源(安装脚本 / pkg / CLT):交给远端元数据通道
                 Verdict::NoChannel
@@ -145,8 +138,7 @@ fn winget_check(winget_id: &str) -> Verdict {
         "--disable-interactivity",
         "--accept-source-agreements",
     ];
-    let Some((_, output)) =
-        run_with_timeout_in(Path::new("winget"), &args, REMOTE_CHECK_TIMEOUT)
+    let Some((_, output)) = run_with_timeout_in(Path::new("winget"), &args, REMOTE_CHECK_TIMEOUT)
     else {
         return Verdict::Failed;
     };
@@ -263,35 +255,39 @@ pub(super) fn parse_uv_self_update_dry_run(output: &str) -> (ToolchainUpdateStat
 /// 沿用旧的「必须成功才算」会把「有更新」全判成失败。改为先看输出:
 /// 输出空 + 成功 = 已最新,输出空 + 失败 = 检测失败。
 ///
-/// 已知前提(质量工程师复验的建议 1,本轮不做交叉校验):这条通道读的是 brew
-/// 自己的 catalog 元数据。`HOMEBREW_NO_AUTO_UPDATE=1` 或被节流的机器上,陈旧
-/// 元数据可能给出假的「已最新」;要彻底消除得对 brew 来源的「已最新」再用发行
-/// tag 交叉校验,属于后续项。
-fn brew_check(args: &[&str]) -> Verdict {
-    #[cfg(windows)]
-    {
-        let _ = args;
-        Verdict::NoChannel
-    }
-    #[cfg(not(windows))]
-    {
-        let Some((ok, output)) =
-            run_with_timeout_in(Path::new("brew"), args, REMOTE_CHECK_TIMEOUT)
-        else {
-            return Verdict::Failed;
-        };
-        parse_brew_outdated(&output, ok)
+/// 未映射的工具仍可走其他通道;已映射的工具即便检测失败也不能回退到上游。
+#[cfg(not(windows))]
+fn brew_verdict(tool: &str, check: impl FnOnce(&[&str]) -> Verdict) -> Option<Verdict> {
+    match tool {
+        "uv" | "nvm" | "fnm" | "git" | "gh" | "go" => Some(check(&["outdated", "--verbose", tool])),
+        "dotnet" => Some(check(&["outdated", "--verbose", "--cask", "dotnet-sdk"])),
+        _ => None,
     }
 }
 
-/// `brew outdated --verbose` 输出解析(纯函数,单测可钉住三种路径)。
-///
-/// **门控必须与调用点一致**:本函数只被 `brew_check` 的 `#[cfg(not(windows))]`
-/// 分支调用(Windows 上 `brew_check` 恒回 `NoChannel`),所以这里也必须是
-/// `not(windows)` —— 否则 Windows 目标下它没有任何调用点,CI 的
-/// `clippy --all-targets -- -D warnings` 会以 dead_code 拒绝编译(实测 head
-/// 7b049146 的 CI 就是这样红的)。不要用 `#[allow(dead_code)]` 压掉:
-/// 那会把「单平台死代码」这类门控不对称问题一起藏起来。
+#[cfg(not(windows))]
+fn brew_check(args: &[&str]) -> Verdict {
+    // 从 Dock 启动时进程 PATH 不一定包含 Homebrew。
+    let Some(brew) = super::detect::brew_hit() else {
+        return Verdict::Failed;
+    };
+    let Some((ok, output)) = run_with_timeout_in(&brew, args, REMOTE_CHECK_TIMEOUT) else {
+        return Verdict::Failed;
+    };
+    parse_brew_outdated(&output, ok)
+}
+
+#[cfg(all(test, not(windows)))]
+#[test]
+fn brew_gh_failure_is_not_an_invitation_to_check_github() {
+    let result = brew_verdict("gh", |args| {
+        assert_eq!(args, ["outdated", "--verbose", "gh"]);
+        Verdict::Failed
+    });
+    assert_eq!(result, Some(Verdict::Failed));
+    assert_eq!(brew_verdict("brew", |_| unreachable!()), None);
+}
+
 #[cfg(not(windows))]
 pub(super) fn parse_brew_outdated(output: &str, ok: bool) -> Verdict {
     for line in output.lines() {
