@@ -179,7 +179,7 @@ defineExpose({ scrollToRow });
 
     <div
       ref="dividerEl"
-      class="relative w-5 shrink-0 cursor-col-resize select-none transition-colors hover:bg-primary/40"
+      class="relative w-5 shrink-0 cursor-col-resize touch-none select-none transition-colors hover:bg-primary/40"
       @pointerdown="startSplitResize"
     >
       <svg class="pointer-events-none absolute inset-0 h-full w-full">

@@ -1,4 +1,8 @@
 fn main() {
+    #[cfg(target_os = "macos")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        build_titlebar();
+    }
     // 应用清单(bin 与 lib 单元测试二进制需要同一份 comctl32 v6 声明,
     // 见 windows/app.manifest 注释)统一由下方链接参数嵌入,
     // 因此关闭 tauri-build 自带的清单嵌入,避免资源重复(CVT1100/LNK1123)。
@@ -18,4 +22,52 @@ fn main() {
         println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
         println!("cargo:rustc-link-arg=/MANIFESTINPUT:{}", manifest.display());
     }
+}
+
+#[cfg(target_os = "macos")]
+fn build_titlebar() {
+    use std::{env, path::PathBuf, process::Command};
+    let source = "src/commands/titlebar_touch.swift";
+    println!("cargo:rerun-if-changed={source}");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        other => panic!("unsupported macOS architecture: {other}"),
+    };
+    let mut swift = Command::new("xcrun");
+    swift
+        .args([
+            "swiftc",
+            "-parse-as-library",
+            "-emit-library",
+            "-static",
+            "-target",
+        ])
+        .arg(format!("{arch}-apple-macosx11.0"));
+    if env::var("PROFILE").as_deref() == Ok("release") {
+        swift.arg("-O");
+    }
+    assert!(swift
+        .arg(source)
+        .arg("-o")
+        .arg(out.join("libtitlebar_touch.a"))
+        .status()
+        .expect("xcrun swiftc")
+        .success());
+    let swiftc = Command::new("xcrun")
+        .args(["--find", "swiftc"])
+        .output()
+        .unwrap();
+    let compiler = PathBuf::from(String::from_utf8(swiftc.stdout).unwrap().trim());
+    let runtime = compiler
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("lib/swift/macosx");
+    println!("cargo:rustc-link-search=native={}", runtime.display());
+    println!("cargo:rustc-link-search=native=/usr/lib/swift");
+    println!("cargo:rustc-link-search=native={}", out.display());
+    println!("cargo:rustc-link-lib=static=titlebar_touch");
 }

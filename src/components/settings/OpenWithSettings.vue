@@ -168,7 +168,10 @@ const customById = computed(
         class="flex items-center gap-3 rounded-lg border px-3 py-2.5 transition-colors hover:bg-accent"
         :class="store.defaultOpenWith === option.id && 'border-primary'"
       >
-        <GripVertical class="drag-handle h-4 w-4 shrink-0 cursor-grab text-muted-foreground" />
+        <!-- 把手 touch-none 让触屏也能拖动排序;负外边距抵消内边距,可点区域放大而占位不变 -->
+        <GripVertical
+          class="drag-handle -m-1.5 h-4 w-4 shrink-0 cursor-grab touch-none p-1.5 text-muted-foreground"
+        />
         <button
           type="button"
           class="flex min-w-0 flex-1 items-center gap-3 text-left"

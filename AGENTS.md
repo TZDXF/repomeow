@@ -64,7 +64,8 @@ src/                    Vue 3 前端(<script setup> SFC)
   lib/                  前端工具库,单测与源文件同目录(*.test.ts)。要点:
                         tauri.ts(cmd<T> 前后端桥 + 错误码处理)、path.ts(路径归一化)、
                         format.ts(日期格式化,勿散写 toLocaleString)、
-                        utils.ts(cn / copyToClipboard / debounce 带 cancel)
+                        utils.ts(cn / copyToClipboard / debounce 带 cancel)、
+                        touch-input.ts(触屏输入识别 + macOS 触摸拖窗,不依赖 Tauri API)
   router/               Vue Router
 src-tauri/src/
   lib.rs                插件注册、Db 初始化、invoke_handler 命令清单、setup(后台任务)
@@ -107,3 +108,10 @@ scripts/                release/(发布流程)
 10. **i18n**:词条改动需同步 zh-CN 与 en-US,`src/i18n/locales/locales.test.ts` 校验键对齐。
 11. **错误处理**:Rust 错误经 `error.rs` 序列化为 `{ code, message }` 传前端;前端 `lib/tauri.ts` 对部分笼统错误码追加展示 message,新增错误码需在 Rust 错误枚举、前端处理与 i18n 文案三处同步。
 12. **oxlint 配置**:correctness / suspicious / perf 为 error,style 为 warn;忽略 `dist/`、`node_modules/`、`src-tauri/`、`scripts/`。`pnpm lint` 以零 warning 为门禁;`one-var` 关闭以保留独立声明及初始化顺序,`max-params` 上限为 6;生成的 `components/ui/` 不手改,其可选 props 与无类型 ref 规则在配置中豁免。
+13. **触屏适配**:修改标题栏或输入处理前阅读 [触屏与自定义标题栏](docs/touch-titlebar.md)。
+    - **macOS**:主窗口在支持直接触摸的 Mac 上通过 `TitleTabs.vue` 同步空白区，`titlebar_touch.swift` 的 `WindowDragGesture` 负责系统拖窗，双击单独识别。不要用逐帧 `setFrame` 或 JS 定位替代系统会话。`lib/touch-input.ts` 仅在未被原生层接收的区域处理触摸拖窗；定位权限限定在 `capabilities/macos-titlebar.json`。
+    - **Windows**:标题栏空白区同时保留 `data-tauri-drag-region` 和 `app-drag-region`，交互容器标 `app-no-drag`。不注册 macOS 手势层，不开启 JS 窗口定位。
+    - **首次点击**:`commands/window.rs::prepare_webview`(挂在 `on_page_load`,对每个 WebView 生效)在接了触摸屏的 Mac 上把 WebView 的 `acceptsFirstMouse:` 换成一律接受,没有触摸屏的 Mac 保持系统惯例。`tauri.conf.json` 创建的窗口设不了 `accept_first_mouse`,只能运行期替换;它依赖 wry 重写了该方法,升级 Tauri/wry 后看 `macos_first_mouse` 的单测是否还对得上。
+    - **WebView2 启动参数**:统一改 `lib.rs::merge_webview2_browser_args`(经环境变量注入,对主窗口和托盘弹窗一致生效——两者共用数据目录,参数不同会创建失败),不要写进 `tauri.conf.json` 的 `additionalBrowserArgs`。`--enable-features` 在 Chromium 里只有最后一个生效,新特性并入同一个列表。
+    - **悬停才出现的操作**:沿用 `group-hover:opacity-100` / `group-hover:inline-flex` / `group-hover:pointer-events-auto` 三种类名。`lib/touch-input.ts` 在触摸期间给 `<html>` 加 `data-pointer="touch"`,`style.css` 据此让它们常驻;换成别的写法(`v-if` 悬停态、其他显示类名)不会自动适配触屏。
+    - **指针拖动**:拖拽手柄与可排序项带 `touch-none`(否则触屏上被滚动手势抢走并发 `pointercancel`),拖动期间在 `window` 上同时监听 `pointercancel` 收尾。`lib/touch-input.ts` 的 `isTauriDragStart` / `isDragRegion` / `inDragArea` 逐项对照 Tauri 注入的 `drag.js`,升级 Tauri 后需核对。

@@ -110,7 +110,8 @@ url = "2"
 # NSEvent::doubleClickInterval 需要该 crate 的 NSEvent feature;
 # tauri 自身已按 macos 目标引入同版本 objc2-app-kit,这里不额外增加编译产物。
 # 界面缩放时把系统交通灯按标题栏中线重新定位(commands/window.rs)要读 NSWindow /
-# NSView / NSButton,故一并打开对应 feature(同一 crate 版本,feature 取并集)。
+# NSView / NSButton,判断是否接了触摸屏要读 NSScreen,故一并打开对应 feature
+# (同一 crate 版本,feature 取并集)。
 [target.'cfg(target_os = "macos")'.dependencies]
 # Retained(NSWindow 的持有型指针)来自 objc2 本身,tauri/wry 已引入同版本,这里显式声明
 # 才能在 commands/window.rs 里直接用(与 objc2-app-kit 必须同一版本,否则类型不通用)。
@@ -121,6 +122,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = [
   "NSButton",
   "NSControl",
   "NSResponder",
+  "NSScreen",
   "NSView",
   "NSWindow",
 ] }

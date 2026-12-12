@@ -60,6 +60,18 @@ pub fn sync_macos_traffic_lights(window: tauri::WebviewWindow, height: f64) -> A
     Ok(())
 }
 
+/// 让 WebView 接受「非 key 窗口上的第一次点击」,触屏上点一下即生效。
+///
+/// 每个页面开始加载时调用;macOS 之外是空操作。
+pub fn prepare_webview(webview: &tauri::Webview<tauri::Wry>) {
+    #[cfg(target_os = "macos")]
+    macos_first_mouse::install(webview);
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = webview;
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos_traffic_lights {
     use objc2::rc::Retained;
@@ -144,4 +156,258 @@ mod macos_traffic_lights {
             button.setFrameOrigin(rect.origin);
         }
     }
+}
+
+/// macOS:窗口不是 key window 时,落在它上面的点击会先被问一句 `acceptsFirstMouse:`;
+/// 视图回答 NO,就只把窗口激活,不再向页面派发任何事件。wry 的实现固定返回构建属性
+/// `accept_first_mouse`(默认 false),Tauri 只在 `WebviewWindowBuilder` 上暴露这个属性,
+/// 由 `tauri.conf.json` 创建的主窗口没有对应的配置项可设。
+///
+/// 实测(macOS 27.3 + 触摸屏):窗口未激活时手指点一下,`acceptsFirstMouse:` 被问 22 次、
+/// 全部回答 NO,页面收不到任何事件;窗口激活之后同一根手指点一下就正常触发 click。
+/// 这就是「从别的应用切回来,第一下不算点击」。
+///
+/// 这里在 WebView 就绪后把它所属的类上该方法的实现换掉。语义比 `accept_first_mouse(true)`
+/// 收窄一档:只有接了触摸屏才一律接受——触屏上没有「先点一下聚焦」的习惯;没有触摸屏的
+/// Mac 保持系统惯例,第一下点击只激活窗口。
+///
+/// 该选择子与签名是 AppKit 的公开约定,不随 wry 版本变化;若将来类上找不到这个方法,
+/// `install` 静默不生效(退回现状,不会更糟)。
+#[cfg(target_os = "macos")]
+mod macos_first_mouse {
+    use objc2::runtime::{AnyObject, Bool, Imp, Sel};
+    use objc2::{available, msg_send, sel, MainThreadMarker};
+    use objc2_app_kit::NSScreen;
+    use tauri::{Webview, Wry};
+
+    /// `-[NSView acceptsFirstMouse:]` 的实现签名:(self, 选择子, 事件) → ObjC 的 `BOOL`
+    type AcceptsFirstMouse =
+        unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject) -> Bool;
+
+    unsafe extern "C-unwind" fn accepts_first_mouse(
+        _this: *mut AnyObject,
+        _selector: Sel,
+        _event: *mut AnyObject,
+    ) -> Bool {
+        Bool::new(has_touch_screen())
+    }
+
+    /// 是否有屏幕支持直接触摸。`NSScreen.touchCapabilities` 是 macOS 27 才有的 API,
+    /// 之前的系统没有直触,按「没有触摸屏」处理。
+    pub(super) fn has_touch_screen() -> bool {
+        let Some(main_thread) = MainThreadMarker::new() else {
+            return false;
+        };
+        if !available!(macos = 27.0) {
+            return false;
+        }
+        NSScreen::screens(main_thread).iter().any(|screen| {
+            // NSScreenTouchCapabilitiesMultiTouch = 1 << 0;没有触摸能力为 0
+            let capabilities: usize = unsafe { msg_send![&*screen, touchCapabilities] };
+            capabilities != 0
+        })
+    }
+
+    pub(super) fn install(webview: &Webview<Wry>) {
+        // 所有 WebView 共用同一个类,重复调用只是把实现再换成同一个函数
+        let _ = webview.with_webview(|platform| {
+            // SAFETY: 闭包在主线程执行,inner() 是本进程存活的 WKWebView 指针
+            let view = unsafe { &*platform.inner().cast::<AnyObject>() };
+            // SAFETY: view 在主线程上存活;两个函数指针等宽,accepts_first_mouse 符合
+            // AcceptsFirstMouse 的签名(调用方按 AppKit 约定传参)
+            unsafe {
+                replace(
+                    view,
+                    std::mem::transmute::<AcceptsFirstMouse, Imp>(accepts_first_mouse),
+                );
+            }
+        });
+    }
+
+    /// 把 `view` 所属的类上 `acceptsFirstMouse:` 的实现换成 `implementation`。
+    ///
+    /// # Safety
+    ///
+    /// `view` 必须是主线程上存活的对象,`implementation` 必须符合 [`AcceptsFirstMouse`] 的签名。
+    unsafe fn replace(view: &AnyObject, implementation: Imp) {
+        if let Some(method) = view.class().instance_method(sel!(acceptsFirstMouse:)) {
+            unsafe { method.set_implementation(implementation) };
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use objc2::define_class;
+        use objc2::runtime::NSObject;
+        use objc2::AnyThread;
+
+        define_class!(
+            #[unsafe(super(NSObject))]
+            #[thread_kind = AnyThread]
+            struct StubWebView;
+
+            impl StubWebView {
+                #[unsafe(method(acceptsFirstMouse:))]
+                fn accepts_first_mouse(&self, _event: Option<&AnyObject>) -> bool {
+                    false
+                }
+            }
+        );
+
+        unsafe extern "C-unwind" fn always_yes(
+            _this: *mut AnyObject,
+            _selector: Sel,
+            _event: *mut AnyObject,
+        ) -> Bool {
+            Bool::YES
+        }
+
+        fn accepts_first_mouse(view: &AnyObject) -> bool {
+            // SAFETY: 桩对象存活;acceptsFirstMouse: 接受任意事件参数(包括空)
+            unsafe { msg_send![view, acceptsFirstMouse: std::ptr::null::<AnyObject>()] }
+        }
+
+        #[test]
+        fn replaces_accepts_first_mouse_on_the_webview_class() {
+            // SAFETY: 调用 NSObject 的 init,语义与 objc2 文档里定义类的构造方式一致
+            let stub: objc2::rc::Retained<StubWebView> =
+                unsafe { msg_send![super(StubWebView::alloc().set_ivars(())), init] };
+            let view: &AnyObject = &stub;
+            assert!(!accepts_first_mouse(view));
+
+            // SAFETY: 桩对象存活;两个函数指针等宽,always_yes 符合 AcceptsFirstMouse 的签名
+            unsafe {
+                replace(
+                    view,
+                    std::mem::transmute::<AcceptsFirstMouse, Imp>(always_yes),
+                );
+            }
+            assert!(accepts_first_mouse(view));
+        }
+    }
+}
+
+/// 自绘标题栏的缩放不进入全屏 Space。返回还原后的宽度，供触摸拖窗同步计算抓取点。
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn macos_titlebar_zoom(
+    window: tauri::WebviewWindow,
+    restore_only: bool,
+) -> AppResult<Option<f64>> {
+    if window.label() != "main" || objc2::MainThreadMarker::new().is_none() {
+        return Ok(None);
+    }
+    let Ok(ptr) = window.ns_window() else {
+        return Ok(None);
+    };
+    // SAFETY: 指针来自主线程上存活的窗口。
+    Ok(unsafe { zoom_frame(ptr, restore_only) })
+}
+
+#[cfg(target_os = "macos")]
+unsafe fn zoom_frame(ptr: *mut std::ffi::c_void, restore_only: bool) -> Option<f64> {
+    use objc2::rc::Retained;
+    use objc2_app_kit::{NSWindow, NSWindowStyleMask};
+    use std::cell::Cell;
+    // 只服务主窗口。保存 AppKit 全局坐标，不和 WebView 的屏幕坐标混算。
+    thread_local! {
+        static NORMAL: Cell<Option<[f64;4]>> = const { Cell::new(None) };
+    }
+    // SAFETY: 已确认当前处于主线程，且从存活的 Tauri 窗口获取指针。
+    let Some(win) = (unsafe { Retained::retain(ptr.cast::<NSWindow>()) }) else {
+        return None;
+    };
+    if win.styleMask().contains(NSWindowStyleMask::FullScreen) {
+        return None;
+    }
+    let Some(screen) = win.screen() else {
+        return None;
+    };
+    let bounds = screen.visibleFrame();
+    let mut frame = win.frame();
+    let filled = (frame.size.width - bounds.size.width).abs() < 2.
+        && (frame.size.height - bounds.size.height).abs() < 2.;
+    if filled || win.isZoomed() {
+        if let Some([x, y, w, h]) = NORMAL.take() {
+            frame.size.width = w.min(bounds.size.width);
+            frame.size.height = h.min(bounds.size.height);
+            frame.origin.x = x.clamp(
+                bounds.origin.x,
+                bounds.origin.x + (bounds.size.width - frame.size.width),
+            );
+            frame.origin.y = y.clamp(
+                bounds.origin.y,
+                bounds.origin.y + (bounds.size.height - frame.size.height),
+            );
+            win.setFrame_display(frame, true);
+        } else {
+            if win.isZoomed() {
+                win.zoom(None);
+            }
+            if win.frame().size == frame.size {
+                frame.size.width = (bounds.size.width * 0.8)
+                    .max(win.minSize().width)
+                    .min(bounds.size.width);
+                frame.size.height = (bounds.size.height * 0.8)
+                    .max(win.minSize().height)
+                    .min(bounds.size.height);
+                frame.origin.x = bounds.origin.x + (bounds.size.width - frame.size.width) / 2.;
+                frame.origin.y = bounds.origin.y + (bounds.size.height - frame.size.height) / 2.;
+                win.setFrame_display(frame, true);
+            }
+        }
+        return Some(win.frame().size.width);
+    }
+    if !restore_only {
+        NORMAL.set(Some([
+            frame.origin.x,
+            frame.origin.y,
+            frame.size.width,
+            frame.size.height,
+        ]));
+        win.setFrame_display(bounds, true);
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+pub fn sync_titlebar_touch_region(
+    window: tauri::WebviewWindow,
+    left: f64,
+    right: f64,
+    height: f64,
+) -> AppResult<()> {
+    use std::ffi::c_void;
+    extern "C" {
+        fn rm_titlebar_region(
+            web: *mut c_void,
+            left: f64,
+            right: f64,
+            height: f64,
+            zoom: unsafe extern "C" fn(*mut c_void, bool),
+        );
+    }
+    unsafe extern "C" fn zoom(ptr: *mut c_void, restore_only: bool) {
+        // SAFETY: 仅由 AppKit 主线程上的手势回调传入所在窗口。
+        unsafe {
+            zoom_frame(ptr, restore_only);
+        }
+    }
+    if window.label() == "main"
+        && [left, right, height]
+            .iter()
+            .all(|n| (0.0..=1.0).contains(n))
+    {
+        let _ = window.with_webview(move |web| {
+            if macos_first_mouse::has_touch_screen() || height == 0.0 {
+                // SAFETY: with_webview 保证主线程，原生层不跨线程持有 WKWebView 指针。
+                unsafe {
+                    rm_titlebar_region(web.inner().cast(), left, right, height, zoom);
+                }
+            }
+        });
+    }
+    Ok(())
 }

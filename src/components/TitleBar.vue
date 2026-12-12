@@ -24,7 +24,7 @@ const { t } = useI18n(),
 let unlistenResize: UnlistenFn | undefined;
 
 // macOS 走系统原生装饰(tauri.macos.conf.json):交通灯由系统画在左上角,
-// 前端不再重复渲染窗口按钮,也不再自己处理双击缩放(见 lib/titlebar.ts)。
+// 此组件不重复渲染窗口按钮或处理 macOS 双击(见 docs/touch-titlebar.md)。
 // 左内边距按当前缩放倍率反算(macosLeadInsetPx),保证 tab 条不会被交通灯压住。
 const macOS = isMacOS(),
   layout = computed(() => resolveTitleBarLayout({ macOS, zoomPercent: settings.uiZoomPercent }));
@@ -53,7 +53,7 @@ function onUpdateClick() {
 }
 
 function onDragRegionDblClick(event: MouseEvent) {
-  // macOS 上双击缩放交给 Tauri 内置 drag.js(它在 mouseup 触发且可被鼠标移动取消),
+  // macOS 双击由原生手势层或 WebView 输入处理路径接管,
   // 这里再调一次 toggleMaximize 会与它互相抵消,等于双击失效。
   if (!layout.value.handleDragRegionDblClick) {
     return;

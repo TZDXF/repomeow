@@ -464,9 +464,12 @@ function startTreeResize(e: PointerEvent) {
     onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
     };
+  // 触屏拖动被系统取消时只有 pointercancel、没有 pointerup,不接住会一直挂着
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onUp);
 }
 
 onCliDataChanged(["file"], async () => {
@@ -517,7 +520,7 @@ onCliDataChanged(["file"], async () => {
 
       <!-- 拖拽条 -->
       <div
-        class="w-1.5 shrink-0 cursor-col-resize transition-colors hover:bg-primary/50"
+        class="w-1.5 shrink-0 cursor-col-resize touch-none transition-colors hover:bg-primary/50"
         @pointerdown="startTreeResize"
       />
 

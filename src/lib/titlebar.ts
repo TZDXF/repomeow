@@ -9,7 +9,7 @@
  *   绘制红黄绿交通灯;前端标题栏只保留业务控件(tab 条、报告/设置/更新入口)。
  *
  * 因此 macOS 上前端需要:(1) 让出交通灯占用的左侧空间;(2) 不再渲染自绘窗口按钮;
- * (3) 不自己处理双击缩放(见下)。
+ * (3) TitleBar 组件不重复处理双击缩放(见下)。
  *
  * 注意 `app.windows` 是数组,平台覆盖文件按 JSON Merge Patch(RFC 7396)整体替换数组元素,
  * 所以 `tauri.macos.conf.json` 里重述了尺寸等公共键;改动主配置的窗口尺寸时要同步这一份。
@@ -119,8 +119,7 @@ export function resolveTitleBarLayout({
   return {
     // 交通灯已由系统绘制;自绘按钮会与它们重复,且「红点在左、关闭在右」不符合 macOS 习惯
     showWindowControls: false,
-    // Tauri 内置的 drag.js 在 macOS 上改为 mouseup 触发 internal_toggle_maximize
-    // (鼠标移出拖拽区可取消,与系统行为一致);前端再调一次 toggleMaximize 会互相抵消
+    // 原生手势层或 WebView 输入路径已处理 macOS 双击，组件再次切换会互相抵消
     handleDragRegionDblClick: false,
     leadInsetPx: macosLeadInsetPx(zoomPercent),
   };

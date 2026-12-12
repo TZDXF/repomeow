@@ -111,7 +111,7 @@ function tagName(refName: string) {
     <div class="relative flex h-full items-center px-2" :style="{ width: `${graphColWidth}px` }">
       {{ t("git.graph.columns.graph") }}
       <span
-        class="absolute top-0 right-0 z-10 h-full w-1.5 translate-x-1/2 cursor-col-resize transition-colors hover:bg-primary/50"
+        class="absolute top-0 right-0 z-10 h-full w-1.5 translate-x-1/2 cursor-col-resize touch-none transition-colors hover:bg-primary/50"
         @pointerdown="emit('startColResize', 'graph', $event)"
       />
     </div>
@@ -121,7 +121,7 @@ function tagName(refName: string) {
     >
       {{ t("git.graph.columns.description") }}
       <span
-        class="absolute top-0 right-0 z-10 h-full w-1.5 translate-x-1/2 cursor-col-resize transition-colors hover:bg-primary/50"
+        class="absolute top-0 right-0 z-10 h-full w-1.5 translate-x-1/2 cursor-col-resize touch-none transition-colors hover:bg-primary/50"
         @pointerdown="emit('startColResize', 'desc', $event)"
         @dblclick="emit('resetDescWidth')"
       />
@@ -132,7 +132,7 @@ function tagName(refName: string) {
     >
       {{ t("git.graph.columns.author") }}
       <span
-        class="absolute top-0 right-0 z-10 h-full w-1.5 translate-x-1/2 cursor-col-resize transition-colors hover:bg-primary/50"
+        class="absolute top-0 right-0 z-10 h-full w-1.5 translate-x-1/2 cursor-col-resize touch-none transition-colors hover:bg-primary/50"
         @pointerdown="emit('startColResize', 'author', $event)"
       />
     </div>
@@ -142,7 +142,7 @@ function tagName(refName: string) {
     >
       {{ t("git.graph.columns.commit") }}
       <span
-        class="absolute top-0 right-0 z-10 h-full w-1.5 translate-x-1/2 cursor-col-resize transition-colors hover:bg-primary/50"
+        class="absolute top-0 right-0 z-10 h-full w-1.5 translate-x-1/2 cursor-col-resize touch-none transition-colors hover:bg-primary/50"
         @pointerdown="emit('startColResize', 'commit', $event)"
       />
     </div>
@@ -152,7 +152,7 @@ function tagName(refName: string) {
     >
       {{ t("git.graph.columns.date") }}
       <span
-        class="absolute top-0 right-0 z-10 h-full w-1.5 translate-x-1/2 cursor-col-resize transition-colors hover:bg-primary/50"
+        class="absolute top-0 right-0 z-10 h-full w-1.5 translate-x-1/2 cursor-col-resize touch-none transition-colors hover:bg-primary/50"
         @pointerdown="emit('startColResize', 'date', $event)"
       />
     </div>

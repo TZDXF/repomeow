@@ -530,7 +530,7 @@ function tagName(refName: string) {
         <template v-if="detailOpen">
           <div class="relative w-0 shrink-0">
             <div
-              class="absolute inset-y-0 left-0 z-10 w-1.5 -translate-x-1/2 cursor-col-resize transition-colors hover:bg-primary/50"
+              class="absolute inset-y-0 left-0 z-10 w-1.5 -translate-x-1/2 cursor-col-resize touch-none transition-colors hover:bg-primary/50"
               @pointerdown="startDetailResize"
             />
           </div>

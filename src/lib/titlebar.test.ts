@@ -40,7 +40,7 @@ describe("标题栏布局决策", () => {
     expect(layout.leadInsetPx).toBe(MACOS_TRAFFIC_LIGHT_INSET_PX);
   });
 
-  it("macOS 双击缩放交给 Tauri 内置 drag.js,前端不再重复调用", () => {
+  it("macOS 双击缩放由输入层处理，TitleBar 不重复调用", () => {
     expect(resolveTitleBarLayout({ macOS: true }).handleDragRegionDblClick).toBe(false);
   });
 

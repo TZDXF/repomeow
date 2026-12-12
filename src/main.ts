@@ -1,3 +1,5 @@
+import { cmd } from "@/lib/tauri";
+import { uiZoomFactor } from "@/lib/zoom";
 import { createApp } from "vue";
 import { createPinia } from "pinia";
 import App from "./App.vue";
@@ -5,7 +7,10 @@ import { router } from "./router";
 import { i18n } from "./i18n";
 import { getEditorIcons } from "./lib/open-with";
 import { enableDeveloperMode } from "@/lib/developer-mode";
+import { installTouchInput, type TouchWindow } from "@/lib/touch-input";
+import { isMacOS } from "@/lib/platform";
 import { useSettingsStore } from "@/stores/settings";
+import { getCurrentWindow, LogicalPosition } from "@tauri-apps/api/window";
 import "@fontsource/nunito/400.css";
 import "@fontsource/nunito/600.css";
 import "@fontsource/nunito/700.css";
@@ -22,6 +27,65 @@ app.use(createPinia());
 app.use(router);
 app.use(i18n);
 app.mount("#app");
+
+// 触屏适配:跟踪当前指针输入方式(<html data-pointer="touch">),拦下触摸补发的 mousedown 对
+// Tauri 窗口拖动脚本的触发,并把拖拽区域上的触摸滑动变成拖动窗口;鼠标路径不受影响。
+// 拖窗只接 macOS:那边触摸滑动被模拟成一串 wheel 事件,没有别的入口;Windows 走 WebView2 的
+// 原生可拖拽区域(style.css 的 app-drag-region),再接一份会双重移动。
+installTouchInput(window, document.documentElement, {
+  window: isMacOS() ? touchWindow() : undefined,
+});
+
+function touchWindow(): TouchWindow {
+  const current = getCurrentWindow();
+  const zoom = (restoreOnly: boolean) => cmd<number | null>("macos_titlebar_zoom", { restoreOnly });
+  const settings = useSettingsStore();
+  const readFrame = () =>
+    Promise.all([
+      current.outerPosition(),
+      current.scaleFactor(),
+      current.isFullscreen(),
+      current.isMaximized(),
+    ]);
+  let pending: ReturnType<typeof readFrame> | undefined;
+  return {
+    // 只预读，不在落指时移动或还原窗口；轻点也可能不会发展为拖动。
+    prepare() {
+      const request = readFrame();
+      pending = request;
+      void request.catch(() => {
+        if (pending === request) {
+          pending = undefined;
+        }
+      });
+    },
+    async origin(press) {
+      const request = pending ?? readFrame();
+      pending = undefined;
+      const [position, scale, fullscreen, maximized] = await request;
+      if (fullscreen) {
+        return null;
+      }
+      const pointsPerCssPixel = uiZoomFactor(settings.uiZoomPercent);
+      let x = position.x / scale;
+      if (press && maximized) {
+        // 还原后保持原来的横向抓取比例，纵向仍抓住标题栏的同一点。
+        const fraction = press.x / window.innerWidth;
+        let width = await zoom(true).catch(() => null);
+        if (width === null) {
+          await current.unmaximize();
+          width = (await current.outerSize()).width / scale;
+        }
+        x += press.x * pointsPerCssPixel - fraction * width;
+      }
+      return { x, y: position.y / scale, pointsPerCssPixel };
+    },
+    toggleMaximize: async () => {
+      await zoom(false);
+    },
+    setPosition: (x, y) => current.setPosition(new LogicalPosition(x, y)),
+  };
+}
 
 // 应用启动即提前发起编辑器真实图标提取(fire-and-forget,结果走 open-with.ts 的模块级缓存)。
 // 否则 OpenWithIcon 挂载时才请求,会排在项目页数据请求之后、并争抢后端 DB 互斥锁,图标迟迟不出。

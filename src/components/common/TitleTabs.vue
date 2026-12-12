@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { isMacOS } from "@/lib/platform";
+import { cmd } from "@/lib/tauri";
+import { titlebarTouchRegion } from "@/lib/titlebar-touch-region";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
@@ -91,6 +94,29 @@ const stripRef = ref<HTMLElement | null>(null),
   trackRef = ref<HTMLElement | null>(null),
   overflow = ref(false);
 let resizeObserver: ResizeObserver | undefined;
+const nativeTitlebar = isMacOS();
+function syncTouchRegion() {
+  if (!nativeTitlebar) {
+    return;
+  }
+  const strip = stripRef.value,
+    track = trackRef.value;
+  if (!strip || !track) {
+    return;
+  }
+  const bounds = strip.getBoundingClientRect();
+  const region = titlebarTouchRegion(
+    nativeTitlebar,
+    window.innerWidth,
+    track.getBoundingClientRect().right,
+    bounds.right,
+    bounds.height,
+    overflow.value,
+  );
+  if (region) {
+    void cmd("sync_titlebar_touch_region", region).catch(console.error);
+  }
+}
 
 function measureOverflow() {
   const strip = stripRef.value;
@@ -98,6 +124,7 @@ function measureOverflow() {
     return;
   }
   overflow.value = strip.scrollWidth > strip.clientWidth + 1;
+  syncTouchRegion();
 }
 
 onMounted(() => {
@@ -111,7 +138,12 @@ onMounted(() => {
   measureOverflow();
 });
 
-onBeforeUnmount(() => resizeObserver?.disconnect());
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect();
+  if (nativeTitlebar) {
+    void cmd("sync_titlebar_touch_region", { left: 0, right: 0, height: 0 }).catch(console.error);
+  }
+});
 
 watch(
   () => tabsStore.openProjectIds.length,
@@ -133,19 +165,24 @@ function selectFromMore(id: number) {
     有后台任务时显示旋转指示),支持拖拽调整顺序;超宽时尾部出现「更多」按钮弹出完整列表。
     空白区域带 data-tauri-drag-region 可继续拖动窗口;
     交互元素 @mousedown.stop/@dblclick.stop 防止触发标题栏拖动与双击最大化。
+    触屏拖动窗口走 app-drag-region(WebView2 原生可拖拽区域,见 style.css):
+    app-region 会被所有后代继承,条内的交互容器(首页按钮、tab 轨道、「更多」)必须标 app-no-drag,
+    否则整块都点不了 —— 往条里加交互元素时要放进已标记的容器,或者自己带上 app-no-drag。
+    macOS 触屏优先走原生空白区，未覆盖时由 lib/touch-input.ts 处理触摸滑动,
+    所以 data-tauri-drag-region 必须留着:它同时是鼠标拖拽区和触摸拖拽区的判定依据。
   -->
   <div class="flex h-full min-w-0 flex-1 items-center">
     <div
       ref="stripRef"
       data-tauri-drag-region
       role="tablist"
-      class="tab-strip-scroll flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto pr-1"
+      class="app-drag-region tab-strip-scroll flex h-full min-w-0 flex-1 items-center gap-1 overflow-x-auto pr-1"
     >
       <button
         type="button"
         role="tab"
         :aria-selected="resolved.kind === 'home'"
-        class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        class="app-no-drag flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         :class="resolved.kind === 'home' ? 'bg-accent text-foreground' : 'bg-muted/70'"
         :title="t('titleBar.home')"
         @mousedown.stop
@@ -154,10 +191,12 @@ function selectFromMore(id: number) {
       >
         <Home class="h-4 w-4" />
       </button>
-      <div ref="trackRef" class="flex shrink-0 items-center">
+      <div ref="trackRef" class="app-no-drag flex shrink-0 items-center">
         <!-- 拖拽排序走 VueDraggable(与设置页打开方式、终端页签一致);首页图标固定第一位不在列表内。
              WebView2 下原生 HTML5 拖拽的 dragover 不可靠(拖拽影像可见但收不到事件,松手不重排),
-             与设置页一致用 forceFallback(pointer 事件驱动),fallback 挂到 body 避免被 tab 条 overflow 裁剪 -->
+             与设置页一致用 forceFallback(pointer 事件驱动),fallback 挂到 body 避免被 tab 条 overflow 裁剪。
+             tab 带 touch-none:触屏上手指拖动 tab 才不会被当成横向滚动而中断(pointercancel)。
+             macOS 27 上触摸拖动 tab 会被系统直接模拟成滚动(不产生鼠标拖动),拖拽排序仍需鼠标 -->
         <VueDraggable
           :model-value="tabsStore.openProjectIds"
           :animation="150"
@@ -174,7 +213,7 @@ function selectFromMore(id: number) {
               role="tab"
               :aria-selected="isProjectActive(id)"
               :tabindex="0"
-              class="group flex h-7 min-w-0 max-w-40 shrink-0 cursor-pointer items-center gap-1 rounded-md pr-1 pl-2.5 text-xs font-medium transition-colors"
+              class="group flex h-7 min-w-0 max-w-40 shrink-0 cursor-pointer touch-none items-center gap-1 rounded-md pr-1 pl-2.5 text-xs font-medium transition-colors"
               :class="
                 isProjectActive(id)
                   ? 'bg-accent text-foreground'
@@ -221,7 +260,7 @@ function selectFromMore(id: number) {
       <PopoverTrigger as-child>
         <button
           type="button"
-          class="ml-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          class="app-no-drag ml-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           :title="t('titleBar.moreTabs')"
           @mousedown.stop
           @dblclick.stop

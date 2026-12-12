@@ -62,24 +62,65 @@ pub(crate) fn runtime_data_root() -> std::path::PathBuf {
         .unwrap_or_default()
 }
 
+/// 追加到 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` 的 Chromium 特性开关。
+///
+/// - `WebGPU`:WebView2 默认不启用(与 Edge 浏览器策略不同),玻璃拟态 Pro 的 shaders 动态背景依赖它;
+/// - `msWebView2EnableDraggableRegions`:让 CSS `app-region`(前端 `app-drag-region` 类)生效。
+///   WebView2 在命中测试阶段把该区域按标题栏处理,窗口拖动交给系统移动循环,触屏/触笔/鼠标一致;
+///   Tauri 内置 `data-tauri-drag-region` 只监听 `mousedown`,触屏拖不动(上游 tauri#4746 仍未修)。
+#[cfg(any(target_os = "windows", test))]
+const WEBVIEW2_ENABLED_FEATURES: &[&str] = &["WebGPU", "msWebView2EnableDraggableRegions"];
+
+/// 把应用依赖的 Chromium 开关并入已有的浏览器参数串,保留其中全部参数。
+///
+/// `--enable-features` 在 Chromium 命令行里重复出现时只有最后一个生效,所以不能再追加一个,
+/// 必须并进已有列表;`--enable-unsafe-webgpu` 是独立开关,缺了才补。
+#[cfg(any(target_os = "windows", test))]
+fn merge_webview2_browser_args(existing: &str) -> String {
+    const ENABLE_FEATURES: &str = "--enable-features=";
+    const UNSAFE_WEBGPU: &str = "--enable-unsafe-webgpu";
+
+    let args: Vec<&str> = existing.split_whitespace().collect();
+    let mut features: Vec<&str> = args
+        .iter()
+        .filter_map(|arg| arg.strip_prefix(ENABLE_FEATURES))
+        .flat_map(|list| list.split(','))
+        .filter(|feature| !feature.is_empty())
+        .collect();
+    for feature in WEBVIEW2_ENABLED_FEATURES {
+        if !features.contains(feature) {
+            features.push(feature);
+        }
+    }
+    // 原位替换第一个 --enable-features(其余重复项丢弃),输出与输入顺序一致、可重复合并
+    let mut enable_features = Some(format!("{ENABLE_FEATURES}{}", features.join(",")));
+    let mut merged: Vec<String> = Vec::with_capacity(args.len() + 1);
+    for arg in &args {
+        if arg.starts_with(ENABLE_FEATURES) {
+            if let Some(features) = enable_features.take() {
+                merged.push(features);
+            }
+        } else {
+            merged.push((*arg).to_string());
+        }
+    }
+    merged.extend(enable_features);
+    if !args.contains(&UNSAFE_WEBGPU) {
+        merged.push(UNSAFE_WEBGPU.to_string());
+    }
+    merged.join(" ")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Windows WebView2 默认不启用 WebGPU(与 Edge 浏览器策略不同),
-    // 玻璃拟态 Pro 的 shaders 动态背景依赖它。WebView2 官方支持经环境变量
-    // 追加浏览器参数,必须在创建任何 WebView 之前设置;保留用户已有参数。
+    // WebView2 官方支持经环境变量追加浏览器参数,必须在创建任何 WebView 之前设置。
+    // 走环境变量而不是 tauri.conf.json 的 additionalBrowserArgs:主窗口与托盘迷你弹窗
+    // 共用数据目录,两者浏览器参数必须一致,环境变量对进程内所有 WebView 统一生效。
     #[cfg(target_os = "windows")]
     {
         const ARGS_KEY: &str = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS";
-        const WEBGPU_ARGS: &str = "--enable-features=WebGPU --enable-unsafe-webgpu";
         let existing = std::env::var(ARGS_KEY).unwrap_or_default();
-        if !existing.contains("--enable-unsafe-webgpu") {
-            let merged = if existing.is_empty() {
-                WEBGPU_ARGS.to_string()
-            } else {
-                format!("{existing} {WEBGPU_ARGS}")
-            };
-            std::env::set_var(ARGS_KEY, merged);
-        }
+        std::env::set_var(ARGS_KEY, merge_webview2_browser_args(&existing));
     }
     tauri::Builder::default()
         // 单实例:必须最先注册,第二次启动时聚焦已有窗口并退出新进程
@@ -163,6 +204,8 @@ pub fn run() {
 
             Ok(())
         })
+        // 每个页面开始加载时给 WebView 做平台适配:macOS 上让它接受非 key 窗口上的首次点击
+        .on_page_load(|webview, _| commands::window::prepare_webview(webview))
         .on_window_event(|window, event| match event {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 if window.label() == tray::TRAY_POPUP_LABEL {
@@ -268,6 +311,10 @@ pub fn run() {
             commands::window::hide_tray_popup,
             commands::window::toggle_devtools,
             commands::window::sync_macos_traffic_lights,
+            #[cfg(target_os = "macos")]
+            commands::window::macos_titlebar_zoom,
+            #[cfg(target_os = "macos")]
+            commands::window::sync_titlebar_touch_region,
             commands::cli::cli_install_builtin_skills,
             commands::cli::cli_get_path_status,
             commands::cli::cli_set_user_path,
@@ -493,5 +540,40 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
         _ => {
             let _ = app_handle;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::merge_webview2_browser_args;
+
+    #[test]
+    fn webview2_args_enable_required_features_from_scratch() {
+        assert_eq!(
+            merge_webview2_browser_args(""),
+            "--enable-features=WebGPU,msWebView2EnableDraggableRegions --enable-unsafe-webgpu"
+        );
+    }
+
+    #[test]
+    fn webview2_args_keep_user_args_and_merge_enable_features() {
+        // Chromium 的 --enable-features 以最后一次出现为准:并入同一个列表,
+        // 用户自己开的特性才不会被应用追加的那一个顶掉
+        let merged = merge_webview2_browser_args(
+            "--flag=1 --enable-features=Foo --enable-unsafe-webgpu --flag=2",
+        );
+        assert_eq!(
+            merged,
+            "--flag=1 --enable-features=Foo,WebGPU,msWebView2EnableDraggableRegions \
+             --enable-unsafe-webgpu --flag=2"
+        );
+        assert_eq!(merged.matches("--enable-features").count(), 1);
+        assert_eq!(merged.matches("--enable-unsafe-webgpu").count(), 1);
+    }
+
+    #[test]
+    fn webview2_args_merge_is_idempotent() {
+        let once = merge_webview2_browser_args("--enable-features=Foo");
+        assert_eq!(merge_webview2_browser_args(&once), once);
     }
 }

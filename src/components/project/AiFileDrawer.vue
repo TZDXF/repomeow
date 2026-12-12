@@ -94,11 +94,14 @@ function startDrawerResize(e: PointerEvent) {
     onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       drawerResizeCleanups = drawerResizeCleanups.filter((fn) => fn !== cleanup);
     },
     cleanup = onUp;
+  // 触屏拖动被系统取消时只有 pointercancel、没有 pointerup,不接住会一直挂着
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onUp);
   drawerResizeCleanups.push(cleanup);
 }
 /** 编辑中且内容有改动(用于 Esc 守卫与取消按钮) */

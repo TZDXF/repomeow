@@ -443,6 +443,16 @@
     height: 100%;
   }
 
+  /* ===== 触屏手势基线 ===== */
+  /* 页面不依赖双击缩放:关掉它就没有「等第二次点按再判定」的点击延迟;
+     点按反馈由各组件的 active/hover 态表达,不要系统自带的灰色闪块。
+     touch-action 不继承,且只沿「触点 → 最近的可滚动祖先」取交集,所以要落在 * 上;
+     需要独占手势的元素(拖拽手柄、可排序项)用 touch-none 工具类覆盖。 */
+  * {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
   body {
     @apply bg-background text-foreground;
     @apply font-sans;
@@ -564,6 +574,43 @@
 /* 托盘弹窗窗口:保持透明背景,透出系统级模糊。 */
 body.tray-popup-window {
   background: transparent;
+}
+
+/* ===== 触屏拖拽窗口(Windows / WebView2) =====
+   Tauri 的 data-tauri-drag-region 只监听 mousedown,触屏/触笔拖不动(上游 tauri#4746)。
+   lib.rs 开启 msWebView2EnableDraggableRegions 后,带 app-region: drag 的元素在系统命中测试
+   阶段就按标题栏处理:拖动、双击最大化走系统移动循环,触屏/触笔/鼠标行为一致。
+   - app-region 被所有后代继承:拖拽区域里的交互容器必须标 app-no-drag,否则整块都点不了;
+   - 只给真正的空白面加 app-drag-region,不要整条标题栏都加;
+   - WebKit 不识别该属性:macOS 上的触摸拖窗由 lib/touch-input.ts 把拖拽区域里的触摸滑动
+     (一串 wheel 事件)转成移动窗口,所以两套标记要同时带,缺一套就等于只在部分平台生效。 */
+.app-drag-region {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+
+/* ===== 触屏输入:悬停才出现的操作常驻 =====
+   touch-input.ts 在手指/触笔操作期间给 <html> 加 data-pointer="touch"(鼠标真正移动才撤掉:
+   触屏笔记本上鼠标与触摸并存;macOS 27 的触摸被模拟成鼠标事件,靠「按下位置不在鼠标指针处」识别)。触屏没有「悬停」,靠 group-hover 才浮现的操作要先点一下
+   「点出悬停态」、再点一下才生效,这里让它们在该期间常驻。
+   - 按类名匹配而不逐个组件改:新增的悬停浮现按钮自动适用;
+   - 放在 @layer 之外:不靠特指度就能压过 utilities 层的 opacity-0 / hidden / pointer-events-none;
+   - 「常驻占位、悬停才可点」的按钮同时放开指针事件,避免看得见点不了。 */
+[data-pointer="touch"] [class*="group-hover:opacity-100"] {
+  opacity: 1;
+}
+
+[data-pointer="touch"] [class*="group-hover:pointer-events-auto"] {
+  pointer-events: auto;
+}
+
+[data-pointer="touch"] [class*="group-hover:inline-flex"] {
+  display: inline-flex;
 }
 
 /* 注意:pixel 皮肤的覆盖规则必须放在 @layer 之外 —— 无层样式优先级

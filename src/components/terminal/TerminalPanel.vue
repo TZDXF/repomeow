@@ -345,7 +345,7 @@ watch(
     <div v-else class="flex flex-col" :style="{ height: `${store.panelHeight}px` }">
       <!-- 顶部拖拽条:自身即顶部分隔线,悬停高亮,避免与边框叠成两条线 -->
       <div
-        class="h-1.5 shrink-0 cursor-row-resize border-t transition-colors hover:border-primary"
+        class="h-1.5 shrink-0 cursor-row-resize touch-none border-t transition-colors hover:border-primary"
         :title="t('terminal.resize')"
         @pointerdown="startResize"
       />
@@ -353,7 +353,8 @@ watch(
         <SquareTerminal class="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <div class="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
           <!-- 页签拖拽排序走 VueDraggable(与标题栏项目 tab、设置页打开方式一致);
-               WebView2 下原生 HTML5 拖拽的 dragover 不可靠,用 forceFallback(pointer 事件驱动) -->
+               WebView2 下原生 HTML5 拖拽的 dragover 不可靠,用 forceFallback(pointer 事件驱动)。
+               页签带 touch-none:触屏上手指拖动才不会被当成横向滚动而中断(pointercancel) -->
           <VueDraggable
             :model-value="orderedList"
             :animation="150"
@@ -368,7 +369,7 @@ watch(
             <div
               v-for="s in orderedList"
               :key="s.id"
-              class="group flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent"
+              class="group flex h-7 shrink-0 cursor-pointer touch-none items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent"
               :class="!activeService && active?.id === s.id && 'bg-accent text-foreground'"
               :data-tab-active="(!activeService && active?.id === s.id) || undefined"
               :title="`${s.command} · ${t(`terminal.status.${s.status}`)}`"

@@ -323,11 +323,14 @@ function startListResize(e: PointerEvent) {
     onUp = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
       listResizeCleanups = listResizeCleanups.filter((fn) => fn !== cleanup);
     },
     cleanup = onUp;
+  // 触屏拖动被系统取消时只有 pointercancel、没有 pointerup,不接住会一直挂着
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onUp);
+  window.addEventListener("pointercancel", onUp);
   listResizeCleanups.push(cleanup);
 }
 
@@ -507,7 +510,7 @@ onBeforeUnmount(() => {
 
       <!-- 列表 / diff 分隔拖拽条:上下布局横条调高,左右布局竖条调宽 -->
       <div
-        class="shrink-0 transition-colors hover:bg-primary/50"
+        class="shrink-0 touch-none transition-colors hover:bg-primary/50"
         :class="layout === 'horizontal' ? 'w-1.5 cursor-col-resize' : 'h-1.5 cursor-row-resize'"
         @pointerdown="startListResize"
       />

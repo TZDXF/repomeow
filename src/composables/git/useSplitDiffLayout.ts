@@ -205,10 +205,13 @@ export function useSplitDiffLayout(options: SplitDiffLayoutOptions) {
       onUp = () => {
         window.removeEventListener("pointermove", onMove);
         window.removeEventListener("pointerup", onUp);
+        window.removeEventListener("pointercancel", onUp);
         splitResizeCleanups = splitResizeCleanups.filter((cleanup) => cleanup !== onUp);
       };
+    // 触屏拖动被系统取消时只有 pointercancel、没有 pointerup,不接住会一直挂着
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
     splitResizeCleanups.push(onUp);
   }
 
