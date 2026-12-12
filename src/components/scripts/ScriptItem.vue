@@ -70,7 +70,7 @@ async function copyCommand() {
           variant="ghost"
           size="icon"
           class="h-7 w-7 shrink-0"
-          :class="pinned ? 'text-yellow-500' : 'hidden group-hover:inline-flex'"
+          :class="pinned ? 'text-yellow-500' : 'text-muted-foreground'"
           :title="pinned ? t('pins.unmark') : t('pins.mark')"
           @click="emit('togglePin')"
         >

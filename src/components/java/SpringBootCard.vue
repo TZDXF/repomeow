@@ -291,7 +291,7 @@ const ACTION_ICONS: Record<string, typeof Play> = {
             :class="
               pinsStore.isPinned(project.id, 'javaBuild', `${d.group.dir}\n${d.group.tool}`)
                 ? 'text-yellow-500'
-                : 'hidden text-muted-foreground group-hover:inline-flex'
+                : 'text-muted-foreground'
             "
             :title="
               pinsStore.isPinned(project.id, 'javaBuild', `${d.group.dir}\n${d.group.tool}`)

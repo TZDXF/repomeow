@@ -8,35 +8,18 @@ import { DropdownMenuContent } from "@/components/common/project-floating-conten
 // 服务行缩进(pl-7)嵌套在所属文件下,按钮常显(托盘为瞬态窗口,不做 hover 显隐)
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { toast } from "vue-sonner";
 import { Container, FileCode, Hammer, MoreHorizontal, Play, RotateCw, Square } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { commandIcon } from "@/lib/command-icons";
-import { resolveJavaHome } from "@/lib/jdk";
-import { useSettingsStore } from "@/stores/settings";
-import { useTerminalStore } from "@/stores/terminal";
+import { usePinnedRunner, type ComposeAction } from "@/composables/usePinnedRunner";
 import type { PinnedCommand, Project } from "@/types";
 
 const { t } = useI18n(),
   props = defineProps<{ project: Project; pins: PinnedCommand[] }>(),
-  // 托盘窗口在 TrayPopup 挂载时已 init,且每次弹窗显示时经 tray-popup://refresh 从 localStorage
-  // 补读 JDK 配置;javaBuild 标记执行时按项目解析 JAVA_HOME
-  settingsStore = useSettingsStore(),
-  terminalStore = useTerminalStore();
-
-type ComposeAction = "up -d" | "up -d --build" | "build" | "restart" | "down" | "stop";
-
-/** pin 类型 -> 内嵌终端会话分类(与详情页各卡片一致,仅用于面板分组展示) */
-const PIN_SESSION_KIND: Record<PinnedCommand["kind"], string> = {
-    packageScript: "npm",
-    composeFile: "docker",
-    composeService: "docker",
-    customCommand: "custom",
-    javaBuild: "java",
-  },
-  /** 下拉菜单动作:与详情页一致,up/down/stop 有专属按钮不进菜单;服务级不含 down */
-  MENU_ACTIONS: ComposeAction[] = ["build", "up -d --build", "restart"],
+  { runPinned, runCompose } = usePinnedRunner(props);
+/** 下拉菜单动作:与详情页一致,up/down/stop 有专属按钮不进菜单;服务级不含 down */
+const MENU_ACTIONS: ComposeAction[] = ["build", "up -d --build", "restart"],
   /** 菜单图标与颜色同详情页:build 蓝、buildUp 绿、restart 黄 */
   MENU_ICONS: Record<ComposeAction, typeof Play> = {
     "up -d": Play,
@@ -64,8 +47,7 @@ const PIN_SESSION_KIND: Record<PinnedCommand["kind"], string> = {
   },
   isCompose = (p: PinnedCommand) => p.kind === "composeFile" || p.kind === "composeService",
   /** composeService 的 target_key 为 "<file>\n<service>",取文件路径 / 服务名 */
-  fileOf = (p: PinnedCommand) => p.target_key.split("\n")[0],
-  serviceOf = (p: PinnedCommand) => p.target_key.split("\n")[1];
+  fileOf = (p: PinnedCommand) => p.target_key.split("\n")[0];
 
 interface PinEntry {
   pin: PinnedCommand;
@@ -107,38 +89,6 @@ function kindIcon(p: PinnedCommand) {
 /** npm/自定义命令行首执行按钮图标:自定义命令带图标时与 ScriptItem 一致渲染自定义图标 */
 function runIcon(p: PinnedCommand) {
   return p.kind === "customCommand" && p.icon ? commandIcon(p.icon) : undefined;
-}
-
-/** npm/自定义/javaBuild 命令:点行首 Play 按钮执行存好的命令(与详情页一致) */
-async function runPinned(p: PinnedCommand) {
-  try {
-    // cwd 存的是相对项目根的目录(monorepo 子包),执行时用当前 project.path 拼接,迁移目录后仍可用
-    const cwd = p.cwd ? `${props.project.path}/${p.cwd}` : undefined,
-      // Spring Boot 标记命令注入项目选择的 JAVA_HOME(与详情页卡片同一解析逻辑)
-      javaHome =
-        p.kind === "javaBuild" ? resolveJavaHome(settingsStore, props.project.id) : undefined;
-    await terminalStore.run(props.project, p.command, {
-      cwd,
-      javaHome,
-      kind: PIN_SESSION_KIND[p.kind],
-      label: p.label,
-    });
-    toast.success(t("pins.started", { name: p.label }));
-  } catch (e) {
-    toast.error(String(e));
-  }
-}
-
-/** compose 条目执行指定动作(command 为基础前缀,在此拼接动作与服务名) */
-async function runCompose(p: PinnedCommand, action: ComposeAction) {
-  const service = p.kind === "composeService" ? serviceOf(p) : undefined,
-    command = `${p.command} ${service ? `${action} ${service}` : action}`;
-  try {
-    await terminalStore.run(props.project, command, { kind: "docker", label: p.label });
-    toast.success(t("pins.started", { name: p.label }));
-  } catch (e) {
-    toast.error(String(e));
-  }
 }
 </script>
 

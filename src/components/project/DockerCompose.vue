@@ -452,7 +452,7 @@ onCliDataChanged(["hidden", "file"], () => load(false));
                     :class="
                       pinsStore.isPinned(project.id, 'composeFile', d.file.path)
                         ? 'text-yellow-500'
-                        : 'hidden group-hover:inline-flex'
+                        : 'text-muted-foreground'
                     "
                     :title="
                       pinsStore.isPinned(project.id, 'composeFile', d.file.path)
@@ -590,7 +590,7 @@ onCliDataChanged(["hidden", "file"], () => load(false));
                       :class="
                         pinsStore.isPinned(project.id, 'composeService', stateKey(d.file, s.name))
                           ? 'text-yellow-500'
-                          : 'hidden group-hover:inline-flex'
+                          : 'text-muted-foreground'
                       "
                       :title="
                         pinsStore.isPinned(project.id, 'composeService', stateKey(d.file, s.name))

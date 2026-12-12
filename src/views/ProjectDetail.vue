@@ -32,12 +32,15 @@ import AiAssetsView from "@/components/project/AiAssetsView.vue";
 import SpringBootCard from "@/components/java/SpringBootCard.vue";
 import RelocateProjectDialog from "@/components/project/RelocateProjectDialog.vue";
 import ProjectNotifySettings from "@/components/project/ProjectNotifySettings.vue";
+import { Switch } from "@/components/ui/switch";
+import CommandCards from "@/components/scripts/CommandCards.vue";
 import CustomCommands from "@/components/scripts/CustomCommands.vue";
 import PackageScripts from "@/components/scripts/PackageScripts.vue";
 import TagPicker from "@/components/tags/TagPicker.vue";
 import TerminalPanel from "@/components/terminal/TerminalPanel.vue";
 import { useGitFocusRefresh } from "@/composables/git/useGitFocusRefresh";
 import { useProjectPageActive } from "@/composables/useProjectPageState";
+import { usePinsStore } from "@/stores/pins";
 import { useChatStore } from "@/stores/chat";
 import { useProjectsStore } from "@/stores/projects";
 import type { Project } from "@/types";
@@ -47,12 +50,35 @@ const { t } = useI18n(),
   router = useRouter(),
   store = useProjectsStore(),
   chatOpen = ref(false),
+  pins = usePinsStore(),
+  terminalPanel = ref<InstanceType<typeof TerminalPanel>>(),
+  commandViews = useLocalStorage<Record<string, boolean>>("repomeow.command-views", {}),
   chat = useChatStore(),
   pageActive = useProjectPageActive(),
   project = computed(() => {
     const id = Number(route.params.id);
     return Number.isFinite(id) ? store.getProjectById(id) : undefined;
   });
+
+const hasPins = computed(() => !!project.value && pins.pinsOf(project.value.id).length > 0),
+  showAll = computed({
+    get: () => !hasPins.value || !!commandViews.value[String(project.value?.id)],
+    set(value: boolean) {
+      if (project.value) {
+        commandViews.value[project.value.id] = value;
+      }
+    },
+  });
+// 空项目首次点星后仍停留在全部列表，允许连续添加。
+watch(
+  [() => project.value?.id, () => pins.loaded, hasPins],
+  ([id, loaded, anyPins]) => {
+    if (id && loaded && !anyPins) {
+      showAll.value = true;
+    }
+  },
+  { immediate: true },
+);
 
 // 选中项目进入详情页时刷新本地工作区状态(走后端 15s 缓存,大仓库不重复跑 git status;
 // 远端 fetch 由后端刷新循环调度,带退避治理,前端不再逐项目触发)
@@ -436,40 +462,40 @@ async function saveDesc() {
                   <Waypoints class="h-3.5 w-3.5" />
                   {{ t("git.graph.title") }}
                 </Button>
-                <!-- 视图切换:执行(卡片网格)/ AI(全宽非卡片),固定在头部右下角 -->
-                <div
-                  class="segmented-control view-toggle ml-auto flex gap-1 rounded-lg bg-muted p-1"
-                >
-                  <button
-                    type="button"
-                    class="view-toggle-btn flex items-center gap-1.5 rounded-md px-3 py-1 text-sm transition-colors"
-                    :class="
-                      detailView === 'overview'
-                        ? 'bg-background shadow-sm'
-                        : 'text-muted-foreground hover:text-foreground'
-                    "
-                    :data-active="detailView === 'overview' || undefined"
-                    :aria-pressed="detailView === 'overview'"
-                    @click="detailView = 'overview'"
-                  >
-                    <LayoutGrid class="h-3.5 w-3.5" />
-                    {{ t("projects.detail.viewOverview") }}
-                  </button>
-                  <button
-                    type="button"
-                    class="view-toggle-btn flex items-center gap-1.5 rounded-md px-3 py-1 text-sm transition-colors"
-                    :class="
-                      detailView === 'ai'
-                        ? 'bg-background shadow-sm'
-                        : 'text-muted-foreground hover:text-foreground'
-                    "
-                    :data-active="detailView === 'ai' || undefined"
-                    :aria-pressed="detailView === 'ai'"
-                    @click="detailView = 'ai'"
-                  >
-                    <Bot class="h-3.5 w-3.5" />
-                    {{ t("projects.detail.viewAi") }}
-                  </button>
+                <div class="ml-auto flex items-center gap-3">
+                  <!-- 视图切换:执行(卡片网格)/ AI(全宽非卡片),固定在头部右下角 -->
+                  <div class="segmented-control view-toggle flex gap-1 rounded-lg bg-muted p-1">
+                    <button
+                      type="button"
+                      class="view-toggle-btn flex items-center gap-1.5 rounded-md px-3 py-1 text-sm transition-colors"
+                      :class="
+                        detailView === 'overview'
+                          ? 'bg-background shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      "
+                      :data-active="detailView === 'overview' || undefined"
+                      :aria-pressed="detailView === 'overview'"
+                      @click="detailView = 'overview'"
+                    >
+                      <LayoutGrid class="h-3.5 w-3.5" />
+                      {{ t("projects.detail.viewOverview") }}
+                    </button>
+                    <button
+                      type="button"
+                      class="view-toggle-btn flex items-center gap-1.5 rounded-md px-3 py-1 text-sm transition-colors"
+                      :class="
+                        detailView === 'ai'
+                          ? 'bg-background shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      "
+                      :data-active="detailView === 'ai' || undefined"
+                      :aria-pressed="detailView === 'ai'"
+                      @click="detailView = 'ai'"
+                    >
+                      <Bot class="h-3.5 w-3.5" />
+                      {{ t("projects.detail.viewAi") }}
+                    </button>
+                  </div>
                 </div>
               </template>
             </div>
@@ -477,28 +503,45 @@ async function saveDesc() {
           <!-- clip-path 限制玻璃卡片的背景采样边界,避免下方终端输出变化在卡片下沿形成闪烁暗带。
                单纯 overflow 裁剪或 contain:paint 无法隔离 backdrop-filter 的背景采样。 -->
           <ScrollArea v-if="project.path_exists" class="min-h-0 flex-1 [clip-path:inset(0)]">
-            <!-- 多列布局按卡片实际高度填列，避免 Grid 同行卡片被最高项撑出空白。
-                 column-width 保留原 360px 最小列宽，宽度不足时自动减为单列。 -->
-            <div
-              v-if="detailView === 'overview'"
-              class="px-6 pb-2 pt-6 [column-gap:1rem] [column-width:360px]"
-            >
-              <div class="mb-4 break-inside-avoid empty:hidden">
-                <PackageScripts :project="worktreeProject ?? project" />
+            <template v-if="detailView === 'overview'">
+              <div class="flex justify-end px-6 pt-3 pb-2">
+                <label class="flex items-center gap-2 text-xs text-muted-foreground"
+                  >{{ t("pins.showAll")
+                  }}<Switch v-model="showAll" :disabled="!hasPins" :aria-label="t('pins.showAll')"
+                /></label>
               </div>
-              <div class="mb-4 break-inside-avoid empty:hidden">
-                <DockerCompose :project="worktreeProject ?? project" />
+              <CommandCards
+                v-if="!showAll"
+                @select-terminal="terminalPanel?.selectTerminal($event)"
+                :key="project.id"
+                :project="worktreeProject ?? project"
+              />
+              <!-- 卡片从顶部依次排布，未检测到对应命令的分组不占网格位置。 -->
+              <div
+                v-else-if="pins.loaded"
+                class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,360px),1fr))] items-start gap-4 px-6 pb-6"
+              >
+                <div class="min-w-0 [&:not(:has(>[data-slot=card]))]:hidden">
+                  <PackageScripts :project="worktreeProject ?? project" />
+                </div>
+                <div class="min-w-0 [&:not(:has(>[data-slot=card]))]:hidden">
+                  <DockerCompose :project="worktreeProject ?? project" />
+                </div>
+                <div class="min-w-0 [&:not(:has(>[data-slot=card]))]:hidden">
+                  <SpringBootCard :project="worktreeProject ?? project" />
+                </div>
+                <div class="min-w-0">
+                  <CustomCommands :project="worktreeProject ?? project" />
+                </div>
               </div>
-              <div class="mb-4 break-inside-avoid empty:hidden">
-                <SpringBootCard :project="worktreeProject ?? project" />
-              </div>
-              <div class="mb-4 break-inside-avoid">
-                <CustomCommands :project="worktreeProject ?? project" />
-              </div>
-            </div>
+            </template>
             <AiAssetsView v-else :project="worktreeProject ?? project" />
           </ScrollArea>
-          <TerminalPanel v-if="project.path_exists" :project="worktreeProject ?? project" />
+          <TerminalPanel
+            ref="terminalPanel"
+            v-if="project.path_exists"
+            :project="worktreeProject ?? project"
+          />
         </div>
         <ChatDock
           v-if="project.path_exists"

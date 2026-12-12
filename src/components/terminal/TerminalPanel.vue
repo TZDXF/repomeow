@@ -230,7 +230,10 @@ async function clearFinished() {
 
 // ── 服务操作(只读日志 + 重启/停止/删除)────────────────────────
 
+defineExpose({ selectTerminal });
+
 function selectTerminal(id: number) {
+  store.open = true;
   activeServiceId.value = null;
   store.activeId = id;
 }
