@@ -82,12 +82,22 @@ fn insert_schedule(conn: &rusqlite::Connection, id: &str) {
 }
 
 #[test]
+fn saving_stale_config_keeps_completed_schedule_timestamp() {
+    let mut conn = test_conn();
+    insert_schedule(&conn, "daily");
+    let stale = read_schedules(&conn).unwrap();
+    super::mark_last_run(&conn, "daily", 123).unwrap();
+    crate::commands::report::write_schedules(&mut conn, &stale).unwrap();
+    assert_eq!(read_schedules(&conn).unwrap()[0].last_run_at, Some(123));
+}
+
+#[test]
 fn mark_last_run_writes_timestamp_on_success() {
     // 正常路径:写入 last_run_at,函数返回 Ok
     let conn = test_conn();
     insert_schedule(&conn, "s-ok");
 
-    let result = super::mark_last_run(&conn, "s-ok");
+    let result = super::mark_last_run(&conn, "s-ok", crate::time_util::now_ts());
     assert!(result.is_ok(), "正常写入应成功: {result:?}");
 
     let schedules = read_schedules(&conn).unwrap();
@@ -109,7 +119,7 @@ fn mark_last_run_writes_timestamp_on_success() {
 fn mark_last_run_returns_error_on_missing_schedule() {
     // 不插入 schedule,确保更新命中零行
     let conn = test_conn();
-    let result = super::mark_last_run(&conn, "nonexistent");
+    let result = super::mark_last_run(&conn, "nonexistent", crate::time_util::now_ts());
     assert!(
         result.is_err(),
         "对不存在的 schedule_id 调用 mark_last_run 应返回 Err"
@@ -120,7 +130,7 @@ fn mark_last_run_returns_error_on_missing_schedule() {
 fn mark_last_run_no_silent_recovery_on_zero_row_update() {
     // 不插入 schedule,确保更新命中零行
     let conn = test_conn();
-    let result = super::mark_last_run(&conn, "missing-schedule");
+    let result = super::mark_last_run(&conn, "missing-schedule", crate::time_util::now_ts());
     assert!(
         result.is_err(),
         "对不存在的 schedule 调用 mark_last_run 应返回 Err(防止 last_run_at 未更新却 emit)"
@@ -131,7 +141,7 @@ fn mark_last_run_no_silent_recovery_on_zero_row_update() {
 fn mark_last_run_persists_timestamp_visible_via_read_schedules() {
     let conn = test_conn();
     insert_schedule(&conn, "s-1");
-    let result = super::mark_last_run(&conn, "s-1");
+    let result = super::mark_last_run(&conn, "s-1", crate::time_util::now_ts());
     assert!(result.is_ok());
 
     let schedules = read_schedules(&conn).unwrap();

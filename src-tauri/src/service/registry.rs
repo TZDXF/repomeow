@@ -154,7 +154,7 @@ pub struct ServicePtyOutput {
     pub running: bool,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Registry {
     version: u32,
     next_id: u64,
@@ -512,6 +512,67 @@ fn clean_log_text(raw: &str) -> String {
         }
     }
     out
+}
+
+/// 持锁直到调用方的 SQLite 事务提交。只改当前路径，不改历史、日志、id 或 generation。
+pub(crate) fn relocate_project<T>(
+    root: &Path,
+    project_id: i64,
+    source: &Path,
+    target: &Path,
+    commit: impl FnOnce() -> AppResult<T>,
+) -> AppResult<T> {
+    let _guard = crate::data_sync::lock_file(&lock_path(root))?;
+    let original = load(root)?;
+    if !original
+        .services
+        .values()
+        .any(|e| e.project_id == project_id)
+    {
+        return commit();
+    }
+    let target = target.canonicalize()?;
+    let project_path = clean_str(&target.to_string_lossy());
+    let mut next = original.clone();
+    next.reconcile_all();
+    for (old_key, entry) in &original.services {
+        if entry.project_id != project_id {
+            continue;
+        }
+        // 预检到实际提交之间服务仍可能被另一个进程启动，持锁再确认。
+        if super::is_active(&next.services[old_key]) {
+            return Err(AppError::coded(ErrorCode::MoveServiceActive, &entry.name));
+        }
+        // 同一项目 ID 也可在其他 worktree 下启动服务，不得将它们合并到主目录。
+        if !super::same_path(&source.to_string_lossy(), &entry.project_path) {
+            continue;
+        }
+        next.services.remove(old_key);
+        let relative = Path::new(&entry.cwd)
+            .strip_prefix(&entry.project_path)
+            .map_err(|_| AppError::coded(ErrorCode::InvalidPath, &entry.cwd))?;
+        let mut moved = entry.clone();
+        moved.cwd = clean_str(&target.join(relative).to_string_lossy());
+        moved.project_path = project_path.clone();
+        let key = Registry::key(&project_path, &entry.name);
+        if next.services.insert(key, moved).is_some() {
+            return Err(AppError::coded(
+                ErrorCode::ProjectPathConflict,
+                &project_path,
+            ));
+        }
+    }
+    save(root, &next)?;
+    let result = commit();
+    if let Err(error) = &result {
+        save(root, &original).map_err(|rollback| {
+            AppError::coded(
+                ErrorCode::MoveRollbackFailed,
+                format!("{}: {rollback} ({error})", registry_path(root).display()),
+            )
+        })?;
+    }
+    result
 }
 
 #[cfg(test)]

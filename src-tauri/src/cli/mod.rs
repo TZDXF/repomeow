@@ -100,19 +100,19 @@ enum WikiCommands {
     /// 获取已生成 Wiki 的目录与 meta.json 元数据
     Dir {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
     },
     /// 列出 Wiki 大纲(每页 id/标题/简介/分区/来源文件,及 stale 标记)
     Pages {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
     },
     /// 读取 Wiki 某一页正文(页面 id 来自 pages;超长截断)
     Read {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 页面 id(来自 pages 的大纲清单)
         #[arg(long)]
@@ -121,7 +121,7 @@ enum WikiCommands {
     /// 整本生成或重新生成 Wiki(等待全部页面完成,调用 AI 并消耗额度)
     Generate {
         /// 项目目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 生成语言:zh-CN(默认)/ en-US
         #[arg(long)]
@@ -133,7 +133,7 @@ enum WikiCommands {
     /// 按代码变更增量更新受影响的 Wiki 页面(等待完成,调用 AI 并消耗额度)
     Update {
         /// 项目目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 生成语言:zh-CN(默认)/ en-US
         #[arg(long)]
@@ -142,13 +142,13 @@ enum WikiCommands {
     /// 读取项目 Wiki 生成配置(未配置过时返回默认配置)
     ConfigGet {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
     },
     /// 覆盖式写入项目 Wiki 生成配置(所有字段可选,缺省跟随应用默认)
     ConfigSet {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 模型引用(复合值 providerId/modelId;不传 = 跟随默认模型)
         #[arg(long)]
@@ -163,7 +163,7 @@ enum WikiCommands {
     /// 删除项目已生成的 Wiki(整个 wiki 目录;不影响项目登记)
     Delete {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
     },
 }
@@ -173,7 +173,7 @@ enum ProjectCommands {
     /// 读取项目内单个文本文件的指定行区间(content 带 1-based 行号前缀)
     ReadFile {
         /// 项目目录(读取范围以该目录为根,拒绝越界与符号链接逃逸)
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 项目内相对路径(/ 分隔)
         #[arg(long)]
@@ -188,7 +188,7 @@ enum ProjectCommands {
     /// 列出已生成的日报/周报历史(按生成时间倒序)
     Reports {
         /// 限定单个项目(RepoMeow 登记目录);缺省列出全部项目
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: Option<String>,
         /// 返回条数(1-50),默认 10
         #[arg(long)]
@@ -197,7 +197,7 @@ enum ProjectCommands {
     /// 列出项目登记的自定义命令(了解项目构建/运行方式的捷径)
     Commands {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
     },
     /// 列出项目(默认未归档;--archived 列出已归档)
@@ -209,13 +209,13 @@ enum ProjectCommands {
     /// 按登记目录查询单个项目(含已归档)
     Get {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
     },
     /// 登记项目(目录必须已存在;--name 缺省取目录名)
     Add {
         /// 项目目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 项目名称
         #[arg(long)]
@@ -227,7 +227,7 @@ enum ProjectCommands {
     /// 更新项目名称/描述(缺省项保持原值)
     Update {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 新名称
         #[arg(long)]
@@ -239,25 +239,25 @@ enum ProjectCommands {
     /// 归档项目(数据保留,不参与后台 git 检查)
     Archive {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
     },
     /// 恢复已归档项目
     Unarchive {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
     },
     /// 删除项目登记(仅移除登记与关联数据,不删除磁盘目录)
     Delete {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
     },
     /// 设置/取消收藏
     SetFavorite {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// true 收藏 / false 取消
         #[arg(long, action = clap::ArgAction::Set)]
@@ -266,7 +266,7 @@ enum ProjectCommands {
     /// 设置/取消「跟踪更新」(远端有更新时自动快进拉取)
     SetAutoPull {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// true 开启 / false 关闭
         #[arg(long, action = clap::ArgAction::Set)]
@@ -275,7 +275,7 @@ enum ProjectCommands {
     /// 设置/取消「Wiki 自动增量更新」
     SetWikiAutoUpdate {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// true 开启 / false 关闭
         #[arg(long, action = clap::ArgAction::Set)]
@@ -288,7 +288,7 @@ enum ReportCommands {
     /// 为一个或多个已登记项目生成日报/周报(调用 AI 并写入报告历史,消耗 AI 额度)
     Generate {
         /// 项目目录列表(逗号分隔或重复传入;必须已登记且未归档)
-        #[arg(short = 'p', long, value_delimiter = ',', required = true)]
+        #[arg(short = 'p', long, value_delimiter = ',', required = true, value_parser = crate::path_util::absolute_project_path)]
         project_directories: Vec<String>,
         /// 报告类型:daily 日报 / weekly 周报
         #[arg(long)]
@@ -379,7 +379,7 @@ enum TagCommands {
     /// 全量覆盖项目的标签绑定(传空列表即清空)
     SetProject {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 标签 id 列表(逗号分隔或重复传入)
         #[arg(long, value_delimiter = ',')]
@@ -392,13 +392,13 @@ enum ScriptCommands {
     /// 列出项目登记的自定义命令
     List {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
     },
     /// 新建自定义命令
     Create {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 命令名(项目内唯一)
         #[arg(long)]
@@ -443,7 +443,7 @@ enum ScriptCommands {
 enum PinCommands {
     /// 编辑卡片展示信息；省略保留，空串恢复默认，不更改命令内容
     Update {
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         #[arg(long)]
         id: i64,
@@ -456,14 +456,14 @@ enum PinCommands {
     },
     /// 重置卡片名称、简介和图标，保留排序
     Reset {
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         #[arg(long)]
         id: i64,
     },
     /// 按逗号分隔的全部卡片 ID 排序
     Reorder {
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         #[arg(long, value_delimiter = ',', required = true)]
         ids: Vec<i64>,
@@ -471,13 +471,13 @@ enum PinCommands {
     /// 列出常用命令标记(缺省列出全部项目)
     List {
         /// 限定单个项目(RepoMeow 登记目录)
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: Option<String>,
     },
     /// 标记/取消标记常用命令
     Set {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 条目类型:packageScript/composeFile/composeService/customCommand/javaBuild
         #[arg(long)]
@@ -505,13 +505,13 @@ enum HiddenCommands {
     /// 列出项目的隐藏项
     List {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
     },
     /// 隐藏/取消隐藏条目
     Set {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 条目类型:packageFile/packageScript/composeFile/javaBuild
         #[arg(long)]
@@ -629,7 +629,7 @@ enum TerminalCommands {
     /// 列出桌面应用内终端 Tab(-p 可限定项目)
     List {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: Option<String>,
     },
     /// 读取终端 Tab 当前输出缓冲(清理 PTY 控制字符)
@@ -638,7 +638,7 @@ enum TerminalCommands {
         #[arg(long)]
         id: u64,
         /// 限定项目,防止误操作其他项目的同名 ID
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: Option<String>,
     },
     /// 向运行中的终端 Tab 写入 PTY 输入(--enter 追加回车)
@@ -647,7 +647,7 @@ enum TerminalCommands {
         #[arg(long)]
         id: u64,
         /// 限定项目,防止误输入其他项目的 Tab
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: Option<String>,
         /// 要写入的文本;传空字符串并配合 --enter 可仅发送回车
         #[arg(long)]
@@ -667,7 +667,7 @@ enum TerminalCommands {
         #[arg(long)]
         id: u64,
         /// 限定项目
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: Option<String>,
     },
     /// 停止运行中的 Tab(Windows 下停止整棵进程树)
@@ -676,7 +676,7 @@ enum TerminalCommands {
         #[arg(long)]
         id: u64,
         /// 限定项目
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: Option<String>,
     },
     /// 无论当前状态如何都按原命令与工作目录重启 Tab
@@ -685,7 +685,7 @@ enum TerminalCommands {
         #[arg(long)]
         id: u64,
         /// 限定项目
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: Option<String>,
     },
 }
@@ -695,7 +695,7 @@ enum ServiceCommands {
     /// 确保服务在运行:运行中复用,已退出则沿用原 id 重启,不存在则创建
     Up {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 服务名(项目内共享标识;npm/custom 缺省取脚本/命令名)
         #[arg(long)]
@@ -728,7 +728,7 @@ enum ServiceCommands {
     /// 列出项目服务(缺省全部项目)
     List {
         /// 限定单个项目(RepoMeow 登记目录)
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: Option<String>,
     },
     /// 查看单个服务状态(含 generation/restarts/历史命令)
@@ -798,7 +798,7 @@ enum TerminalCreateCommands {
     /// 执行已发现的 npm script
     Npm {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// script 名称,如 dev
         #[arg(long)]
@@ -810,7 +810,7 @@ enum TerminalCreateCommands {
     /// 执行已登记的自定义命令(id 来自 script list)
     Custom {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 自定义命令 ID
         #[arg(long)]
@@ -823,7 +823,7 @@ enum FileCommands {
     /// 列出项目目录下一层条目(文件/文件夹)
     List {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 项目内子目录(缺省根目录)
         #[arg(long)]
@@ -832,7 +832,7 @@ enum FileCommands {
     /// 按文件名模糊搜索项目文件
     Search {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 搜索关键词
         #[arg(short, long)]
@@ -844,7 +844,7 @@ enum FileCommands {
     /// 全文搜索项目文本内容
     SearchText {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 搜索内容
         #[arg(short, long)]
@@ -868,7 +868,7 @@ enum FileCommands {
     /// 写入项目内文本文件(创建或覆盖;上限 512KB,父目录必须已存在)
     Save {
         /// RepoMeow 中项目登记使用的目录
-        #[arg(short = 'p', long)]
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
         /// 项目内相对路径(/ 分隔)
         #[arg(long)]

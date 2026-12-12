@@ -60,7 +60,7 @@ pub(crate) fn worktree_files_blocking(path: &str) -> AppResult<Vec<GitWorktreeFi
         let path = delta
             .new_file()
             .path()
-            .map(|p| crate::path_util::to_forward_slash_str(&p.to_string_lossy()))
+            .map(|p| crate::path_util::forward_separators(&p.to_string_lossy()))
             .unwrap_or_default();
         if path.is_empty() {
             continue;
@@ -73,7 +73,7 @@ pub(crate) fn worktree_files_blocking(path: &str) -> AppResult<Vec<GitWorktreeFi
             delta
                 .old_file()
                 .path()
-                .map(|p| crate::path_util::to_forward_slash_str(&p.to_string_lossy()))
+                .map(|p| crate::path_util::forward_separators(&p.to_string_lossy()))
         } else {
             None
         };
@@ -134,7 +134,7 @@ pub(crate) fn worktree_file_diff_blocking(
         return Err(not_a_repo());
     };
     let diff = worktree_diff(&repo, |opts| {
-        opts.pathspec(file_path);
+        opts.disable_pathspec_match(true).pathspec(file_path);
         apply_display_opts(opts, ignore_ws);
         if let Some(old) = old_path {
             opts.pathspec(old);

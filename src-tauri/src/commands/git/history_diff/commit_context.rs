@@ -276,7 +276,7 @@ pub(crate) fn ai_commit_context_blocking(
     let normalized_paths = paths.map(|items| {
         items
             .iter()
-            .map(|item| crate::path_util::to_forward_slash_str(item))
+            .map(|item| crate::path_util::forward_separators(item))
             .filter(|item| !item.is_empty())
             .collect::<Vec<_>>()
     });
@@ -285,6 +285,7 @@ pub(crate) fn ai_commit_context_blocking(
             .recurse_untracked_dirs(include_untracked)
             .show_untracked_content(include_untracked);
         if let Some(items) = &normalized_paths {
+            opts.disable_pathspec_match(true);
             for item in items {
                 opts.pathspec(item);
             }
@@ -311,7 +312,7 @@ pub(crate) fn ai_commit_context_blocking(
             .new_file()
             .path()
             .or_else(|| delta.old_file().path())
-            .map(|value| crate::path_util::to_forward_slash_str(&value.to_string_lossy()))
+            .map(|value| crate::path_util::forward_separators(&value.to_string_lossy()))
             .unwrap_or_default();
         if path.is_empty() || is_nested_repo_cached(&workdir, &path, &mut nested_cache) {
             continue;
@@ -320,7 +321,7 @@ pub(crate) fn ai_commit_context_blocking(
             delta
                 .old_file()
                 .path()
-                .map(|value| crate::path_util::to_forward_slash_str(&value.to_string_lossy()))
+                .map(|value| crate::path_util::forward_separators(&value.to_string_lossy()))
         } else {
             None
         };

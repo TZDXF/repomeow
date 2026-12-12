@@ -1,53 +1,32 @@
 use std::path::Path;
 
-use chrono::{Datelike, Local, NaiveDate, NaiveTime, Timelike};
-use tokio::time::{Duration, Instant};
+use chrono::{DateTime, Datelike, Local, NaiveDate, NaiveTime};
+use tokio::time::Instant;
 
 use crate::commands::report::ReportSchedule;
 use crate::workday;
 
-fn next_fire(schedule: &ReportSchedule, now_local: &chrono::DateTime<Local>) -> Option<Instant> {
-    if !schedule.enabled {
-        return None;
-    }
-
-    let time_parts: Vec<&str> = schedule.time_of_day.split(':').collect();
-    if time_parts.len() != 2 {
-        return None;
-    }
-    let hour: u32 = time_parts[0].parse().ok()?;
-    let minute: u32 = time_parts[1].parse().ok()?;
-    let target_time = NaiveTime::from_hms_opt(hour, minute, 0)?;
-
-    let today = now_local.date_naive();
-    let today_target = today
-        .and_time(target_time)
-        .and_local_timezone(Local)
-        .single()?;
-
-    if today_target <= *now_local {
-        let tomorrow = today.succ_opt()?;
-        return tomorrow
-            .and_time(target_time)
-            .and_local_timezone(Local)
-            .single()
-            .map(|dt| {
-                let dur = dt.signed_duration_since(*now_local);
-                Instant::now() + Duration::from_secs(dur.to_std().unwrap_or_default().as_secs())
-            });
-    }
-
-    let dur = today_target.signed_duration_since(*now_local);
-    Some(Instant::now() + Duration::from_secs(dur.to_std().unwrap_or_default().as_secs()))
+fn slot(schedule: &ReportSchedule, day: NaiveDate) -> Option<DateTime<Local>> {
+    let time = NaiveTime::parse_from_str(&schedule.time_of_day, "%H:%M").ok()?;
+    day.and_time(time).and_local_timezone(Local).earliest()
 }
 
-pub(crate) fn earliest_fire(
+/// 用同一对挂钟/单调时钟快照计算下一次唤醒，保留亚秒精度，不提前触发。
+pub(super) fn earliest_fire(
     schedules: &[ReportSchedule],
-    now_local: &chrono::DateTime<Local>,
+    now: DateTime<Local>,
+    instant: Instant,
 ) -> Option<Instant> {
+    let today = now.date_naive();
     schedules
         .iter()
-        .filter_map(|s| next_fire(s, now_local))
+        .filter(|s| s.enabled)
+        .filter_map(|s| {
+            let next = slot(s, today)
+                .filter(|t| *t > now)
+                .or_else(|| slot(s, today.succ_opt()?))?;
+            Some(instant + (next - now).to_std().ok()?)
+        })
         .min()
 }
 
@@ -129,52 +108,100 @@ pub(crate) fn daily_filters_allow(
     true
 }
 
-pub(crate) fn due_schedules(
-    schedules: &[ReportSchedule],
-    now_local: &chrono::DateTime<Local>,
+/// 首次启动只补当前及上一分钟；任务串行执行期间按 (上次检查, 现在] 补跑，
+/// 最多回溯一天。保留触发日期，避免跨午夜时生成了错误日期的日报。
+pub(super) fn due_schedules<'a>(
+    schedules: &'a [ReportSchedule],
+    now: DateTime<Local>,
+    previous: Option<DateTime<Local>>,
     cache_root: &Path,
-) -> Vec<ReportSchedule> {
-    let now_time = now_local.time();
-    let today = now_local.date_naive();
-
-    schedules
-        .iter()
-        .filter(|s| {
-            if !s.enabled {
-                return false;
+) -> Vec<(&'a ReportSchedule, DateTime<Local>)> {
+    let since = previous
+        .filter(|t| *t <= now)
+        .unwrap_or(now - chrono::Duration::minutes(2))
+        .max(now - chrono::Duration::days(1));
+    let mut due = Vec::new();
+    for s in schedules.iter().filter(|s| s.enabled) {
+        let last = s
+            .last_run_at
+            .and_then(|ts| DateTime::from_timestamp(ts, 0))
+            .map(|dt| dt.with_timezone(&Local).date_naive());
+        for day in since
+            .date_naive()
+            .iter_days()
+            .take_while(|d| *d <= now.date_naive())
+        {
+            let Some(at) = slot(s, day) else { continue };
+            if at <= since || at > now || last.is_some_and(|date| date >= day) {
+                continue;
             }
-
-            let parts: Vec<&str> = s.time_of_day.split(':').collect();
-            if parts.len() != 2 {
-                return false;
-            }
-            let target_h: u32 = parts[0].parse().unwrap_or(99);
-            let target_m: u32 = parts[1].parse().unwrap_or(99);
-            let diff = (now_time.hour() as i32 * 60 + now_time.minute() as i32)
-                - (target_h as i32 * 60 + target_m as i32);
-            if diff.abs() > 1 {
-                return false;
-            }
-
-            if let Some(last) = s.last_run_at {
-                let last_date = chrono::DateTime::from_timestamp(last, 0).map(|dt| dt.date_naive());
-                if last_date == Some(today) {
-                    return false;
-                }
-            }
-
-            if s.report_type == "weekly" {
+            let allowed = if s.report_type == "weekly" {
                 if s.weekly_workweek {
-                    return is_work_week_last_day(today, cache_root);
+                    is_work_week_last_day(day, cache_root)
+                } else {
+                    day.weekday().number_from_monday() == s.weekly_end_weekday
                 }
-                return today.weekday().number_from_monday() == s.weekly_end_weekday;
+            } else {
+                daily_filters_allow(
+                    daily_report_date(day, s.previous_day),
+                    s.weekdays_only,
+                    s.chinese_workday_only,
+                    &|d| workday::is_workday(d, cache_root),
+                )
+            };
+            if allowed {
+                due.push((s, at));
             }
+        }
+    }
+    due.sort_by_key(|(_, at)| *at);
+    due
+}
 
-            let report_date = daily_report_date(today, s.previous_day);
-            daily_filters_allow(report_date, s.weekdays_only, s.chinese_workday_only, &|d| {
-                workday::is_workday(d, cache_root)
-            })
-        })
-        .cloned()
-        .collect()
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    fn schedule(time: &str) -> ReportSchedule {
+        serde_json::from_value(serde_json::json!({"id":time,"projectIds":[],"timeOfDay":time}))
+            .unwrap()
+    }
+
+    #[test]
+    fn uses_local_date_and_does_not_run_early() {
+        for hour in [0, 7, 23] {
+            let now = Local.with_ymd_and_hms(2026, 12, 12, hour, 30, 30).unwrap();
+            let mut item = schedule(&format!("{hour:02}:30"));
+            let root = Path::new(".");
+            assert!(due_schedules(
+                &[item.clone()],
+                now - chrono::Duration::minutes(1),
+                None,
+                root
+            )
+            .is_empty());
+            assert_eq!(due_schedules(&[item.clone()], now, None, root).len(), 1);
+            item.last_run_at = Some(now.timestamp() - 20);
+            assert!(due_schedules(&[item], now, None, root).is_empty());
+        }
+    }
+
+    #[test]
+    fn serial_work_catches_up_once_even_across_midnight() {
+        let start = Local.with_ymd_and_hms(2026, 12, 12, 23, 56, 30).unwrap();
+        let finish = start + chrono::Duration::minutes(7);
+        let schedules = [schedule("00:01"), schedule("23:59"), schedule("00:04")];
+        let root = Path::new(".");
+        let due = due_schedules(&schedules, finish, Some(start), root);
+        assert_eq!(due.len(), 2);
+        assert_eq!(due[0].1.date_naive(), start.date_naive());
+        assert_eq!(due[1].0.id, "00:01");
+        assert!(due_schedules(&schedules, finish, Some(finish), root).is_empty());
+        let instant = Instant::now();
+        assert_eq!(
+            earliest_fire(&schedules, finish, instant).unwrap() - instant,
+            std::time::Duration::from_secs(30)
+        );
+    }
 }

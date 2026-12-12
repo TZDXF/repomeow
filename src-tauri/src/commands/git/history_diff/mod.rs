@@ -15,7 +15,8 @@ pub(crate) use history::build_graph_revwalk;
 #[cfg(test)]
 pub(crate) use history::GraphDeco;
 pub(crate) use history::{
-    run_git_author_candidates, run_git_log, run_git_log_by_authors, run_git_log_since_head,
+    current_author, run_git_author_candidates, run_git_log, run_git_log_by_authors,
+    run_git_log_since_head,
 };
 #[cfg(test)]
 pub(crate) use worktree_changes::{worktree_file_diff_blocking, worktree_files_blocking};
@@ -70,8 +71,19 @@ pub async fn git_log(
     until: Option<String>,
     max_count: Option<u32>,
     author: Option<String>,
+    only_me: Option<bool>,
+    authors: Option<Vec<GitAuthor>>,
 ) -> AppResult<Vec<GitCommitInfo>> {
-    history::git_log(path, since, until, max_count, author).await
+    history::git_log(
+        path,
+        since,
+        until,
+        max_count,
+        author,
+        only_me.unwrap_or(false),
+        authors,
+    )
+    .await
 }
 
 #[tauri::command]
@@ -136,19 +148,20 @@ pub async fn git_current_user(path: String) -> AppResult<GitUser> {
 pub(crate) fn run_git_current_user(path: &str) -> AppResult<GitUser> {
     // 仓库配置(libgit2 自动合并 local/global/system);非仓库回退全局配置,
     // 与 `git config user.name` 在仓库外仍读全局的行为一致
-    let cfg = open_repo(path)
-        .ok()
-        .flatten()
-        .and_then(|r| r.config().ok())
-        .or_else(|| git2::Config::open_default().ok());
-    let read = |key: &str| -> String {
-        cfg.as_ref()
-            .and_then(|c| c.get_string(key).ok())
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default()
+    let cfg = match open_repo(path)? {
+        Some(repo) => repo.config(),
+        None => git2::Config::open_default(),
+    }
+    .map_err(git_err)?;
+    let read = |key: &str| -> AppResult<String> {
+        match cfg.get_string(key) {
+            Ok(value) => Ok(value.trim().to_owned()),
+            Err(e) if e.code() == git2::ErrorCode::NotFound => Ok(String::new()),
+            Err(e) => Err(git_err(e)),
+        }
     };
     Ok(GitUser {
-        name: read("user.name"),
-        email: read("user.email"),
+        name: read("user.name")?,
+        email: read("user.email")?,
     })
 }

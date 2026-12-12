@@ -87,3 +87,74 @@ fn commit_paths_partial_selection() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn partial_commit_treats_selected_names_as_literals() {
+    let dir = temp_dir("literal-commit");
+    init_repo(&dir);
+    for name in ["[id].vue", "i.vue"] {
+        fs::write(dir.join(name), "base").unwrap();
+    }
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-m", "base"]);
+    fs::write(dir.join("[id].vue"), "selected").unwrap();
+    fs::write(dir.join("i.vue"), "staged").unwrap();
+    git(&dir, &["add", "i.vue"]);
+    fs::write(dir.join("i.vue"), "unstaged").unwrap();
+    let path = dir.to_str().unwrap();
+    commit_blocking(path, "partial", true, Some(vec!["[id].vue".into()])).unwrap();
+    assert_eq!(
+        run_git(path, &["show", "HEAD:i.vue"]).unwrap().stdout,
+        b"base"
+    );
+    assert_eq!(
+        run_git(path, &["show", ":i.vue"]).unwrap().stdout,
+        b"staged"
+    );
+    assert_eq!(
+        run_git(path, &["show", "HEAD:[id].vue"]).unwrap().stdout,
+        b"selected"
+    );
+    git(&dir, &["mv", "[id].vue", "[new].vue"]);
+    commit_blocking(
+        path,
+        "rename",
+        true,
+        Some(vec!["[id].vue".into(), "[new].vue".into()]),
+    )
+    .unwrap();
+    assert_eq!(
+        run_git(path, &["show", "HEAD:[new].vue"]).unwrap().stdout,
+        b"selected"
+    );
+    assert!(run_git(path, &["cat-file", "-e", "HEAD:[id].vue"]).is_err());
+    fs::remove_file(dir.join("[new].vue")).unwrap();
+    commit_blocking(path, "delete", true, Some(vec!["[new].vue".into()])).unwrap();
+    assert!(run_git(path, &["cat-file", "-e", "HEAD:[new].vue"]).is_err());
+    assert_eq!(
+        run_git(path, &["show", ":i.vue"]).unwrap().stdout,
+        b"staged"
+    );
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn personal_report_never_matches_everyone_or_partial_names() {
+    let dir = temp_dir("me");
+    init_repo(&dir);
+    let path = dir.to_str().unwrap();
+    git(&dir, &["config", "user.name", ""]);
+    git(&dir, &["config", "user.email", ""]);
+    assert!(current_author(path)
+        .unwrap_err()
+        .is_code(ErrorCode::ReportIdentityMissing));
+    git(&dir, &["config", "user.name", "Ann"]);
+    let by_name = current_author(path).unwrap();
+    assert!(!author_matches(&by_name, "Anna", "other@example.com"));
+    assert!(author_matches(&by_name, "Ann", "other@example.com"));
+    git(&dir, &["config", "user.email", "me@example.com"]);
+    let by_email = current_author(path).unwrap();
+    assert!(!author_matches(&by_email, "Ann", "other@example.com"));
+    assert!(author_matches(&by_email, "Anna", "me@example.com"));
+    fs::remove_dir_all(dir).unwrap();
+}

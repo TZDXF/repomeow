@@ -112,25 +112,25 @@ fn read_file_preview_text_binary_and_escape() {
     let outside = temp_project_dir("preview-outside");
     fs::write(Path::new(&outside).join("secret.txt"), "secret").unwrap();
 
-    let r = read_file_preview(dir.clone(), "a.txt".into()).unwrap();
+    let r = read_file_preview_blocking(dir.clone(), "a.txt".into()).unwrap();
     assert_eq!(r.text.as_deref(), Some("hello"));
     assert!(!r.truncated);
     assert_eq!(r.token_count, Some(1));
 
-    let r = read_file_preview(dir.clone(), "b.bin".into()).unwrap();
+    let r = read_file_preview_blocking(dir.clone(), "b.bin".into()).unwrap();
     assert!(r.text.is_none());
     assert_eq!(r.token_count, None);
 
     // 目录不是文件
-    assert!(read_file_preview(dir.clone(), "sub".into()).is_err());
+    assert!(read_file_preview_blocking(dir.clone(), "sub".into()).is_err());
     // .. 越界读取项目外文件被拒绝
     let escape = format!(
         "../{}/secret.txt",
         Path::new(&outside).file_name().unwrap().to_string_lossy()
     );
-    assert!(read_file_preview(dir.clone(), escape).is_err());
+    assert!(read_file_preview_blocking(dir.clone(), escape).is_err());
     // 不存在的文件
-    assert!(read_file_preview(dir.clone(), "nope.txt".into()).is_err());
+    assert!(read_file_preview_blocking(dir.clone(), "nope.txt".into()).is_err());
 
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&outside);
@@ -141,18 +141,23 @@ fn read_file_preview_truncates_on_utf8_boundary() {
     let dir = temp_project_dir("truncate");
     let p = Path::new(&dir);
     // 超出 512KB 的纯 ASCII + 边界处放多字节字符
-    let mut content = "a".repeat(PREVIEW_MAX_BYTES as usize);
+    let mut content = "a".repeat(PREVIEW_MAX_BYTES as usize - 1);
     content.push('中');
     content.push_str(&"b".repeat(64));
     fs::write(p.join("big.txt"), &content).unwrap();
 
-    let r = read_file_preview(dir.clone(), "big.txt".into()).unwrap();
+    let r = read_file_preview_blocking(dir.clone(), "big.txt".into()).unwrap();
     assert!(r.truncated);
-    let token_count = r.token_count.unwrap();
+    assert_eq!(r.token_count, None);
     let text = r.text.unwrap();
     assert!(text.len() <= PREVIEW_MAX_BYTES as usize);
     assert!(text.chars().all(|c| c == 'a'));
-    assert!(token_count > crate::commands::usage::count_o200k_tokens(&text));
+    assert_eq!(text.len(), PREVIEW_MAX_BYTES as usize - 1);
+    fs::write(p.join("big.txt"), [0xff, 0xfe]).unwrap();
+    assert!(read_file_preview_blocking(dir.clone(), "big.txt".into())
+        .unwrap()
+        .text
+        .is_none());
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -282,19 +287,24 @@ fn save_text_file_writes_and_validates() {
 
     // 正常写入
     let target = p.join("out.csv");
-    save_text_file(target.to_string_lossy().into_owned(), "a,b\n1,2\n".into()).unwrap();
+    save_text_file(
+        target.to_string_lossy().into_owned(),
+        "a,b\n1,2\n".into(),
+        None,
+    )
+    .unwrap();
     assert_eq!(fs::read_to_string(&target).unwrap(), "a,b\n1,2\n");
 
     // 空路径报错
     assert!(matches!(
-        save_text_file("".into(), "x".into()),
+        save_text_file("".into(), "x".into(), None),
         Err(ref e) if e.is_code(ErrorCode::SavePathRequired)
     ));
 
     // 父目录不存在报错
     let bad = p.join("missing/out.txt");
     assert!(matches!(
-        save_text_file(bad.to_string_lossy().into_owned(), "x".into()),
+        save_text_file(bad.to_string_lossy().into_owned(), "x".into(), None),
         Err(ref e) if e.is_code(ErrorCode::SaveParentDirMissing)
     ));
 
@@ -302,11 +312,37 @@ fn save_text_file_writes_and_validates() {
     let huge = "x".repeat(SAVE_TEXT_MAX_BYTES + 1);
     let target2 = p.join("huge.txt");
     assert!(matches!(
-        save_text_file(target2.to_string_lossy().into_owned(), huge),
+        save_text_file(target2.to_string_lossy().into_owned(), huge, None),
         Err(ref e) if e.is_code(ErrorCode::SaveContentTooLarge)
     ));
 
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn edit_rejects_truncated_or_stale_source_without_losing_tail() {
+    let dir = temp_project_dir("edit");
+    let path = Path::new(&dir)
+        .join("instructions.md")
+        .to_string_lossy()
+        .into_owned();
+    for prefix in [
+        "x".repeat(SAVE_TEXT_MAX_BYTES),
+        "x".repeat(SAVE_TEXT_MAX_BYTES - 1) + "猫",
+    ] {
+        let original = prefix + "!";
+        fs::write(&path, &original).unwrap();
+        let preview = read_file_preview_blocking(dir.clone(), "instructions.md".into()).unwrap();
+        assert!(preview.truncated);
+        let error = save_text_file(path.clone(), "edit".into(), preview.text).unwrap_err();
+        assert!(error.is_code(ErrorCode::SaveSourceChanged));
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+    fs::write(&path, "new").unwrap();
+    assert!(save_text_file(path.clone(), "edit".into(), Some("old".into())).is_err());
+    save_text_file(path.clone(), "edit".into(), Some("new".into())).unwrap();
+    assert_eq!(fs::read_to_string(path).unwrap(), "edit");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

@@ -403,7 +403,7 @@ pub struct FilePreview {
     pub text: Option<String>,
     /// 文本是否因超过大小上限被截断
     pub truncated: bool,
-    /// 完整文本按固定 o200k_base 编码器统计的 token 数;二进制文件为 None。
+    /// 完整文本按固定 o200k_base 编码器统计的 token 数;截断或二进制文件为 None。
     pub token_count: Option<i64>,
 }
 

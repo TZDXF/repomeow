@@ -60,6 +60,8 @@ const projects = JSON.parse(stdout).projects;
 
 ## 命令
 
+`-p` / `--project-directory` 接受绝对路径或相对于命令执行目录的路径，登记和查询时统一解析为绝对路径，空白参数会被拒绝。旧版登记的相对路径无法推断原工作目录，请在桌面端重新定位。移动或重新定位前请停止项目服务；应用会迁移 Wiki 和服务工作目录，遇到目标冲突会中止。有关联 Git worktree 时请使用 Git 管理工作区，不要直接移动仓库目录。
+
 `<项目目录>` 指项目目录;需要登记状态的命令在项目未登记或已归档时返回 `project_not_found`(`project get/archive/unarchive/delete` 可操作已归档项目)。`project read-file`、Wiki 与 `file` 命令直接按文件系统路径操作,不要求项目已登记;`terminal create`、终端/服务的 `-p` 过滤与 `service up` 要求项目已登记且未归档。
 
 删除、清空、全量覆盖配置/调度、整本 Wiki 重生成、文件覆盖与终端输入/启停只应在用户明确要求的范围内执行;报告生成前确认日期与作者口径,避免错误消耗 AI 额度。AI 配置和账号 token 属于敏感信息,不要写入日志或提交到仓库。

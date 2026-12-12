@@ -23,6 +23,11 @@ pub enum ErrorCode {
     ProjectPathConflict,
     MoveInvalidDirName,
     MoveSameLocation,
+    ReportIdentityMissing,
+    MoveServiceActive,
+    MoveWorktree,
+    MoveWikiConflict,
+    MoveRollbackFailed,
     MoveInsideSelf,
     MoveTargetExists,
     #[cfg(windows)]
@@ -129,6 +134,7 @@ pub enum ErrorCode {
 
     // ── 文件保存 ──────────────────────────────────────────────────────
     SavePathRequired,
+    SaveSourceChanged,
     SaveContentTooLarge,
     SaveParentDirMissing,
 
@@ -265,6 +271,11 @@ impl ErrorCode {
             Self::ProjectPathConflict => "project_path_conflict",
             Self::MoveInvalidDirName => "move_invalid_dir_name",
             Self::MoveSameLocation => "move_same_location",
+            Self::ReportIdentityMissing => "report_identity_missing",
+            Self::MoveServiceActive => "move_service_active",
+            Self::MoveWorktree => "move_worktree",
+            Self::MoveWikiConflict => "move_wiki_conflict",
+            Self::MoveRollbackFailed => "move_rollback_failed",
             Self::MoveInsideSelf => "move_inside_self",
             Self::MoveTargetExists => "move_target_exists",
             #[cfg(windows)]
@@ -347,6 +358,7 @@ impl ErrorCode {
             Self::DockerNoExportableContainers => "docker_no_exportable_containers",
             // 文件保存
             Self::SavePathRequired => "save_path_required",
+            Self::SaveSourceChanged => "save_source_changed",
             Self::SaveContentTooLarge => "save_content_too_large",
             Self::SaveParentDirMissing => "save_parent_dir_missing",
             Self::SearchInvalidRegex => "search_invalid_regex",

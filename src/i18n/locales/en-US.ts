@@ -46,6 +46,13 @@ export default {
     project_path_conflict: "A project already exists at this path",
     move_invalid_dir_name: "Invalid directory name",
     move_same_location: "New location is the same as the current one",
+    report_identity_missing:
+      "Configure a Git name or email for this repository before generating a personal report.",
+    move_service_active: "Stop the project’s running services before moving or relocating it.",
+    move_worktree: "This project has linked Git worktrees. Move or remove them with Git first.",
+    move_wiki_conflict:
+      "Both locations have Wiki data. Resolve the destination Wiki before moving.",
+    move_rollback_failed: "Could not fully roll back the move. Check these paths:",
     move_inside_self: "Cannot move a project into its own directory",
     move_target_exists: "Target directory already exists",
     move_robocopy_failed: "robocopy failed",
@@ -193,6 +200,8 @@ export default {
     docker_no_exportable_containers: "No containers to export. Start services first",
     // file save
     save_path_required: "Save path is required",
+    save_source_changed:
+      "The file changed or the preview was incomplete. Nothing was overwritten. Reopen the file to edit it.",
     save_content_too_large: "Content exceeds the byte limit",
     save_parent_dir_missing: "Target directory does not exist",
     // full-text search

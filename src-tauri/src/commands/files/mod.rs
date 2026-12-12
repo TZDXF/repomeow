@@ -43,7 +43,13 @@ pub fn resolve_markdown_image(root: String, image_path: String) -> AppResult<Str
 }
 
 #[tauri::command]
-pub fn read_file_preview(root: String, rel_path: String) -> AppResult<FilePreview> {
+pub async fn read_file_preview(root: String, rel_path: String) -> AppResult<FilePreview> {
+    tokio::task::spawn_blocking(move || read_file_preview_blocking(root, rel_path))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+pub(crate) fn read_file_preview_blocking(root: String, rel_path: String) -> AppResult<FilePreview> {
     directory::read_file_preview(root, rel_path)
 }
 
@@ -84,8 +90,12 @@ pub fn project_file_exists(root: String, rel_path: String) -> AppResult<bool> {
 }
 
 #[tauri::command]
-pub fn save_text_file(path: String, content: String) -> AppResult<()> {
-    save::save_text_file(path, content)
+pub fn save_text_file(
+    path: String,
+    content: String,
+    expected_content: Option<String>,
+) -> AppResult<()> {
+    save::save_text_file(path, content, expected_content.as_deref())
 }
 
 #[cfg(test)]

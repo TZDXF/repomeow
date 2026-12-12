@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::commands::wiki::wiki_dir_in;
 use crate::db::Db;
-use crate::path_util::clean_str;
+use crate::path_util::{absolute_project_path, clean_str};
 
 use super::ai_tool::*;
 use super::file_tool::*;
@@ -78,7 +78,7 @@ fn cli_parses_terminal_tab_commands() {
     else {
         panic!("expected terminal create npm");
     };
-    assert_eq!(project_directory, "D:/repo");
+    assert_eq!(project_directory, absolute_project_path("D:/repo").unwrap());
     assert_eq!(name, "dev");
     assert_eq!(package, "apps/web");
 
@@ -167,7 +167,7 @@ fn cli_parses_wiki_generate_and_update() {
     else {
         panic!("expected wiki generate");
     };
-    assert_eq!(project_directory, "D:/repo");
+    assert_eq!(project_directory, absolute_project_path("D:/repo").unwrap());
     assert_eq!(language.as_deref(), Some("en-US"));
     assert_eq!(concurrency, 4);
 
@@ -255,7 +255,10 @@ fn cli_parses_report_generate_defaults() {
     };
     assert_eq!(
         project_directories,
-        vec!["D:/a".to_string(), "D:/b".to_string()]
+        vec![
+            absolute_project_path("D:/a").unwrap(),
+            absolute_project_path("D:/b").unwrap()
+        ]
     );
     assert_eq!(period_type, "weekly");
     assert!(date_from.is_none());
@@ -675,7 +678,7 @@ fn cli_parses_project_management_commands() {
     else {
         panic!("expected project add");
     };
-    assert_eq!(project_directory, "D:/repo");
+    assert_eq!(project_directory, absolute_project_path("D:/repo").unwrap());
     assert_eq!(name.as_deref(), Some("demo"));
 
     let cli = Cli::try_parse_from([
@@ -1118,4 +1121,22 @@ fn save_file_rejects_link_escape_and_symlink_targets() {
 
     let _ = fs::remove_dir_all(project);
     let _ = fs::remove_dir_all(outside);
+}
+
+#[test]
+fn cli_project_identity_is_absolute_and_rejects_blank() {
+    assert_eq!(clean_str("   "), "");
+    assert!(Cli::try_parse_from(["repomeow", "project", "add", "-p", "   "]).is_err());
+    let cli = Cli::try_parse_from(["repomeow", "project", "add", "-p", "."]).unwrap();
+    let Commands::Project(ProjectCommands::Add {
+        project_directory, ..
+    }) = cli.command
+    else {
+        panic!()
+    };
+    assert_eq!(Path::new(&project_directory), env::current_dir().unwrap());
+    assert_eq!(
+        project_directory,
+        absolute_project_path(&project_directory).unwrap()
+    );
 }

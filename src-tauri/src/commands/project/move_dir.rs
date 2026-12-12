@@ -2,10 +2,11 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::repository::get;
+use super::repository::{get, update_path};
+use crate::commands::wiki::WikiMove;
+use crate::db::Db;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::Project;
-use crate::time_util::now_ts;
 
 /// 一次目录移动的校验结果(源/目标路径)
 pub(super) struct MovePlan {
@@ -14,7 +15,7 @@ pub(super) struct MovePlan {
     pub(super) target_str: String,
 }
 
-/// 校验移动参数并计算目标路径(不触碰磁盘)
+/// 校验移动参数并计算目标路径，不执行移动。
 pub(super) fn prepare_move(
     conn: &Connection,
     id: i64,
@@ -23,10 +24,13 @@ pub(super) fn prepare_move(
 ) -> AppResult<MovePlan> {
     let project = get(conn, id)?;
     let src = PathBuf::from(&project.path);
-    if !src.is_dir() {
+    if !src.is_absolute() || !src.is_dir() {
         return Err(AppError::coded(ErrorCode::InvalidPath, &project.path));
     }
-    let parent = Path::new(target_parent.trim());
+    let parent = PathBuf::from(
+        crate::path_util::absolute_project_path(target_parent)
+            .map_err(|_| AppError::coded(ErrorCode::InvalidPath, target_parent))?,
+    );
     if !parent.is_dir() {
         return Err(AppError::coded(
             ErrorCode::InvalidPath,
@@ -52,10 +56,10 @@ pub(super) fn prepare_move(
     if target_str.eq_ignore_ascii_case(&project.path) {
         return Err(AppError::coded(ErrorCode::MoveSameLocation, ""));
     }
-    if target.starts_with(&src) {
+    if parent.canonicalize()?.starts_with(src.canonicalize()?) {
         return Err(AppError::coded(ErrorCode::MoveInsideSelf, ""));
     }
-    if target.exists() {
+    if target.try_exists()? || target.is_symlink() {
         return Err(AppError::coded(
             ErrorCode::MoveTargetExists,
             target.to_string_lossy().to_string(),
@@ -72,6 +76,14 @@ pub(super) fn prepare_move(
     if registered.is_some() {
         return Err(AppError::coded(ErrorCode::ProjectPathConflict, target_str));
     }
+    // 直接 rename 会留下指向旧位置的绝对 gitdir。不能确认关联时同样拒绝移动。
+    if src.join(".git").try_exists()? {
+        let error = || AppError::coded(ErrorCode::MoveWorktree, &project.path);
+        let repo = git2::Repository::open(&src).map_err(|_| error())?;
+        if repo.is_worktree() || !repo.worktrees().map_err(|_| error())?.is_empty() {
+            return Err(error());
+        }
+    }
     Ok(MovePlan {
         src,
         target,
@@ -81,10 +93,17 @@ pub(super) fn prepare_move(
 
 /// 磁盘移动:同盘直接 rename;跨盘退回"复制 + 删除源"
 pub(super) fn move_folder(src: &Path, target: &Path) -> AppResult<()> {
+    if target.try_exists()? || target.is_symlink() {
+        return Err(AppError::coded(
+            ErrorCode::MoveTargetExists,
+            target.display().to_string(),
+        ));
+    }
     match std::fs::rename(src, target) {
         Ok(()) => Ok(()),
-        // Windows ERROR_NOT_SAME_DEVICE(17) / Unix EXDEV(18)
-        Err(e) if matches!(e.raw_os_error(), Some(17) | Some(18)) => {
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            // 只有自己排他创建的目录才能在复制失败时清理。
+            std::fs::create_dir(target)?;
             copy_across_devices(src, target)
         }
         Err(e) => Err(AppError::Io(e)),
@@ -165,30 +184,94 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// 落库:更新登记路径;失败时尽力把文件夹移回原位
-pub(super) fn apply_move(conn: &Connection, id: i64, plan: &MovePlan) -> AppResult<()> {
-    if let Err(e) = conn.execute(
-        "UPDATE projects SET path = ?1, updated_at = ?2 WHERE id = ?3",
-        params![plan.target_str, now_ts(), id],
-    ) {
-        let _ = std::fs::rename(&plan.target, &plan.src);
-        return Err(AppError::Db(e));
+/// 重新定位只改登记；物理移动与重新定位共享 Wiki、服务和数据库的一致性逻辑。
+pub(super) fn relocate(db: &Db, root: &Path, id: i64, path: &str) -> AppResult<Project> {
+    let project = get(&db.0.lock().unwrap(), id)?;
+    let target_str = crate::path_util::absolute_project_path(path)
+        .map_err(|_| AppError::coded(ErrorCode::InvalidPath, path))?;
+    let target = PathBuf::from(&target_str);
+    if !target.is_dir() {
+        return Err(AppError::coded(ErrorCode::InvalidPath, path));
     }
-    Ok(())
+    if project.path == target_str {
+        return Ok(project);
+    }
+    let plan = MovePlan {
+        src: project.path.into(),
+        target,
+        target_str,
+    };
+    apply_move(db, root, id, plan, false)
 }
 
-/// 应用内移动项目目录:把项目文件夹移动到新的父目录下(可同时改名),并更新登记路径。
-/// 同盘直接 rename;跨盘自动退回"复制 + 删除源"(大目录耗时较长,由异步命令承载)。
-// 命令端为不持锁移动拆成了 prepare_move/move_folder/apply_move 三阶段,此组合函数供测试使用
-#[allow(dead_code)]
-pub fn move_dir(
-    conn: &Connection,
+pub(super) fn move_dir(
+    db: &Db,
+    root: &Path,
     id: i64,
-    target_parent: &str,
-    dir_name: &str,
+    parent: &str,
+    name: &str,
 ) -> AppResult<Project> {
-    let plan = prepare_move(conn, id, target_parent, dir_name)?;
-    move_folder(&plan.src, &plan.target)?;
-    apply_move(conn, id, &plan)?;
-    get(conn, id)
+    let plan = prepare_move(&db.0.lock().unwrap(), id, parent, name)?;
+    apply_move(db, root, id, plan, true)
+}
+
+fn apply_move(db: &Db, root: &Path, id: i64, plan: MovePlan, physical: bool) -> AppResult<Project> {
+    let old_path = plan.src.to_string_lossy();
+    let wiki = WikiMove::prepare(root, &old_path, &plan.target_str)?;
+    crate::service::check_project_idle(root, id)?;
+    // 服务注册时保存 canonical 路径。重新定位时原目录可能已不存在，尽量解析其父目录。
+    let service_src = if plan.src.is_absolute() {
+        plan.src
+            .ancestors()
+            .find_map(|ancestor| {
+                Some(
+                    ancestor
+                        .canonicalize()
+                        .ok()?
+                        .join(plan.src.strip_prefix(ancestor).ok()?),
+                )
+            })
+            .unwrap_or_else(|| plan.src.clone())
+    } else {
+        plan.src.clone()
+    };
+    if physical {
+        // 大目录复制期间不持 SQLite 锁。
+        move_folder(&plan.src, &plan.target)?;
+    }
+    let result = wiki.commit(&plan.target_str, || {
+        let mut conn = db.0.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if get(&tx, id)?.path != old_path {
+            return Err(AppError::coded(
+                ErrorCode::ProjectPathConflict,
+                old_path.as_ref(),
+            ));
+        }
+        let project = update_path(&tx, id, &plan.target_str)?;
+        crate::service::relocate_project(root, id, &service_src, &plan.target, || {
+            tx.commit()?;
+            Ok(project)
+        })
+    });
+    if let Err(error) = &result {
+        if physical {
+            move_folder(&plan.target, &plan.src).map_err(|rollback| {
+                AppError::coded(
+                    ErrorCode::MoveRollbackFailed,
+                    format!(
+                        "{} → {}: {rollback} ({error})",
+                        plan.target.display(),
+                        old_path
+                    ),
+                )
+            })?;
+        }
+    } else {
+        for path in [&plan.src, &plan.target] {
+            crate::commands::git::invalidate_status(&path.to_string_lossy());
+            crate::commands::walk::invalidate(path);
+        }
+    }
+    result
 }

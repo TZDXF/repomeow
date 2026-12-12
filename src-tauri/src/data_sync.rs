@@ -2,6 +2,7 @@
 //! the writer lock on crash; the intent revision then exposes partial commits.
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use tauri::{AppHandle, Emitter, Manager};
@@ -25,13 +26,37 @@ pub(crate) fn lock_file(path: &Path) -> std::io::Result<File> {
 /// Replace a complete UTF-8 document; concurrent writers never share a temp file.
 pub(crate) fn atomic_write(path: &Path, body: &[u8]) -> std::io::Result<()> {
     static NEXT_WRITE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let temporary = path.with_extension(format!(
-        "{}.{}.tmp",
+    let temporary = path.with_file_name(format!(
+        ".repomeow-{}-{}-{}.tmp",
+        crate::time_util::now_ts_nanos(),
         std::process::id(),
         NEXT_WRITE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    fs::write(&temporary, body)?;
-    let result = fs::rename(&temporary, path);
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    let original_mode = {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        // 替换前临时文件不应比原文件更宽松，也不继承 setuid/setgid。
+        options.mode(0o600);
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_file() => Some(meta.permissions().mode() & 0o777),
+            Ok(_) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        }
+    };
+    let mut file = options.open(&temporary)?;
+    let result = (|| {
+        file.write_all(body)?;
+        #[cfg(unix)]
+        if let Some(mode) = original_mode {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(fs::Permissions::from_mode(mode))?;
+        }
+        drop(file);
+        fs::rename(&temporary, path)
+    })();
     if result.is_err() {
         let _ = fs::remove_file(temporary);
     }
@@ -134,6 +159,38 @@ pub(crate) fn monitor(app: AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_replacement_preserves_access_and_execution_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("mode-{}", crate::time_util::now_ts_nanos()));
+        atomic_write(&path, b"new").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+        for mode in [0o755, 0o600] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+            atomic_write(&path, b"updated").unwrap();
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                mode
+            );
+        }
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn failed_atomic_replace_cleans_up_only_its_temp_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "repomeow-replace-{}",
+            crate::time_util::now_ts_nanos()
+        ));
+        let target = dir.join("directory");
+        fs::create_dir_all(&target).unwrap();
+        assert!(atomic_write(&target, b"new").is_err());
+        assert!(target.is_dir());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn readers_wait_for_writer_and_failed_or_crashed_writes_still_invalidate() {

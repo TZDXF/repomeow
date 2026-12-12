@@ -271,18 +271,6 @@ async function loadCommits() {
       until = `${formatDate(range.value.to)} 23:59:59`,
       data = await Promise.all(
         projects.map(async (p) => {
-          // "仅自己":取该仓库 git 用户身份作为 --author 过滤;未配置则不过滤。
-          // "指定作者"的精确过滤在后端,这里只做预览(split 时按各作者取并集)。
-          let author: string | undefined;
-          if (authorMode.value === "me") {
-            const user = await cmd<GitUser>("git_current_user", { path: p.path }).catch(() => null);
-            author = user?.name || user?.email || undefined;
-          }
-          if (authorMode.value === "custom" && selectedAuthors.value.length === 1) {
-            // 单人指定作者时预览可用 --author 精确到该身份,多人则不预过滤(取并集)
-            const [only] = selectedAuthors.value;
-            author = only.email.trim() || only.name.trim() || undefined;
-          }
           return {
             projectName: p.name,
             projectDescription: p.description,
@@ -291,7 +279,8 @@ async function loadCommits() {
               since,
               until,
               maxCount: 500,
-              author,
+              onlyMe: authorMode.value === "me",
+              authors: authorMode.value === "custom" ? selectedAuthors.value : undefined,
             }),
           };
         }),

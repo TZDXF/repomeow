@@ -26,6 +26,7 @@ import CodeViewer from "@/components/files/CodeViewer.vue";
 import { cmd } from "@/lib/tauri";
 import { joinPath } from "@/lib/path";
 import { FILE_REF_CLASS, linkifyFileRefs, resolveRefPath } from "@/lib/ai-file-refs";
+import { canEditPreview } from "@/lib/file-preview";
 import { formatTokenCount } from "@/lib/chat";
 import { useSettingsStore } from "@/stores/settings";
 import type { FilePreview } from "@/types";
@@ -71,6 +72,7 @@ const props = defineProps<{
 let loadSeq = 0;
 
 const open = computed(() => props.relPath !== null),
+  canEdit = computed(() => !props.readOnly && !loading.value && canEditPreview(preview.value)),
   isMarkdown = computed(() => /\.(?:md|mdc|markdown)$/i.test(props.relPath ?? "")),
   drawerWidth = useLocalStorage("repomeow:ai-file-drawer-w", 680),
   DRAWER_MIN_W = 400,
@@ -113,7 +115,7 @@ function isDirty(): boolean {
 }
 
 onCliDataChanged(["file"], async () => {
-  if (!props.relPath) {
+  if (!props.relPath || loading.value || saving.value) {
     return;
   }
   if (isDirty()) {
@@ -125,50 +127,51 @@ onCliDataChanged(["file"], async () => {
       root: props.root,
       relPath: props.relPath,
     });
-  if (sequence === loadSeq) {
+  if (sequence === loadSeq && !isDirty()) {
+    if (!canEditPreview(fresh)) {
+      editing.value = false;
+    }
     preview.value = fresh;
   }
 });
 
-watch(
-  () => props.relPath,
-  async (rel, prevRel) => {
-    editing.value = false;
-    resetTranslation();
-    if (!rel) {
-      preview.value = null;
+watch([() => props.relPath, () => props.root], async ([rel, root], [prevRel, prevRoot]) => {
+  editing.value = false;
+  resetTranslation();
+  const seq = ++loadSeq;
+  if (!rel) {
+    loading.value = false;
+    preview.value = null;
+    return;
+  }
+  loading.value = true;
+  try {
+    const result = await cmd<FilePreview>("read_file_preview", {
+      root: props.root,
+      relPath: rel,
+    });
+    if (seq === loadSeq) {
+      preview.value = result;
+    }
+  } catch (e) {
+    if (seq !== loadSeq) {
       return;
     }
-    const seq = ++loadSeq;
-    loading.value = true;
-    try {
-      const result = await cmd<FilePreview>("read_file_preview", {
-        root: props.root,
-        relPath: rel,
-      });
-      if (seq === loadSeq) {
-        preview.value = result;
-      }
-    } catch (e) {
-      if (seq !== loadSeq) {
-        return;
-      }
-      toast.error(String(e));
-      // @ 引用跳转失败(文件不存在等):回到之前的文件,不直接关抽屉;
-      // 初次打开就失败(此时还没有任何已加载内容)才关闭
-      if (prevRel && preview.value) {
-        emit("navigate", prevRel);
-      } else {
-        preview.value = null;
-        emit("close");
-      }
-    } finally {
-      if (seq === loadSeq) {
-        loading.value = false;
-      }
+    toast.error(String(e));
+    // @ 引用跳转失败(文件不存在等):回到之前的文件,不直接关抽屉;
+    // 初次打开就失败(此时还没有任何已加载内容)才关闭
+    if (prevRel && root === prevRoot && preview.value) {
+      emit("navigate", prevRel);
+    } else {
+      preview.value = null;
+      emit("close");
     }
-  },
-);
+  } finally {
+    if (seq === loadSeq) {
+      loading.value = false;
+    }
+  }
+});
 
 function requestClose() {
   if (saving.value) {
@@ -210,7 +213,7 @@ onBeforeUnmount(() => {
 });
 
 function startEdit() {
-  if (props.readOnly) {
+  if (!canEdit.value) {
     return;
   }
   editing.value = true;
@@ -223,7 +226,7 @@ function cancelEdit() {
 
 async function save() {
   const rel = props.relPath;
-  if (props.readOnly || !rel || !preview.value || saving.value) {
+  if (!canEdit.value || !editing.value || !rel || !preview.value || saving.value) {
     return;
   }
   const text = viewer.value?.getText() ?? preview.value.text ?? "";
@@ -233,11 +236,18 @@ async function save() {
   }
   saving.value = true;
   try {
-    await cmd<void>("save_text_file", { path: joinPath(props.root, rel), content: text });
-    preview.value = await cmd<FilePreview>("read_file_preview", {
-      root: props.root,
-      relPath: rel,
+    const root = props.root,
+      seq = ++loadSeq;
+    await cmd<void>("save_text_file", {
+      path: joinPath(root, rel),
+      content: text,
+      expectedContent: preview.value.text,
     });
+    const fresh = await cmd<FilePreview>("read_file_preview", { root, relPath: rel });
+    if (seq !== loadSeq) {
+      return;
+    }
+    preview.value = fresh;
     editing.value = false;
     // 原文已变,旧译文作废
     resetTranslation();
@@ -402,7 +412,7 @@ function onMarkdownClick(e: MouseEvent) {
           v-if="!editing && !readOnly"
           size="sm"
           variant="outline"
-          :disabled="!preview || preview.text === null"
+          :disabled="!canEdit"
           @click="startEdit"
         >
           <Pencil class="h-3.5 w-3.5" />
@@ -413,7 +423,7 @@ function onMarkdownClick(e: MouseEvent) {
             <Undo2 class="h-3.5 w-3.5" />
             {{ t("common.cancel") }}
           </Button>
-          <Button size="sm" :disabled="saving" @click="save">
+          <Button size="sm" :disabled="saving || !canEdit" @click="save">
             <LoaderCircle v-if="saving" class="h-3.5 w-3.5 animate-spin" />
             <Save v-else class="h-3.5 w-3.5" />
             {{ saving ? t("common.saving") : t("common.save") }}
@@ -424,6 +434,12 @@ function onMarkdownClick(e: MouseEvent) {
         </Button>
       </header>
 
+      <p
+        v-if="!loading && preview?.truncated"
+        class="shrink-0 border-b px-4 py-1 text-xs text-muted-foreground"
+      >
+        {{ t("files.truncated") }}
+      </p>
       <div v-if="loading" class="flex flex-1 items-center justify-center">
         <LoaderCircle class="h-5 w-5 animate-spin text-muted-foreground" />
       </div>
@@ -435,12 +451,6 @@ function onMarkdownClick(e: MouseEvent) {
       </p>
       <!-- 编辑态一律走 CodeViewer(editable);非编辑态 Markdown 渲染、其余代码只读 -->
       <div v-else-if="editing || !isMarkdown" class="flex min-h-0 flex-1 flex-col">
-        <p
-          v-if="preview.truncated"
-          class="shrink-0 border-b px-4 py-1 text-xs text-muted-foreground"
-        >
-          {{ t("files.truncated") }}
-        </p>
         <CodeViewer
           :key="`${relPath}:${resetSeq}`"
           ref="viewer"

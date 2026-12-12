@@ -1,3 +1,4 @@
+use std::io::Read;
 use std::path::Path;
 
 use crate::commands::usage::count_o200k_tokens;
@@ -25,8 +26,23 @@ const README_CANDIDATES: &[&str] = &[
     "README",
 ];
 
-/// README 读取上限 512KB
-const README_MAX_BYTES: u64 = 512 * 1024;
+/// 只探测上限后一个字节。不要依赖可能随时变化的 metadata.len()。
+pub(super) fn read_prefix(file: &Path) -> std::io::Result<(Vec<u8>, bool)> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(file)?
+        .take(PREVIEW_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    let truncated = bytes.len() as u64 > PREVIEW_MAX_BYTES;
+    if truncated {
+        bytes.truncate(PREVIEW_MAX_BYTES as usize);
+        if let Err(error) = std::str::from_utf8(&bytes) {
+            if error.error_len().is_none() {
+                bytes.truncate(error.valid_up_to());
+            }
+        }
+    }
+    Ok((bytes, truncated))
+}
 
 /// 在目录中按候选名查找文件,返回第一个存在的文件名。
 /// 用 read_dir 做大小写精确匹配,避免 Windows/macOS 大小写不敏感文件系统
@@ -44,7 +60,7 @@ fn find_file(dir: &Path, candidates: &[&str]) -> Option<String> {
         .map(|name| name.to_string())
 }
 
-/// 读取项目根目录 README 全文;不存在时返回 None。
+/// 读取项目根目录 README（最多 512 KiB）;不存在时返回 None。
 /// 仅供后端内部使用(wiki 上下文收集);前端查看 README 走文件预览页
 pub(crate) fn read_readme(path: &str) -> AppResult<Option<String>> {
     ensure_dir(path)?;
@@ -53,20 +69,8 @@ pub(crate) fn read_readme(path: &str) -> AppResult<Option<String>> {
         return Ok(None);
     };
     let file = dir.join(&file_name);
-    // 超过上限只取前 README_MAX_BYTES 字节(按 UTF-8 边界截断)
-    let meta = std::fs::metadata(&file)?;
-    let content = if meta.len() > README_MAX_BYTES {
-        let bytes = std::fs::read(&file)?;
-        // 按 UTF-8 边界截断:跳过 continuation byte(0b10xxxxxx)
-        let mut end = README_MAX_BYTES as usize;
-        while end > 0 && (bytes[end] & 0xC0) == 0x80 {
-            end -= 1;
-        }
-        String::from_utf8_lossy(&bytes[..end]).into_owned()
-    } else {
-        std::fs::read_to_string(&file)?
-    };
-    Ok(Some(content))
+    let (bytes, _) = read_prefix(&file)?;
+    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
 /// 列出项目内某目录的直接子项(文件树逐层懒加载;dir 为 None/空串时列根层)。
@@ -115,27 +119,22 @@ pub(super) fn read_file_preview(root: String, rel_path: String) -> AppResult<Fil
     if !file.starts_with(&root_canon) || !file.is_file() {
         return Err(AppError::coded(ErrorCode::InvalidPath, rel_path));
     }
-    let bytes = std::fs::read(&file)?;
-    let sniff = &bytes[..bytes.len().min(BINARY_SNIFF_BYTES)];
-    if sniff.contains(&0) {
-        return Ok(FilePreview {
-            text: None,
-            truncated: false,
-            token_count: None,
-        });
-    }
-    let full_text = String::from_utf8_lossy(&bytes);
-    let token_count = count_o200k_tokens(&full_text);
-    let truncated = bytes.len() as u64 > PREVIEW_MAX_BYTES;
-    let mut end = bytes.len().min(PREVIEW_MAX_BYTES as usize);
-    // 按 UTF-8 边界截断:跳过 continuation byte(0b10xxxxxx)
-    while end > 0 && end < bytes.len() && (bytes[end] & 0xC0) == 0x80 {
-        end -= 1;
-    }
+    let (bytes, truncated) = read_prefix(&file)?;
+    // 非 UTF-8 文本不能无损回写，和二进制一样只允许外部打开。
+    let text = if bytes[..bytes.len().min(BINARY_SNIFF_BYTES)].contains(&0) {
+        None
+    } else {
+        String::from_utf8(bytes).ok()
+    };
+    // 不把前缀的 token 数冒充全文；截断预览不做分词。
+    let token_count = text
+        .as_deref()
+        .filter(|_| !truncated)
+        .map(count_o200k_tokens);
     Ok(FilePreview {
-        text: Some(String::from_utf8_lossy(&bytes[..end]).into_owned()),
-        truncated,
-        token_count: Some(token_count),
+        truncated: truncated && text.is_some(),
+        text,
+        token_count,
     })
 }
 

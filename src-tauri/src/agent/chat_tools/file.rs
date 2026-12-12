@@ -43,7 +43,7 @@ pub(super) fn read_project_file_tool(ctx: &ChatToolContext) -> AgentTool {
                         .clamp(1, READ_FILE_MAX_LINES) as usize;
                     // read_file_preview 内部已做 canonicalize + 根目录前缀校验,
                     // 拒绝越界路径与符号链接逃逸。
-                    let preview = read_file_preview(root.clone(), rel_path.clone())
+                    let preview = read_file_preview(root.clone(), rel_path.clone()).await
                         .map_err(tool_err)?;
                     let Some(text) = preview.text else {
                         return text_result(format!(

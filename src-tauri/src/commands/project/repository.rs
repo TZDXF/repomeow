@@ -59,7 +59,8 @@ pub fn load_tags(conn: &Connection, project_id: i64) -> AppResult<Vec<Tag>> {
 }
 
 fn project_from_row(row: ProjectRow, tags: Vec<Tag>) -> Project {
-    let path_exists = std::path::Path::new(&row.path).is_dir();
+    let location = std::path::Path::new(&row.path);
+    let path_exists = location.is_absolute() && location.is_dir();
     Project {
         id: row.id,
         path: row.path,
@@ -137,7 +138,8 @@ fn projects_with_tags(conn: &Connection, rows: Vec<ProjectRow>) -> AppResult<Vec
 pub fn add(conn: &Connection, path: &str, name: &str, description: &str) -> AppResult<Project> {
     // 入库前统一路径形态:同一目录的正反斜杠/尾斜杠写法归一,
     // 否则 SQLite UNIQUE 是字面比较,`C:\repo` 与 `C:/repo` 会登记成两个项目
-    let path = crate::path_util::clean_str(path);
+    let path = crate::path_util::absolute_project_path(path)
+        .map_err(|_| AppError::coded(ErrorCode::InvalidPath, path))?;
     if !std::path::Path::new(&path).is_dir() {
         return Err(AppError::coded(ErrorCode::InvalidPath, &path));
     }
@@ -244,8 +246,9 @@ pub fn update(conn: &Connection, id: i64, name: &str, description: &str) -> AppR
 
 /// 重新指定项目目录（项目被移动后修复登记路径；标签、自定义命令等关联随 id 保留）
 pub fn update_path(conn: &Connection, id: i64, path: &str) -> AppResult<Project> {
-    let path = crate::path_util::clean_str(path);
-    if path.is_empty() || !std::path::Path::new(&path).is_dir() {
+    let path = crate::path_util::absolute_project_path(path)
+        .map_err(|_| AppError::coded(ErrorCode::InvalidPath, path))?;
+    if !std::path::Path::new(&path).is_dir() {
         return Err(AppError::coded(ErrorCode::InvalidPath, &path));
     }
     let changed = conn

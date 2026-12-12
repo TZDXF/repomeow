@@ -20,6 +20,12 @@ type WrappedCommandError = Error & {
  * 不在此列,仅展示友好的 i18n 文案。
  */
 const GENERIC_DETAIL_CODES = new Set([
+  "save_source_changed",
+  "report_identity_missing",
+  "move_service_active",
+  "move_worktree",
+  "move_wiki_conflict",
+  "move_rollback_failed",
   "git_command_failed",
   "git_push_failed",
   "git_pull_failed",

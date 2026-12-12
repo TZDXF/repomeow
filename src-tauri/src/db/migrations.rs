@@ -1,4 +1,4 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::error::AppResult;
 
@@ -28,19 +28,12 @@ pub const LATEST_VERSION: i64 = 18;
 /// `user_version=14`,但报告作者列已经存在。已发布的迁移文件不能改写,
 /// 因此这里按列补齐而不是整段执行,避免重复 `ADD COLUMN` 让启动直接 panic。
 fn ensure_column(conn: &Connection, table: &str, column: &str, definition: &str) -> AppResult<()> {
-    let mut statement = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let mut rows = statement.query([])?;
-    while let Some(row) = rows.next()? {
-        let existing: String = row.get(1)?;
-        if existing == column {
-            return Ok(());
-        }
-    }
-
-    conn.execute_batch(&format!(
-        "ALTER TABLE {table} ADD COLUMN {column} {definition}"
-    ))?;
-    Ok(())
+    add_column_once(
+        conn,
+        table,
+        column,
+        &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+    )
 }
 
 fn migrate_report_authors(conn: &Connection) -> AppResult<()> {
@@ -136,15 +129,36 @@ fn migrate_project_notify(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// 兼容旧版本在 ALTER 已提交、user_version 尚未更新时中断的库。
+fn add_column_once(conn: &Connection, table: &str, column: &str, sql: &str) -> AppResult<()> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        [table, column],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        conn.execute_batch(sql)?;
+    }
+    Ok(())
+}
+
 /// 按 PRAGMA user_version 顺序应用迁移,保证幂等
 pub fn run(conn: &Connection) -> AppResult<()> {
+    // 先取得写锁再读版本，避免并发首启在等待期间拿到过期版本。
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    migrate(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn migrate(conn: &Connection) -> AppResult<()> {
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if version < 1 {
         conn.execute_batch(MIGRATION_001)?;
         conn.pragma_update(None, "user_version", 1)?;
     }
     if version < 2 {
-        conn.execute_batch(MIGRATION_002)?;
+        add_column_once(conn, "projects", "favorited_at", MIGRATION_002)?;
         conn.pragma_update(None, "user_version", 2)?;
     }
     if version < 3 {
@@ -152,31 +166,36 @@ pub fn run(conn: &Connection) -> AppResult<()> {
         conn.pragma_update(None, "user_version", 3)?;
     }
     if version < 4 {
-        conn.execute_batch(MIGRATION_004)?;
+        add_column_once(conn, "git_accounts", "token_invalid", MIGRATION_004)?;
         conn.pragma_update(None, "user_version", 4)?;
     }
     if version < 5 {
-        conn.execute_batch(MIGRATION_005)?;
+        add_column_once(conn, "projects", "auto_pull", MIGRATION_005)?;
         conn.pragma_update(None, "user_version", 5)?;
     }
     if version < 6 {
-        conn.execute_batch(MIGRATION_006)?;
+        add_column_once(conn, "report_schedules", "tag_ids", MIGRATION_006)?;
         conn.pragma_update(None, "user_version", 6)?;
     }
     if version < 7 {
-        conn.execute_batch(MIGRATION_007)?;
+        add_column_once(conn, "report_schedules", "previous_day", MIGRATION_007)?;
         conn.pragma_update(None, "user_version", 7)?;
     }
     if version < 8 {
-        conn.execute_batch(MIGRATION_008)?;
+        add_column_once(conn, "projects", "wiki_auto_update", MIGRATION_008)?;
         conn.pragma_update(None, "user_version", 8)?;
     }
     if version < 9 {
-        conn.execute_batch(MIGRATION_009)?;
+        // 009 没有 IF NOT EXISTS，旧库可能仅完成了建表。
+        if conn.table_exists(None, "ai_usage_log")? {
+            conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_ai_usage_log_created_at ON ai_usage_log (created_at)")?;
+        } else {
+            conn.execute_batch(MIGRATION_009)?;
+        }
         conn.pragma_update(None, "user_version", 9)?;
     }
     if version < 10 {
-        conn.execute_batch(MIGRATION_010)?;
+        add_column_once(conn, "ai_usage_log", "cached_tokens", MIGRATION_010)?;
         conn.pragma_update(None, "user_version", 10)?;
     }
     if version < 11 {
@@ -224,4 +243,45 @@ pub fn run(conn: &Connection) -> AppResult<()> {
         conn.pragma_update(None, "user_version", LATEST_VERSION)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interrupted_legacy_migrations_keep_existing_data() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATION_001).unwrap();
+        conn.execute_batch(MIGRATION_002).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        conn.execute_batch(MIGRATION_009.split("CREATE INDEX").next().unwrap())
+            .unwrap();
+        conn.execute_batch("INSERT INTO ai_usage_log(created_at,task_type) VALUES(1,'test')")
+            .unwrap();
+        run(&conn).unwrap();
+        run(&conn).unwrap();
+        let count: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM ai_usage_log INDEXED BY idx_ai_usage_log_created_at",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn migration_failure_rolls_back_ddl_and_version_together() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("CREATE TABLE ai_usage_log(broken INTEGER)")
+            .unwrap();
+        assert!(run(&conn).is_err());
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert!(conn.prepare("SELECT * FROM projects").is_err());
+    }
 }

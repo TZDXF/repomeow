@@ -26,10 +26,17 @@ export const useProjectsStore = defineStore("projects", () => {
     query = ref(""),
     selectedTagIds = ref<number[]>([]);
 
-  /** 写入全量索引;替换时保留旧 git 状态(后端仅在列表拉取时附带) */
+  /** 重新定位会保留项目 id，但不能继承旧目录的状态。 */
+  function preserveGit(project: Project, previous?: Project) {
+    if (previous?.path === project.path) {
+      project.git ??= previous.git;
+    }
+  }
+
+  /** 写入全量索引;替换时保留相同工作目录的 git 状态 */
   function upsertProjects(list: Project[]) {
     for (const p of list) {
-      p.git ??= projectsById.value.get(p.id)?.git ?? null;
+      preserveGit(p, projectsById.value.get(p.id));
       projectsById.value.set(p.id, p);
     }
   }
@@ -54,12 +61,12 @@ export const useProjectsStore = defineStore("projects", () => {
           query: query.value.trim() ? query.value.trim() : null,
           tagIds: selectedTagIds.value.length ? selectedTagIds.value : null,
         }),
-        prevGit = new Map(projects.value.map((p) => [p.id, p.git] as const));
+        previous = new Map(projects.value.map((p) => [p.id, p] as const));
       if (sequence !== fetchSequence) {
         return;
       }
       list.forEach((p) => {
-        p.git = prevGit.get(p.id) ?? p.git;
+        preserveGit(p, previous.get(p.id));
       });
       projects.value = list;
       upsertProjects(list);
@@ -79,7 +86,7 @@ export const useProjectsStore = defineStore("projects", () => {
     const all = await cmd<Project[]>("list_projects", { query: null, tagIds: null });
     const previous = projectsById.value;
     for (const project of all) {
-      project.git ??= previous.get(project.id)?.git ?? null;
+      preserveGit(project, previous.get(project.id));
     }
     projectsById.value = new Map(all.map((project) => [project.id, project]));
     await Promise.all([fetchProjects({ withGit: false }), fetchArchivedProjects()]);
@@ -110,7 +117,7 @@ export const useProjectsStore = defineStore("projects", () => {
     const fresh = await cmd<Project>("get_project", { id }),
       idx = projects.value.findIndex((p) => p.id === id);
     if (idx >= 0) {
-      fresh.git = projects.value[idx].git;
+      preserveGit(fresh, projects.value[idx]);
       projects.value[idx] = fresh;
     }
     upsertProjects([fresh]);
@@ -130,7 +137,7 @@ export const useProjectsStore = defineStore("projects", () => {
     if (!filtered) {
       const idx = projects.value.findIndex((p) => p.id === id);
       if (idx >= 0) {
-        fresh.git ??= projects.value[idx].git;
+        preserveGit(fresh, projects.value[idx]);
         projects.value[idx] = fresh;
       } else {
         projects.value.push(fresh);
@@ -240,23 +247,31 @@ export const useProjectsStore = defineStore("projects", () => {
       return;
     }
     const byPath = new Map(items.map((i) => [i.path, i.status]));
-    projects.value.forEach((p) => {
-      const st = byPath.get(p.path);
-      if (st) {
-        p.git = st;
+    const apply = (project: Project) => {
+      const status = byPath.get(project.path);
+      if (status) {
+        project.git = status;
       }
-    });
+    };
+    projectsById.value.forEach(apply);
+    projects.value.forEach(apply);
   }
 
-  /** 后台检查与 Git 写操作的统一事件入口。 */
+  /** 详情页可能不在筛选结果中，且同一项目的 worktree 不能覆盖主工作区。 */
   function applyGitProjectEvent(payload: GitProjectChangedPayload) {
-    const project =
-      (payload.project_id == null
-        ? undefined
-        : projects.value.find((p) => p.id === payload.project_id)) ??
-      projects.value.find((p) => p.path === payload.path);
-    if (project && project.path === payload.path) {
-      project.git = payload.status;
+    const matches = (project: Project) =>
+      project.path === payload.path &&
+      (payload.project_id == null || payload.project_id === project.id);
+    const indexed =
+      payload.project_id == null
+        ? [...projectsById.value.values()].find(matches)
+        : projectsById.value.get(payload.project_id);
+    if (indexed && matches(indexed)) {
+      indexed.git = payload.status;
+    }
+    const visible = projects.value.find(matches);
+    if (visible && visible !== indexed) {
+      visible.git = payload.status;
     }
     // 事件携带的就是刚查到的状态:登记到共享记录,紧随其后的聚焦/进页检查直接复用
     gitCheckCoordinator.record(payload.path, payload.status);

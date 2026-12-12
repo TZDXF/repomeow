@@ -18,11 +18,14 @@ use super::config::{
 };
 /// 更新 last_run_at,并要求恰好命中一个定时任务。
 /// 调用方传入 AppHandle 托管的数据库连接,避免使用独立连接。
-pub fn mark_last_run(conn: &rusqlite::Connection, schedule_id: &str) -> AppResult<()> {
-    let now_ts = crate::time_util::now_local().timestamp();
+pub fn mark_last_run(
+    conn: &rusqlite::Connection,
+    schedule_id: &str,
+    fired_at: i64,
+) -> AppResult<()> {
     let updated = conn.execute(
         "UPDATE report_schedules SET last_run_at = ?1 WHERE id = ?2",
-        rusqlite::params![now_ts, schedule_id],
+        rusqlite::params![fired_at, schedule_id],
     )?;
     if updated != 1 {
         return Err(AppError::coded(
@@ -206,6 +209,7 @@ pub(crate) async fn fire_schedule(
     app: &AppHandle,
     data_dir: &Path,
     schedule: &ReportSchedule,
+    fired_at: chrono::DateTime<chrono::Local>,
 ) -> AppResult<i64> {
     let task_label = if schedule.name.is_empty() {
         schedule.report_type.clone()
@@ -279,7 +283,7 @@ pub(crate) async fn fire_schedule(
     background_task.set_completed(1);
 
     // 4. 计算日期范围
-    let today = crate::time_util::now_local().date_naive();
+    let today = fired_at.date_naive();
     let today_str = today.format("%Y-%m-%d").to_string();
     let (date_from, date_to) = if is_weekly {
         if schedule.weekly_workweek {
@@ -334,7 +338,7 @@ pub(crate) async fn fire_schedule(
 
     if groups.is_empty() {
         eprintln!("[scheduler] {schedule_name}: 无提交记录,跳过");
-        // 不写历史、不更新 last_run_at,让下一次循环再次尝试
+        // 不写历史、不更新 last_run_at，等待下次触发
         return Err(AppError::coded(ErrorCode::SchedulerNoCommits, ""));
     }
     background_task.set_completed(2);
@@ -405,7 +409,7 @@ pub(crate) async fn fire_schedule(
     let mark_failed = {
         let db = app.state::<crate::db::Db>();
         let conn = db.0.lock().unwrap();
-        match mark_last_run(&conn, &schedule.id) {
+        match mark_last_run(&conn, &schedule.id, fired_at.timestamp()) {
             Ok(()) => None,
             Err(mark_err) => {
                 for (history_id, ..) in &saved {

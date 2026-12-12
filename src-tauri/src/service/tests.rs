@@ -11,6 +11,8 @@ fn temp_dir(label: &str) -> (PathBuf, PathBuf) {
     ));
     let project = root.join("project");
     fs::create_dir_all(&project).unwrap();
+    let db = crate::db::Db::open(&root.join("projects.db")).unwrap();
+    db.0.lock().unwrap().execute("INSERT INTO projects(id, path, name, created_at, updated_at) VALUES(7, ?1, 'demo', 0, 0)", [project.to_string_lossy()]).unwrap();
     (root, project)
 }
 
@@ -256,4 +258,92 @@ fn stale_runner_write_is_ignored_after_generation_bump() {
     assert_eq!(entry.generation, 2);
     assert_eq!(entry.exit_code, None);
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn relocate_preserves_service_id_relative_cwd_and_other_workspace() {
+    let (root, project) = temp_dir("move");
+    fs::create_dir(project.join("web")).unwrap();
+    let mut spec = spec_for(&project, "dev", "pnpm dev");
+    spec.cwd = "web".into();
+    let id = insert_entry(&root, &spec, ServiceStatus::Stopped, None);
+    let other = root.join("other-worktree");
+    fs::create_dir(&other).unwrap();
+    let other_id = insert_entry(
+        &root,
+        &spec_for(&other, "dev", "pnpm dev"),
+        ServiceStatus::Stopped,
+        None,
+    );
+    let before = get(&root, id).unwrap();
+    let src = project.canonicalize().unwrap();
+    let dst = root.join("moved");
+    fs::rename(&project, &dst).unwrap();
+    let fail = || Err::<(), _>(AppError::coded(ErrorCode::InvalidPath, "test"));
+    assert!(relocate_project(&root, 7, &src, &dst, fail).is_err());
+    assert_eq!(get(&root, id).unwrap().cwd, before.cwd);
+    relocate_project(&root, 7, &src, &dst, || Ok(())).unwrap();
+    let after = get(&root, id).unwrap();
+    assert_eq!(
+        after.cwd,
+        dst.join("web").canonicalize().unwrap().to_string_lossy()
+    );
+    assert_eq!(after.generation, before.generation);
+    assert_eq!(after.log_path, before.log_path);
+    let registry = registry::load(&root).unwrap();
+    assert!(!registry
+        .services
+        .contains_key(&Registry::key(&before.project_path, "dev")));
+    assert_eq!(
+        registry.services[&Registry::key(&after.project_path, "dev")].id,
+        id
+    );
+    assert_eq!(
+        get(&root, other_id).unwrap().project_path,
+        other.canonicalize().unwrap().to_string_lossy()
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn relocate_refuses_active_service_or_occupied_key_and_restart_rejects_reused_path() {
+    let (root, project) = temp_dir("move-conflict");
+    let spec = spec_for(&project, "dev", "echo ok");
+    let id = insert_entry(
+        &root,
+        &spec,
+        ServiceStatus::Running,
+        Some(std::process::id()),
+    );
+    let src = project.canonicalize().unwrap();
+    let dst = root.join("new");
+    fs::create_dir(&dst).unwrap();
+    let attempt = || relocate_project(&root, 7, &src, &dst, || Ok(()));
+    assert!(attempt().unwrap_err().is_code(ErrorCode::MoveServiceActive));
+    registry::with_registry(&root, |reg| {
+        let entry = reg.find_by_id_mut(id).unwrap();
+        entry.status = ServiceStatus::Stopped;
+        entry.pid = None;
+        entry.runner_pid = None;
+        Ok(())
+    })
+    .unwrap();
+    let mut other = spec_for(&dst, "dev", "echo other");
+    other.project_id = 8;
+    insert_entry(&root, &other, ServiceStatus::Stopped, None);
+    assert!(attempt()
+        .unwrap_err()
+        .is_code(ErrorCode::ProjectPathConflict));
+    let conn = rusqlite::Connection::open(root.join("projects.db")).unwrap();
+    conn.execute(
+        "UPDATE projects SET path = ?1 WHERE id = 7",
+        [dst.to_string_lossy()],
+    )
+    .unwrap();
+    drop(conn);
+    assert!(restart(&root, id, "test")
+        .unwrap_err()
+        .is_code(ErrorCode::ProjectPathConflict));
+    assert_eq!(get(&root, id).unwrap().generation, 1);
+    fs::remove_dir_all(root).unwrap();
 }

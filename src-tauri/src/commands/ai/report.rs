@@ -251,7 +251,7 @@ fn load_report_projects(db: &Db, project_ids: &[i64]) -> AppResult<Vec<ReportPro
 }
 
 /// 某项目在时间范围内的提交(以及每条提交的作者身份)。
-/// 「仅我自己」沿用旧逻辑:按仓库 `git config user.name` 取单个名字做包含匹配;
+/// 「仅我自己」优先精确匹配邮箱，无邮箱时匹配完整姓名；缺少身份按项目读取失败处理。
 /// 「指定作者」用 author 集合精确匹配并回传真实身份,便于分作者归组。
 type ProjectCommitsWithAuthors = (ReportProject, Vec<(GitCommitInfo, GitAuthor)>);
 
@@ -272,6 +272,13 @@ async fn collect_project_commits(
             .into_iter()
             .filter_map(|project| {
                 let path = project.path.clone();
+                if !std::path::Path::new(&path).is_absolute() {
+                    if tolerant {
+                        eprintln!("[report] 跳过需要重新定位的项目: {path}");
+                        return None;
+                    }
+                    return Some(Err(AppError::coded(ErrorCode::InvalidPath, path)));
+                }
                 // 结果保持 Result 以便区分"该项目读失败"与"该项目没有提交"
                 let commits: AppResult<Vec<(GitCommitInfo, GitAuthor)>> = match &filter {
                     AuthorFilter::All => {
@@ -289,41 +296,15 @@ async fn collect_project_commits(
                                     .collect()
                             })
                     }
-                    AuthorFilter::Me => {
-                        let author =
-                            git::run_git_current_user(&project.path)
-                                .ok()
-                                .and_then(|user| {
-                                    let name = user.name.trim();
-                                    let email = user.email.trim();
-                                    if !name.is_empty() {
-                                        Some(name.to_string())
-                                    } else if !email.is_empty() {
-                                        Some(email.to_string())
-                                    } else {
-                                        None
-                                    }
-                                });
-                        git::run_git_log(
+                    AuthorFilter::Me => git::current_author(&project.path).and_then(|author| {
+                        git::run_git_log_by_authors(
                             &project.path,
                             Some(&since),
                             Some(&until),
                             Some(500),
-                            author.as_deref(),
+                            &[author],
                         )
-                        .map(|commits| {
-                            commits
-                                .into_iter()
-                                .map(|commit| {
-                                    let author = GitAuthor {
-                                        name: commit.author.clone(),
-                                        email: String::new(),
-                                    };
-                                    (commit, author)
-                                })
-                                .collect()
-                        })
-                    }
+                    }),
                     AuthorFilter::Custom(authors) => git::run_git_log_by_authors(
                         &project.path,
                         Some(&since),

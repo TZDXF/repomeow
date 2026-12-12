@@ -243,6 +243,8 @@ fn commit_with_untracked_skips_nested_repo() {
     git(&dir, &["commit", "-m", "init"]);
 
     init_nested_repo(&dir, "sub-lib");
+    git(&dir, &["config", "core.quotePath", "true"]);
+    init_nested_repo(&dir, " 子项目[id]");
     fs::write(dir.join("b.txt"), "b").unwrap();
 
     // 勾选包含未跟踪:b.txt 被提交,嵌套仓库不被加成 embedded gitlink
@@ -255,7 +257,7 @@ fn commit_with_untracked_skips_nested_repo() {
         .unwrap();
     let tracked = String::from_utf8_lossy(&out.stdout);
     assert!(tracked.lines().any(|l| l == "b.txt"));
-    assert!(!tracked.lines().any(|l| l.starts_with("sub-lib")));
+    assert_eq!(tracked.lines().collect::<Vec<_>>(), ["a.txt", "b.txt"]);
 
     let _ = fs::remove_dir_all(&dir);
 }

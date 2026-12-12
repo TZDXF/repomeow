@@ -40,6 +40,7 @@ async fn run_loop(app: &AppHandle) {
         .0
         .clone();
 
+    let mut previous = None;
     loop {
         let schedules = match load_schedules(app) {
             Ok(s) => s,
@@ -50,17 +51,23 @@ async fn run_loop(app: &AppHandle) {
             }
         };
 
-        let now_local = crate::time_util::now_local();
-        let due = due_schedules(&schedules, &now_local, &cache_root);
-        for schedule in &due {
-            match isolate_panic(fire_schedule(app, &data_dir, schedule)).await {
-                Ok(Ok(_)) => {}
-                Ok(Err(e)) => eprintln!("[scheduler] {}: 执行失败: {e}", schedule.name),
-                Err(_) => eprintln!("[scheduler] {}: 执行发生 panic", schedule.name),
+        let instant = time::Instant::now();
+        let now = crate::time_util::now_local();
+        let due = due_schedules(&schedules, now, previous, &cache_root);
+        previous = Some(now);
+        if !due.is_empty() {
+            for (schedule, at) in due {
+                match isolate_panic(fire_schedule(app, &data_dir, schedule, at)).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(e)) => eprintln!("[scheduler] {}: 执行失败: {e}", schedule.name),
+                    Err(_) => eprintln!("[scheduler] {}: 执行发生 panic", schedule.name),
+                }
             }
+            // 先重读配置和运行状态，再检查执行期间跨过的时间点；失败不原地重试。
+            continue;
         }
 
-        if let Some(deadline) = earliest_fire(&schedules, &now_local) {
+        if let Some(deadline) = earliest_fire(&schedules, now, instant) {
             select! {
                 _ = time::sleep_until(deadline) => continue,
                 _ = notify.notified() => {

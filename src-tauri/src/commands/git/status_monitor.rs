@@ -459,11 +459,13 @@ pub(super) fn load_check_targets(
             notify_git_update: row.get(5)?,
         })
     };
-    let targets = if let Some(id) = project_id {
+    let mut targets = if let Some(id) = project_id {
         stmt.query_map([id], map)?.collect::<Result<Vec<_>, _>>()?
     } else {
         stmt.query_map([], map)?.collect::<Result<Vec<_>, _>>()?
     };
+    // 历史相对路径需要用户重新定位，不能在桌面进程的 cwd 执行自动拉取。
+    targets.retain(|target| Path::new(&target.path).is_absolute());
     if let Some(id) = project_id {
         if targets.is_empty() {
             return Err(AppError::coded(ErrorCode::ProjectNotFound, id.to_string()));

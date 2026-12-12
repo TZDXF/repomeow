@@ -20,7 +20,7 @@ pub(crate) const MODE_CUSTOM: &str = "custom";
 pub(crate) enum AuthorFilter {
     /// 所有人(历史行为)
     All,
-    /// 仅当前 git 用户(历史行为,按仓库解析 user.name)
+    /// 仅当前 Git 用户，优先邮箱，无邮箱时按完整姓名
     Me,
     /// 指定作者集合(非空)
     Custom(Vec<GitAuthor>),

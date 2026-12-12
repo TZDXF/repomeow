@@ -132,7 +132,14 @@ pub(crate) fn write_schedules(
     schedules: &[ReportSchedule],
 ) -> AppResult<()> {
     {
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // 页面或 CLI 读完配置后，调度器可能已成功执行。保存旧表单不能清掉去重基线。
+        let last_runs = tx
+            .prepare("SELECT id, last_run_at FROM report_schedules WHERE last_run_at IS NOT NULL")?
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<rusqlite::Result<std::collections::HashMap<_, _>>>()?;
         tx.execute("DELETE FROM report_schedules", [])?;
         for s in schedules {
             let ids_json = serde_json::to_string(&s.project_ids).unwrap_or_default();
@@ -158,7 +165,7 @@ pub(crate) fn write_schedules(
                     s.weekly_workweek as i64,
                     s.weekly_start_weekday,
                     s.weekly_end_weekday,
-                    s.last_run_at,
+                    last_runs.get(&s.id).copied().or(s.last_run_at),
                     s.previous_day as i64,
                     authors_json,
                     s.split_by_author as i64,
@@ -182,7 +189,7 @@ pub async fn run_report_schedule_now(
             .map_err(|_| AppError::coded(ErrorCode::ScheduleNotFound, id.to_string()))?
     };
     let data_dir = workday::data_dir(&app);
-    crate::scheduler::fire_schedule(&app, &data_dir, &schedule).await
+    crate::scheduler::fire_schedule(&app, &data_dir, &schedule, crate::time_util::now_local()).await
 }
 
 pub struct ScheduleNotify(pub Arc<Notify>);

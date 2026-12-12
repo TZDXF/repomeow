@@ -6,6 +6,8 @@
 
 mod context;
 mod paths;
+mod relocate;
+pub(crate) use relocate::WikiMove;
 mod snapshot;
 mod storage;
 mod types;

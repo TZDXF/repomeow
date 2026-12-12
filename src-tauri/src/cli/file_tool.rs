@@ -156,7 +156,7 @@ pub(super) fn save_file_impl(
             ))
         }
     };
-    files::save_text_file(target.to_string_lossy().into_owned(), body)
+    files::save_text_file(target.to_string_lossy().into_owned(), body, None)
         .map_err(|error| ToolFailure::from_app("写入文件失败", error))?;
     Ok(json!({ "path": rel, "saved": true }))
 }

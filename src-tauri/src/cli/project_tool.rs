@@ -2,7 +2,7 @@ use std::path::Path;
 
 use serde_json::{json, Value};
 
-use crate::commands::files::read_file_preview;
+use crate::commands::files::read_file_preview_blocking;
 use crate::commands::report::list_report_history_impl;
 use crate::commands::script;
 
@@ -42,7 +42,7 @@ pub(super) fn read_project_file_impl(
         .unwrap_or(READ_FILE_DEFAULT_LINES)
         .clamp(1, READ_FILE_MAX_LINES) as usize;
     // read_file_preview 内部已做 canonicalize + 根目录前缀校验,拒绝越界与符号链接逃逸。
-    let preview = read_file_preview(root, rel_path.clone())
+    let preview = read_file_preview_blocking(root, rel_path.clone())
         .map_err(|error| ToolFailure::from_app("读取文件失败", error))?;
     let Some(text) = preview.text else {
         return Err(ToolFailure::new(

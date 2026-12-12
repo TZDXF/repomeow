@@ -9,8 +9,25 @@ pub(crate) async fn git_log(
     until: Option<String>,
     max_count: Option<u32>,
     author: Option<String>,
+    only_me: bool,
+    authors: Option<Vec<GitAuthor>>,
 ) -> AppResult<Vec<GitCommitInfo>> {
     run_blocking(move || {
+        if only_me || authors.is_some() {
+            let authors = if only_me {
+                vec![current_author(&path)?]
+            } else {
+                authors.unwrap_or_default()
+            };
+            return run_git_log_by_authors(
+                &path,
+                since.as_deref(),
+                until.as_deref(),
+                max_count,
+                &authors,
+            )
+            .map(|pairs| pairs.into_iter().map(|(commit, _)| commit).collect());
+        }
         run_git_log(
             &path,
             since.as_deref(),
@@ -20,6 +37,18 @@ pub(crate) async fn git_log(
         )
     })
     .await
+}
+
+/// 预览与正式生成共用同一身份；不能让缺失配置退化为不过滤。
+pub(crate) fn current_author(path: &str) -> AppResult<GitAuthor> {
+    let user = run_git_current_user(path)?;
+    if user.name.is_empty() && user.email.is_empty() {
+        return Err(AppError::coded(ErrorCode::ReportIdentityMissing, path));
+    }
+    Ok(GitAuthor {
+        name: user.name,
+        email: user.email,
+    })
 }
 
 /// 「指定作者」匹配规则:按作者集合过滤提交、分作者归组与作者候选去重共用这一语义。

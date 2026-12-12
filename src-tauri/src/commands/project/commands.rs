@@ -1,10 +1,9 @@
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
-use super::move_dir::{apply_move, move_folder, prepare_move};
+use super::move_dir::{move_dir, relocate};
 use super::repository::{
     add, archive, get, get_by_path, list, list_archived, remove, set_auto_pull, set_favorite,
     set_notify_git_update, set_notify_wiki_update, set_wiki_auto_update, unarchive, update,
-    update_path,
 };
 use crate::db::Db;
 use crate::error::AppResult;
@@ -55,39 +54,32 @@ pub fn update_project(
 }
 
 #[tauri::command]
-pub fn update_project_path(db: State<'_, Db>, id: i64, path: String) -> AppResult<Project> {
-    let conn = db.0.lock().unwrap();
-    let old_path = get(&conn, id)?.path;
-    let project = update_path(&conn, id, &path)?;
-    if old_path != crate::path_util::clean_str(&path) {
-        // 旧路径不再指向该项目,清理其 git 状态与 walk 缓存/文件监听
-        // (新路径由前端主动刷新回填,walk 监听在下次扫描时按需安装)
-        crate::commands::git::invalidate_status(&old_path);
-        crate::commands::walk::invalidate(std::path::Path::new(&old_path));
-    }
-    Ok(project)
+pub async fn update_project_path(app: AppHandle, id: i64, path: String) -> AppResult<Project> {
+    tauri::async_runtime::spawn_blocking(move || {
+        relocate(&app.state::<Db>(), &crate::app_data_dir(&app)?, id, &path)
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
-// 异步命令:跨盘移动退回复制后大目录耗时较长,避免阻塞主线程。
-// 校验与落库仍持锁快速完成,磁盘移动阶段不持有数据库锁。
 #[tauri::command]
 pub async fn move_project_dir(
-    db: State<'_, Db>,
+    app: AppHandle,
     id: i64,
     target_parent: String,
     dir_name: String,
 ) -> AppResult<Project> {
-    let plan = {
-        let conn = db.0.lock().unwrap();
-        prepare_move(&conn, id, &target_parent, &dir_name)?
-    };
-    move_folder(&plan.src, &plan.target)?;
-    // 磁盘移动成功后,旧路径的 git 状态与 walk 缓存/文件监听已失效
-    crate::commands::git::invalidate_status(&plan.src.to_string_lossy());
-    crate::commands::walk::invalidate(&plan.src);
-    let conn = db.0.lock().unwrap();
-    apply_move(&conn, id, &plan)?;
-    get(&conn, id)
+    tauri::async_runtime::spawn_blocking(move || {
+        move_dir(
+            &app.state::<Db>(),
+            &crate::app_data_dir(&app)?,
+            id,
+            &target_parent,
+            &dir_name,
+        )
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
 #[tauri::command]

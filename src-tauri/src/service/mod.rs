@@ -26,6 +26,7 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::path_util::clean_str;
 use crate::time_util::now_ts;
 
+pub(crate) use registry::relocate_project;
 use registry::Registry;
 pub use registry::{
     ServiceEntry, ServiceHistoryRecord, ServiceLogs, ServicePtyOutput, ServiceStatus,
@@ -155,12 +156,55 @@ fn validate_spec(mut spec: ServiceSpec) -> AppResult<ServiceSpec> {
     Ok(spec)
 }
 
+/// Agent 允许在项目的其他 Git 工作区运行服务，但不能把任意子目录当成工作区。
+fn related_worktree(main: &Path, candidate: &Path) -> bool {
+    fn common_dir(root: &Path) -> Option<PathBuf> {
+        let repo = git2::Repository::open(root).ok()?;
+        if repo.workdir()?.canonicalize().ok()? != root.canonicalize().ok()? {
+            return None;
+        }
+        repo.commondir().canonicalize().ok()
+    }
+    common_dir(main).is_some_and(|common| common_dir(candidate).as_ref() == Some(&common))
+}
+
+pub(crate) fn check_project_idle(root: &Path, id: i64) -> AppResult<()> {
+    if let Some(entry) = list(root, Some(id))?.iter().find(|entry| is_active(entry)) {
+        return Err(AppError::coded(ErrorCode::MoveServiceActive, &entry.name));
+    }
+    Ok(())
+}
+
+/// 注册表可能来自旧版本或过期的项目页。持注册表锁再核实数据库，不在停止后才发现路径变化。
+fn verify_project(root: &Path, spec: &ServiceSpec) -> AppResult<()> {
+    use rusqlite::{Connection, OpenFlags, OptionalExtension};
+    let db =
+        Connection::open_with_flags(root.join("projects.db"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let registered: String = db
+        .query_row(
+            "SELECT path FROM projects WHERE id = ?1 AND archived_at IS NULL",
+            [spec.project_id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::coded(ErrorCode::ProjectNotFound, spec.project_id.to_string()))?;
+    let path = Path::new(&registered);
+    if !path.is_absolute()
+        || (!same_path(&path.canonicalize()?.to_string_lossy(), &spec.project_path)
+            && !related_worktree(path, Path::new(&spec.project_path)))
+    {
+        return Err(AppError::coded(ErrorCode::ProjectPathConflict, registered));
+    }
+    Ok(())
+}
+
 /// 同项目同 name 的服务:运行中则复用,退出/停止则沿用原 id 重启,不存在则创建。
 pub fn ensure(data_root: &Path, spec: ServiceSpec) -> AppResult<ServiceEnsureResult> {
     let spec = validate_spec(spec)?;
     let key = Registry::key(&spec.project_path, &spec.name);
     let (entry, created, reused, restarted, generation) =
         registry::with_registry(data_root, |registry| {
+            verify_project(data_root, &spec)?;
             registry.reconcile_all();
             let mut created = false;
             let mut reused = false;
@@ -178,6 +222,9 @@ pub fn ensure(data_root: &Path, spec: ServiceSpec) -> AppResult<ServiceEnsureRes
             } else {
                 let (active, same) = {
                     let entry = registry.services.get(&key).expect("key exists");
+                    if entry.project_id != spec.project_id {
+                        return Err(AppError::coded(ErrorCode::ServiceConflict, &spec.name));
+                    }
                     (is_active(entry), same_spec(entry, &spec))
                 };
                 if active {
@@ -256,14 +303,10 @@ pub fn restart(data_root: &Path, id: u64, source: &str) -> AppResult<ServiceEntr
     let (_, generation) = registry::with_registry(data_root, |registry| {
         registry.reconcile_all();
         let key = registry.find_key_by_id(id).ok_or_else(|| not_found(id))?;
-        {
-            let entry = registry.services.get(&key).expect("key exists");
-            process::kill_service_tree(entry.runner_pid, entry.pid);
-        }
-        let spec = {
-            let entry = registry.services.get(&key).expect("key exists");
-            spec_from_entry(entry, source)
-        };
+        let entry = registry.services.get(&key).expect("key exists");
+        let spec = validate_spec(spec_from_entry(entry, source))?;
+        verify_project(data_root, &spec)?;
+        process::kill_service_tree(entry.runner_pid, entry.pid);
         start_locked(data_root, registry, &key, &spec, false)?;
         let entry = registry.services.get(&key).expect("key exists").clone();
         let generation = entry.generation;

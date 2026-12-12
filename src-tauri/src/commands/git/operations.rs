@@ -143,18 +143,18 @@ pub(super) fn is_nested_repo_cached(
 
 /// 列出未跟踪目录中的嵌套 git 仓库(返回不带结尾 / 的相对路径)。
 /// 嵌套仓库是独立项目,不算本仓库的未提交内容
-pub(super) fn nested_repo_dirs(path: &str) -> Vec<String> {
-    let Ok(out) = run_git(path, &["ls-files", "--others", "--exclude-standard"]) else {
-        return Vec::new();
-    };
-    // 缓存本次扫描中已确认的嵌套仓库
-    let mut cache: std::collections::HashSet<String> = std::collections::HashSet::new();
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|l| is_nested_repo_cached(path, l, &mut cache))
-        .map(|l| l.trim_end_matches('/').to_string())
-        .collect()
+fn nested_repo_dirs(path: &str) -> AppResult<Vec<String>> {
+    // -z 返回原始路径，保留中文、空格与换行。扫描失败不能退化成 add -A。
+    let out = run_git(path, &["ls-files", "-z", "--others", "--exclude-standard"])?;
+    let mut dirs = Vec::new();
+    for raw in out.stdout.split(|&b| b == 0).filter(|p| p.ends_with(b"/")) {
+        let entry = std::str::from_utf8(raw)
+            .map_err(|e| AppError::coded(ErrorCode::GitCommandFailed, e.to_string()))?;
+        if is_nested_repo(path, entry) {
+            dirs.push(entry.trim_end_matches('/').to_string());
+        }
+    }
+    Ok(dirs)
 }
 
 /// 参考 IDEA 提交模型:已暂存内容与未暂存修改(含已解决的冲突文件)始终提交;
@@ -194,20 +194,37 @@ pub(crate) fn commit_blocking(
         if paths.is_empty() {
             return Err(AppError::coded(ErrorCode::GitPathsRequired, ""));
         }
-        let mut add_args: Vec<&str> = vec!["add", "-A", "--"];
-        add_args.extend(paths.iter().map(String::as_str));
-        run_git(path, &add_args)?;
-        let mut commit_args: Vec<&str> = vec!["commit", "-m", message, "--only", "--"];
+        let mut add_args: Vec<&str> = vec!["--literal-pathspecs", "add", "-A", "--"];
+        // 已暂存的删除/重命名旧路径已不在索引中，add 会报 pathspec 不匹配。
+        // commit --only 仍需收到这些路径，也会直接记录尚未暂存的删除。
+        for selected in &paths {
+            match std::fs::symlink_metadata(Path::new(path).join(selected)) {
+                Ok(_) => add_args.push(selected),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        if add_args.len() > 4 {
+            run_git(path, &add_args)?;
+        }
+        let mut commit_args: Vec<&str> = vec![
+            "--literal-pathspecs",
+            "commit",
+            "-m",
+            message,
+            "--only",
+            "--",
+        ];
         commit_args.extend(paths.iter().map(String::as_str));
         run_git(path, &commit_args)?;
     } else if include_untracked {
-        let nested = nested_repo_dirs(path);
+        let nested = nested_repo_dirs(path)?;
         if nested.is_empty() {
             run_git(path, &["add", "-A"])?;
         } else {
             let mut args: Vec<String> = vec!["add".into(), "-A".into(), "--".into(), ".".into()];
             for dir in &nested {
-                args.push(format!(":(exclude){dir}"));
+                args.push(format!(":(exclude,literal){dir}"));
             }
             let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
             run_git(path, &arg_refs)?;

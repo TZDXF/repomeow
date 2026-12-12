@@ -18,8 +18,8 @@ const result = await withTemp('repomeow-console-', async root => {
   const data = join(root, 'data');
   const env = { ...process.env, REPOMEOW_DATA_DIR: data };
   let calls = 0;
-  async function call(command, code = 0, selectedEnv = env) {
-    const p = await run(exe, command, { env: selectedEnv });
+  async function call(command, code = 0, selectedEnv = env, cwd) {
+    const p = await run(exe, command, { env: selectedEnv, cwd });
     assert.equal(p.code, code, JSON.stringify({ command, ...p }));
     const stdout = strictUTF8(p.stdout);
     const stderr = strictUTF8(p.stderr);
@@ -41,6 +41,23 @@ const result = await withTemp('repomeow-console-', async root => {
   assert(!existsSync(data), 'Parse failures should not publish invalidation');
   assert.equal((await call(['unknown-command'], 2)).code, 'invalid_arguments');
   assert.equal((await call(['project', 'get', '-p', join(root, 'missing')], 1)).code, 'project_not_found');
+  const relativeEnv = { ...env, REPOMEOW_DATA_DIR: join(root, 'relative-data') };
+  const a = join(root, 'first');
+  const b = join(root, 'second');
+  mkdirSync(a);
+  mkdirSync(b);
+  assert.equal((await call(['project', 'add', '-p', '   ', '--name', 'empty'], 2, relativeEnv, a)).code, 'invalid_arguments');
+  // Read-only commands share no CLI writer lock: race first open on a brand-new database.
+  const emptyLists = await parallel(Array.from({ length: 4 }, () =>
+    call(['project', 'list'], 0, relativeEnv)));
+  assert(emptyLists.every(list => list.projects.length === 0));
+  const first = await call(['project', 'add', '-p', '.', '--name', 'one'], 0, relativeEnv, a);
+  assert.equal(first.path, a);
+  assert.equal((await call(['project', 'get', '-p', '.'], 1, relativeEnv, b)).code, 'project_not_found');
+  const second = await call(['project', 'add', '-p', '.', '--name', 'two'], 0, relativeEnv, b);
+  assert.notEqual(first.id, second.id);
+  assert.equal((await call(['project', 'get', '-p', a], 0, relativeEnv, b)).id, first.id);
+  assert.equal((await call(['project', 'get', '-p', '.'], 0, relativeEnv, b)).id, second.id);
   const project = join(root, '中文项目');
   mkdirSync(project);
   const added = await call(['project', 'add', '-p', project, '--name', '中文项目', '--description', '初始']);
@@ -163,7 +180,7 @@ const result = await withTemp('repomeow-console-', async root => {
   await call(['tag', 'delete', '--id', tag.id]);
   await call(['project', 'delete', '-p', project]);
   assert.equal((await call(['project', 'list'])).projects.length, 0);
-  assert.equal(calls, process.platform === 'win32' ? 69 : 66);
+  assert.equal(calls, process.platform === 'win32' ? 79 : 76);
   return { passed: true, calls, exe, tag };
 });
 console.log(JSON.stringify(result));

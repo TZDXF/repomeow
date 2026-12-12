@@ -13,6 +13,9 @@ use std::path::{Path, PathBuf};
 
 /// 去掉尾随分隔符,但保留根(盘符根 `C:` → `C:\`、`/` 本身)
 fn trim_trailing_seps(s: &str, sep: char) -> String {
+    if s.is_empty() {
+        return String::new();
+    }
     let t = s.trim_end_matches(sep);
     if t.len() == 2 && t.ends_with(':') {
         // Windows 盘符根:`C:` 是盘符相对路径,与 `C:\` 语义不同,必须补回
@@ -37,6 +40,29 @@ pub fn clean_str(s: &str) -> String {
     {
         trim_trailing_seps(s, '/')
     }
+}
+
+/// 项目身份不能随进程工作目录变化。允许查询已经移走的目录，不要求路径存在。
+/// 对现存的 Unix `..` 由文件系统解析，避免词法折叠跨符号链接时指向另一项目。
+pub(crate) fn absolute_project_path(input: &str) -> std::io::Result<String> {
+    let input = clean_str(input);
+    if input.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "empty project path",
+        ));
+    }
+    let path = std::path::absolute(input)?;
+    #[cfg(unix)]
+    let path = if path
+        .components()
+        .any(|part| part == std::path::Component::ParentDir)
+    {
+        path.canonicalize()?
+    } else {
+        path
+    };
+    Ok(clean_str(&path.to_string_lossy()))
 }
 
 /// `clean_str` 的 PathBuf 形式(HashMap key、路径比较用)

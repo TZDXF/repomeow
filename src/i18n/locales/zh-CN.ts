@@ -47,6 +47,11 @@ export default {
     project_path_conflict: "项目已存在",
     move_invalid_dir_name: "目录名不合法",
     move_same_location: "新位置与原位置相同",
+    report_identity_missing: "请先配置该仓库的 Git 用户名或邮箱，再生成个人报告",
+    move_service_active: "请先停止该项目正在运行的服务，再移动或重新定位项目",
+    move_worktree: "项目关联了 Git 工作区，请先用 Git 移动或移除关联工作区",
+    move_wiki_conflict: "新旧目录均有 Wiki 数据，为避免覆盖请先处理目标 Wiki",
+    move_rollback_failed: "项目移动未能完全回滚，请检查以下路径",
     move_inside_self: "不能移动到项目目录内部",
     move_target_exists: "目标目录已存在",
     move_robocopy_failed: "robocopy 复制失败",
@@ -175,6 +180,7 @@ export default {
     docker_no_exportable_containers: "没有已创建的容器可导出，请先启动服务",
     // 文件保存
     save_path_required: "保存路径不能为空",
+    save_source_changed: "文件已更改或预览不完整，未覆盖原文件。请重新打开后再编辑",
     save_content_too_large: "内容超过字节上限",
     save_parent_dir_missing: "目标目录不存在",
     // 全文搜索

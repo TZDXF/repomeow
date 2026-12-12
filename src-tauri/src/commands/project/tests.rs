@@ -327,7 +327,10 @@ fn update_path_relocates_and_validates() {
 #[test]
 fn move_dir_renames_and_validates() {
     let conn = test_conn();
-    let dir = std::env::temp_dir();
+    let dir = std::env::temp_dir().join(format!(
+        "repomeow-move-{}",
+        crate::time_util::now_ts_nanos()
+    ));
     let src = dir.join("repomeow-move-src");
     let other = dir.join("repomeow-move-other");
     let taken = dir.join("repomeow-move-taken");
@@ -340,41 +343,42 @@ fn move_dir_renames_and_validates() {
     let p = add(&conn, &src.to_string_lossy(), "demo", "").unwrap();
     let _other_p = add(&conn, &other.to_string_lossy(), "other", "").unwrap();
 
+    let db = db::Db(std::sync::Mutex::new(conn));
     // 目标已存在 / 已被其他项目登记 / 移入自身内部 / 位置未变化 / 目录名带分隔符,均拒绝
     assert!(matches!(
-        move_dir(&conn, p.id, &dir.to_string_lossy(), "repomeow-move-taken"),
+        move_dir(&db, &dir, p.id, &dir.to_string_lossy(), "repomeow-move-taken"),
         Err(ref e) if e.is_code(crate::error::ErrorCode::MoveTargetExists)
     ));
     // 目标路径已被其他项目登记(磁盘目录已存在 → MoveTargetExists 优先)
     // 验证路径冲突的 ProjectPathConflict:把 other 目录移除后再试
     std::fs::remove_dir_all(&other).unwrap();
     assert!(matches!(
-        move_dir(&conn, p.id, &dir.to_string_lossy(), "repomeow-move-other"),
+        move_dir(&db, &dir, p.id, &dir.to_string_lossy(), "repomeow-move-other"),
         Err(ref e) if e.is_code(crate::error::ErrorCode::ProjectPathConflict)
     ));
     // 还原以供后续不受影响
     std::fs::create_dir_all(&other).unwrap();
     assert!(matches!(
-        move_dir(&conn, p.id, &src.to_string_lossy(), "inner"),
+        move_dir(&db, &dir, p.id, &src.to_string_lossy(), "inner"),
         Err(ref e) if e.is_code(crate::error::ErrorCode::MoveInsideSelf)
     ));
     assert!(matches!(
-        move_dir(&conn, p.id, &dir.to_string_lossy(), "repomeow-move-src"),
+        move_dir(&db, &dir, p.id, &dir.to_string_lossy(), "repomeow-move-src"),
         Err(ref e) if e.is_code(crate::error::ErrorCode::MoveSameLocation)
     ));
     assert!(matches!(
-        move_dir(&conn, p.id, &dir.to_string_lossy(), "bad/name"),
+        move_dir(&db, &dir, p.id, &dir.to_string_lossy(), "bad/name"),
         Err(ref e) if e.is_code(crate::error::ErrorCode::MoveInvalidDirName)
     ));
 
     // 正常移动 + 改名:磁盘目录移动,登记路径同步更新
-    let moved = move_dir(&conn, p.id, &dir.to_string_lossy(), "repomeow-move-dst").unwrap();
+    let moved = move_dir(&db, &dir, p.id, &dir.to_string_lossy(), "repomeow-move-dst").unwrap();
     assert!(!src.exists() && dst.is_dir());
     assert_eq!(moved.path, dst.to_string_lossy());
     assert!(moved.path_exists);
 
     std::fs::remove_dir_all(&dst).ok();
-    std::fs::remove_dir_all(&taken).ok();
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -467,4 +471,98 @@ fn list_query_splits_space_separated_terms_with_and() {
     assert!(list(&conn, Some("web  alpha   beta ".into()), None)
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn moving_main_or_linked_worktree_keeps_both_in_place() {
+    use crate::error::ErrorCode;
+    let dir = std::env::temp_dir().join(format!(
+        "repomeow-move-wt-{}",
+        crate::time_util::now_ts_nanos()
+    ));
+    let main = dir.join("main");
+    let linked = main.join(".worktrees/topic");
+    std::fs::create_dir_all(linked.parent().unwrap()).unwrap();
+    {
+        let repo = git2::Repository::init(&main).unwrap();
+        let sig = git2::Signature::now("Test", "test@example.org").unwrap();
+        let tree = repo
+            .find_tree(repo.treebuilder(None).unwrap().write().unwrap())
+            .unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "initial", &tree, &[])
+            .unwrap();
+        repo.worktree("topic", &linked, None).unwrap();
+    }
+    let db = db::Db(std::sync::Mutex::new(test_conn()));
+    for src in [&main, &linked] {
+        let p = add(&db.0.lock().unwrap(), &src.to_string_lossy(), "demo", "").unwrap();
+        let error = move_dir(&db, &dir, p.id, &dir.to_string_lossy(), "new").unwrap_err();
+        assert!(error.is_code(ErrorCode::MoveWorktree), "{error}");
+        assert_eq!(get(&db.0.lock().unwrap(), p.id).unwrap().path, p.path);
+        assert!(git2::Repository::open(src).unwrap().head().is_ok());
+    }
+    assert!(!dir.join("new").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn move_and_relocate_preserve_wiki_and_roll_back_on_conflict_or_db_failure() {
+    use crate::commands::wiki::{load_wiki_at, load_wiki_config_at, operation_guard, wiki_dir_at};
+    use crate::error::ErrorCode;
+    use std::fs;
+    let dir = std::env::temp_dir().join(format!(
+        "repomeow-move-wiki-{}",
+        crate::time_util::now_ts_nanos()
+    ));
+    let src = dir.join("before");
+    let dst = dir.join("after");
+    fs::create_dir_all(&src).unwrap();
+    let db = db::Db(std::sync::Mutex::new(test_conn()));
+    let p = add(&db.0.lock().unwrap(), &src.to_string_lossy(), "demo", "").unwrap();
+    let old = wiki_dir_at(&dir, &p.path);
+    let new = wiki_dir_at(&dir, &dst.to_string_lossy());
+    fs::create_dir_all(old.join("pages")).unwrap();
+    fs::write(old.join("config.json"), r#"{"concurrency":2}"#).unwrap();
+    fs::write(old.join("pages/01.md"), "body").unwrap();
+    let meta = serde_json::json!({"projectPath":p.path,"headSha":"abc","generatedAt":"2026-01-01","status":"completed","unknown":42,"outline":[{"id":"one","file":"01.md","title":"Intro"}]}).to_string();
+    fs::write(old.join("meta.json"), &meta).unwrap();
+    let move_it = || move_dir(&db, &dir, p.id, &dir.to_string_lossy(), "after");
+    let lock = operation_guard(&old).unwrap();
+    assert!(move_it().is_err());
+    drop(lock);
+    fs::create_dir(&new).unwrap();
+    assert!(move_it().unwrap_err().is_code(ErrorCode::MoveWikiConflict));
+    fs::remove_dir(&new).unwrap();
+    db.0.lock().unwrap().execute_batch("CREATE TRIGGER fail_move BEFORE UPDATE OF path ON projects BEGIN SELECT RAISE(ABORT, 'test'); END;").unwrap();
+    assert!(move_it().is_err());
+    assert!(src.is_dir() && !dst.exists() && !new.exists());
+    assert_eq!(fs::read_to_string(old.join("meta.json")).unwrap(), meta);
+    db.0.lock()
+        .unwrap()
+        .execute_batch("DROP TRIGGER fail_move")
+        .unwrap();
+    let check = |path: &str| {
+        let wiki = load_wiki_at(&dir, path).unwrap();
+        assert_eq!(wiki.meta.project_path, path);
+        assert_eq!(wiki.meta.head_sha.as_deref(), Some("abc"));
+        assert_eq!(wiki.meta.generated_at, "2026-01-01");
+        assert_eq!(wiki.pages[0].content, "body");
+        assert_eq!(
+            load_wiki_config_at(&dir, path).unwrap().concurrency,
+            Some(2)
+        );
+        let raw = fs::read(wiki_dir_at(&dir, path).join("meta.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&raw).unwrap()["unknown"],
+            42
+        );
+    };
+    let moved = move_it().unwrap();
+    assert!(!old.exists());
+    check(&moved.path);
+    fs::rename(&dst, &src).unwrap();
+    let relocated = super::move_dir::relocate(&db, &dir, p.id, &p.path).unwrap();
+    assert!(!new.exists());
+    check(&relocated.path);
+    fs::remove_dir_all(dir).unwrap();
 }

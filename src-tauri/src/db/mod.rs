@@ -23,8 +23,24 @@ impl Db {
 }
 
 pub fn init(conn: &Connection) -> AppResult<()> {
-    conn.busy_timeout(std::time::Duration::from_secs(10))?;
-    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
+    use std::time::{Duration, Instant};
+    let timeout = Duration::from_secs(10);
+    conn.busy_timeout(timeout)?;
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    // 并发首开时多个连接都要从读锁升级到独占锁，SQLite 可能直接返回 BUSY，
+    // 不调用 busy handler。只重试这条独立的 PRAGMA，不重放迁移或其他错误。
+    let start = Instant::now();
+    loop {
+        match conn.execute_batch("PRAGMA journal_mode = WAL;") {
+            Err(e)
+                if e.sqlite_error_code() == Some(rusqlite::ErrorCode::DatabaseBusy)
+                    && start.elapsed() < timeout =>
+            {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            result => break result?,
+        }
+    }
     migrations::run(conn)?;
     Ok(())
 }
@@ -109,6 +125,30 @@ mod tests {
         ] {
             assert!(has_column(conn, table, column), "{table}.{column} 应存在");
         }
+    }
+
+    #[test]
+    fn concurrent_first_open_migrates_once() {
+        let dir = std::env::temp_dir().join(format!(
+            "repomeow-db-race-{}",
+            crate::time_util::now_ts_nanos()
+        ));
+        let path = dir.join("projects.db");
+        let barrier = std::sync::Barrier::new(4);
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    let db = Db::open(&path).unwrap();
+                    assert!(has_column(
+                        &db.0.lock().unwrap(),
+                        "projects",
+                        "notify_git_update"
+                    ));
+                });
+            }
+        });
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

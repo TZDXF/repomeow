@@ -375,3 +375,30 @@ describe("projects store Git 检查协调", () => {
     gitCheckCoordinator.reset();
   });
 });
+
+it("筛选外的详情页接收 Git 单项事件和批量状态，不混入 worktree", async () => {
+  setActivePinia(createPinia());
+  cmdMock.mockReset();
+  const store = useProjectsStore(),
+    other = makeProject(2, "other");
+  cmdMock.mockResolvedValueOnce([project(), other]);
+  await store.fetchProjects({ withGit: false });
+  cmdMock.mockResolvedValueOnce([other]);
+  await store.setQuery("other");
+  expect(store.projects.map((p) => p.id)).toEqual([2]);
+  store.applyGitProjectEvent(event("D:\\worktree"));
+  expect(store.getProjectById(1)?.git).toBeNull();
+  store.applyGitProjectEvent(event());
+  expect(store.getProjectById(1)?.git).toEqual(status);
+  store.applyGitStatusItems([{ path: project().path, status: { ...status, branch: "topic" } }]);
+  expect(store.getProjectById(1)?.git?.branch).toBe("topic");
+  cmdMock.mockResolvedValueOnce([project(), other]);
+  await store.setQuery("");
+  expect(store.projects[0].git?.branch).toBe("topic");
+  cmdMock.mockResolvedValueOnce([{ ...project(), path: "D:\\new" }, other]);
+  await store.fetchProjects({ withGit: false });
+  store.applyGitProjectEvent(event());
+  expect(store.getProjectById(1)?.git).toBeNull();
+  expect(store.projects[0].git).toBeNull();
+  gitCheckCoordinator.reset();
+});

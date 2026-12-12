@@ -10,7 +10,7 @@ pub use commands::*;
 pub use repository::normalize_stored_paths;
 
 #[cfg(test)]
-pub use move_dir::move_dir;
+use move_dir::move_dir;
 pub(crate) use repository::{
     add, archive, get, get_by_path, list, list_archived, remove, set_auto_pull, set_favorite,
     set_wiki_auto_update, unarchive, update,
