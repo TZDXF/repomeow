@@ -5,6 +5,8 @@ pub mod cli;
 mod commands;
 mod data_sync;
 mod db;
+#[cfg(feature = "desktop-bench")]
+mod desktop_bench;
 mod env_refresh;
 mod error;
 mod models;
@@ -148,6 +150,8 @@ pub fn run() {
             // 数据库文件: ~/.repomeow/projects.db
             // (Windows: C:\Users\<user>\.repomeow\projects.db)
             let dir = app_data_dir(app.handle())?;
+            #[cfg(feature = "desktop-bench")]
+            desktop_bench::install(app.handle(), &dir);
             let db = Db::open(&dir.join("projects.db"))?;
             // 清洗入库归一化前的存量登记路径(统一分隔符风格,消除同目录重复登记)
             commands::project::normalize_stored_paths(&db.0.lock().unwrap());
@@ -174,6 +178,8 @@ pub fn run() {
             if !silent_start {
                 if let Some(window) = app.get_webview_window("main") {
                     let _ = window.show();
+                    #[cfg(feature = "desktop-bench")]
+                    let _ = std::fs::write(dir.join("shown"), []);
                     let _ = window.set_focus();
                 }
             }

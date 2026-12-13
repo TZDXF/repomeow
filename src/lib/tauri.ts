@@ -1,3 +1,4 @@
+import { measure } from "./bench-ipc";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { i18n } from "@/i18n";
@@ -118,6 +119,9 @@ export function translateCommandErrorForTest(error: unknown): string {
 /** 调用 Rust 命令,参数 key 用 camelCase(Tauri 自动映射 snake_case) */
 export async function cmd<T>(name: string, args?: Record<string, unknown>): Promise<T> {
   try {
+    if (import.meta.env.MODE === "desktop-bench") {
+      return await measure(name, () => invoke<T>(name, args));
+    }
     return await invoke<T>(name, args);
   } catch (error) {
     const wrapped = new Error(translateCommandError(error)) as WrappedCommandError;

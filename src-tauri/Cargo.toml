@@ -158,3 +158,9 @@ debug = true
 
 [profile.dev-debug.package."*"]
 debug = true
+
+[features]
+desktop-bench = ["tauri/custom-protocol"]
+
+[profile.desktop-bench]
+inherits = "release"

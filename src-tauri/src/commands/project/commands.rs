@@ -26,7 +26,13 @@ pub fn list_projects(
     query: Option<String>,
     tag_ids: Option<Vec<i64>>,
 ) -> AppResult<Vec<Project>> {
+    #[cfg(feature = "desktop-bench")]
+    let _timer = crate::desktop_bench::Timer::start("listLock");
     let conn = db.0.lock().unwrap();
+    #[cfg(feature = "desktop-bench")]
+    drop(_timer);
+    #[cfg(feature = "desktop-bench")]
+    let _timer = crate::desktop_bench::Timer::start("listQuery");
     list(&conn, query, tag_ids)
 }
 

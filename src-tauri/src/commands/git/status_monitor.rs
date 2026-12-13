@@ -100,6 +100,8 @@ pub(super) fn upstream_ahead_behind(repo: &Repository, branch_ref: &str) -> Opti
 }
 
 pub fn status(path: &str) -> AppResult<GitStatus> {
+    #[cfg(feature = "desktop-bench")]
+    let _timer = crate::desktop_bench::Timer::start("gitStatus");
     let Some(repo) = open_repo(path)? else {
         // 不是 git 仓库
         return Ok(GitStatus::default());
@@ -711,8 +713,12 @@ pub(super) async fn check_targets(
         let app = app.clone();
         let semaphore = semaphore.clone();
         let source = source.to_string();
+        #[cfg(feature = "desktop-bench")]
+        let _timer = crate::desktop_bench::Timer::start("gitQueue");
         set.spawn(async move {
             let _permit = semaphore.acquire().await;
+            #[cfg(feature = "desktop-bench")]
+            drop(_timer);
             check_target(app, target, force, fetch_remote, source).await
         });
     }
