@@ -1258,13 +1258,19 @@ pub(crate) fn business_result(
 
 // ── 事件分发 ───────────────────────────────────────────────────────────
 
+#[derive(Default)]
+pub(crate) struct DeliverySummary {
+    pub sent: usize,
+    pub failed: usize,
+}
+
 /// 事件分发:取启用且订阅了该事件的渠道逐个投递,并写投递记录。
 /// 无渠道/全部失败都不算错误(通知是旁路,不能反过来打断主流程)。
 pub(crate) async fn dispatch(
     app: &AppHandle,
     event: &str,
     message: NotifyMessage,
-) -> AppResult<usize> {
+) -> AppResult<DeliverySummary> {
     let channels: Vec<NotifyChannel> = {
         let db = app.state::<Db>();
         let conn = db.0.lock().unwrap();
@@ -1291,7 +1297,10 @@ pub(crate) async fn dispatch(
             eprintln!("[notify] 投递记录写入失败: {error}");
         }
     }
-    Ok(sent)
+    Ok(DeliverySummary {
+        sent,
+        failed: channels.len() - sent,
+    })
 }
 
 // ── 消息内容 ───────────────────────────────────────────────────────────
@@ -1783,7 +1792,7 @@ pub async fn notify_app_update(
     let language = crate::scheduler::load_language(&data_dir);
     let message = app_update_message(&language, &version, &current_version, &notes);
     let sent = match dispatch(&app, EVENT_APP_UPDATE, message).await {
-        Ok(sent) => sent > 0,
+        Ok(summary) => summary.sent > 0,
         Err(error) => {
             eprintln!("[notify] 新版本通知派发失败: {error}");
             false
@@ -1806,11 +1815,9 @@ pub(crate) async fn notify_report(
     range_label: &str,
     project_names: &[String],
     result: &str,
-) {
+) -> AppResult<DeliverySummary> {
     let data_dir = crate::workday::data_dir(app);
     let language = crate::scheduler::load_language(&data_dir);
     let message = report_message(&language, schedule_name, range_label, project_names, result);
-    if let Err(error) = dispatch(app, EVENT_REPORT, message).await {
-        eprintln!("[notify] 报告通知派发失败: {error}");
-    }
+    dispatch(app, EVENT_REPORT, message).await
 }

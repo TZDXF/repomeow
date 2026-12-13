@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
+import { useBackgroundTasksStore } from "@/stores/background-tasks";
 import { i18n } from "@/i18n";
 import { regenerateWikiPage, updateWiki } from "@/lib/wiki-generator";
 import { deleteWiki, loadWiki } from "@/lib/wiki";
@@ -75,14 +76,15 @@ describe("wiki store generation concurrency", () => {
 
   it("allows different projects to generate independently", async () => {
     const store = useWikiStore(),
+      tasks = useBackgroundTasksStore(),
       first = store.generate({ id: 1, path: "D:\\repos\\first", name: "first" }, "zh-CN"),
       second = store.generate({ id: 2, path: "D:\\repos\\second", name: "second" }, "zh-CN");
 
     expect(store.isGenerating("D:\\repos\\first")).toBe(true);
     expect(store.isGenerating("D:\\repos\\second")).toBe(true);
-    expect(store.backgroundTasks).toHaveLength(2);
-    expect(store.backgroundTasks).toEqual(
-      expect.arrayContaining([expect.objectContaining({ projectId: 1, action: "generate" })]),
+    expect(tasks.tasks).toHaveLength(2);
+    expect(tasks.tasks).toEqual(
+      expect.arrayContaining([expect.objectContaining({ target: { kind: "wiki", projectId: 1 } })]),
     );
 
     generationHarness.finishes.get("D:\\repos\\first")?.();
@@ -91,14 +93,14 @@ describe("wiki store generation concurrency", () => {
     expect(store.generationFor("D:\\repos\\first")?.phase).toBe("done");
     expect(store.isGenerating("D:\\repos\\first")).toBe(false);
     expect(store.isGenerating("D:\\repos\\second")).toBe(true);
-    expect(store.backgroundTasks).toHaveLength(1);
+    expect(tasks.tasks).toHaveLength(1);
 
     generationHarness.finishes.get("D:\\repos\\second")?.();
     await second;
 
     expect(store.generationFor("D:\\repos\\second")?.phase).toBe("done");
     expect(store.generating).toBe(false);
-    expect(store.backgroundTasks).toHaveLength(0);
+    expect(tasks.tasks).toHaveLength(0);
   });
 
   it("将大纲解析错误转换为友好的用户提示", async () => {
@@ -366,22 +368,23 @@ describe("缓存 Wiki 页面的项目隔离", () => {
   it("A 更新期间切换到 B 不共享 loading，切回 A 保留原进度", async () => {
     const pending = deferred<{ updatedPageIds: string[] }>();
     vi.mocked(updateWiki).mockReturnValueOnce(pending.promise);
-    const store = useWikiStore();
+    const store = useWikiStore(),
+      tasks = useBackgroundTasksStore();
     await store.load(first.path);
     await store.load(second.path);
 
     const run = store.update(first, "zh-CN");
     expect(store.isUpdating(first.path)).toBe(true);
     expect(store.isUpdating(second.path)).toBe(false);
-    expect(store.backgroundTasks).toEqual([
-      expect.objectContaining({ action: "update", projectName: first.name }),
+    expect(tasks.tasks).toEqual([
+      expect.objectContaining({ label: expect.stringContaining(`${first.name} ·`) }),
     ]);
 
     const onProgress = vi.mocked(updateWiki).mock.calls[0][3];
     onProgress({ completed: 1, total: 3 });
     expect(store.isUpdating(first.path)).toBe(true);
     expect(store.isUpdating(second.path)).toBe(false);
-    expect(store.backgroundTasks[0]).toEqual(expect.objectContaining({ completed: 1, total: 3 }));
+    expect(tasks.tasks[0]).toEqual(expect.objectContaining({ completed: 1, total: 3 }));
 
     pending.resolve({ updatedPageIds: ["overview"] });
     await run;
@@ -395,7 +398,8 @@ describe("缓存 Wiki 页面的项目隔离", () => {
     vi.mocked(updateWiki)
       .mockReturnValueOnce(pendingA.promise)
       .mockReturnValueOnce(pendingB.promise);
-    const store = useWikiStore();
+    const store = useWikiStore(),
+      tasks = useBackgroundTasksStore();
     await store.load(first.path);
     await store.load(second.path);
 
@@ -403,14 +407,14 @@ describe("缓存 Wiki 页面的项目隔离", () => {
       runB = store.update(second, "zh-CN");
     expect(store.isUpdating(first.path)).toBe(true);
     expect(store.isUpdating(second.path)).toBe(true);
-    expect(store.backgroundTasks).toHaveLength(2);
+    expect(tasks.tasks).toHaveLength(2);
 
     pendingA.resolve({ updatedPageIds: [] });
     await runA;
     expect(store.isUpdating(first.path)).toBe(false);
     expect(store.isUpdating(second.path)).toBe(true);
-    expect(store.backgroundTasks).toEqual([
-      expect.objectContaining({ action: "update", projectName: second.name }),
+    expect(tasks.tasks).toEqual([
+      expect.objectContaining({ label: expect.stringContaining(`${second.name} ·`) }),
     ]);
 
     pendingB.resolve({ updatedPageIds: [] });
@@ -424,7 +428,8 @@ describe("缓存 Wiki 页面的项目隔离", () => {
     vi.mocked(updateWiki)
       .mockReturnValueOnce(pendingA.promise)
       .mockReturnValueOnce(pendingB.promise);
-    const store = useWikiStore();
+    const store = useWikiStore(),
+      tasks = useBackgroundTasksStore();
     await store.load(first.path);
     await store.load(second.path);
 
@@ -438,7 +443,7 @@ describe("缓存 Wiki 页面的项目隔离", () => {
 
     pendingB.resolve({ updatedPageIds: [] });
     await runB;
-    expect(store.backgroundTasks).toHaveLength(0);
+    expect(tasks.tasks).toHaveLength(0);
   });
 
   it.each([
@@ -451,7 +456,8 @@ describe("缓存 Wiki 页面的项目隔离", () => {
       pendingPage = deferred<Awaited<ReturnType<typeof regenerateWikiPage>>>();
     vi.mocked(updateWiki).mockReturnValueOnce(pendingUpdate.promise);
     vi.mocked(regenerateWikiPage).mockReturnValueOnce(pendingPage.promise);
-    const store = useWikiStore();
+    const store = useWikiStore(),
+      tasks = useBackgroundTasksStore();
     await store.load(first.path);
     await store.load(second.path);
 
@@ -472,8 +478,8 @@ describe("缓存 Wiki 页面的项目隔离", () => {
       await runA;
     }
     expect(store.regeneratingPage).toBe(page.id);
-    expect(store.backgroundTasks).toEqual([
-      expect.objectContaining({ action: "page", projectName: second.name }),
+    expect(tasks.tasks).toEqual([
+      expect.objectContaining({ kind: "wiki", label: expect.stringContaining(second.name) }),
     ]);
 
     await store.regeneratePage(second, page, "zh-CN");
@@ -482,6 +488,6 @@ describe("缓存 Wiki 页面的项目隔离", () => {
     pendingPage.resolve({ model: "test-model", generator: "builtin" });
     await runB;
     expect(store.regeneratingPage).toBeNull();
-    expect(store.backgroundTasks).toHaveLength(0);
+    expect(tasks.tasks).toHaveLength(0);
   });
 });

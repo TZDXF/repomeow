@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
+import { useBackgroundTasksStore } from "@/stores/background-tasks";
 import { useAgentsMdStore } from "@/stores/agents-md";
 import { i18n } from "@/i18n";
 import type { Project } from "@/types";
@@ -29,14 +30,20 @@ describe("agents-md store", () => {
       run = store.generate(project, "zh-CN", { model: "deepseek/deepseek-v4-pro" });
     // 状态同步进入 running(不等待 IPC 返回),后台任务中心立即可见
     expect(store.isGenerating(project.path)).toBe(true);
-    expect(store.backgroundTasks).toEqual([
-      { id: expect.stringContaining("agents-md:"), projectId: 7, projectName: "喵库" },
+    const taskStore = useBackgroundTasksStore();
+    expect(taskStore.tasks).toEqual([
+      expect.objectContaining({
+        kind: "agents-md",
+        label: "喵库",
+        target: { kind: "project", projectId: 7 },
+      }),
     ]);
     await run;
     expect(store.isGenerating(project.path)).toBe(false);
     expect(store.generationFor(project.path)?.status).toBe("done");
     expect(store.generationFor(project.path)?.finishedAt).not.toBeNull();
-    expect(store.backgroundTasks).toEqual([]);
+    expect(taskStore.tasks).toEqual([]);
+    expect(taskStore.history[0]?.outcome).toBe("succeeded");
     expect(toastSuccess).toHaveBeenCalledOnce();
     expect(toastSuccess).toHaveBeenCalledWith(i18n.global.t("aiAssets.agentsMdDone"));
     // 模型/思考强度与取消信号一并透传
@@ -55,9 +62,14 @@ describe("agents-md store", () => {
 
   it("取消后静默收场(无 toast),状态为 cancelled", async () => {
     generateAgentsMdMock.mockResolvedValue(null);
-    const store = useAgentsMdStore();
-    await store.generate(project, "zh-CN", {});
+    const store = useAgentsMdStore(),
+      tasks = useBackgroundTasksStore();
+    const run = store.generate(project, "zh-CN", {});
+    store.cancel(project.path);
+    expect(tasks.tasks[0]?.cancellation).toBe("requested");
+    await run;
     expect(store.generationFor(project.path)?.status).toBe("cancelled");
+    expect(tasks.history[0]?.outcome).toBe("cancelled");
     expect(toastSuccess).not.toHaveBeenCalled();
     expect(toastError).not.toHaveBeenCalled();
   });

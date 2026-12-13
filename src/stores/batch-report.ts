@@ -1,6 +1,7 @@
 import { computed, ref } from "vue";
 import { defineStore } from "pinia";
 import { toast } from "vue-sonner";
+import { useBackgroundTasksStore } from "@/stores/background-tasks";
 import { i18n } from "@/i18n";
 import {
   runBatchItems,
@@ -85,8 +86,37 @@ export const useBatchReportStore = defineStore("batchReport", () => {
     expanded.value = true;
     running.value = true;
     aborter = new AbortController();
+    const task = useBackgroundTasksStore().start(
+      {
+        kind: "report",
+        label: i18n.global.t("report.batchFloatTitle"),
+        completed: stats.value.finished,
+        total: stats.value.total,
+      },
+      aborter,
+    );
     try {
-      await runBatchItems(items.value, options, aborter.signal, setItemStatus);
+      await runBatchItems(items.value, options, aborter.signal, (item, status, error) => {
+        setItemStatus(item, status, error);
+        task.progress(stats.value.finished, stats.value.total);
+      });
+      const { done, failed } = stats.value;
+      if (items.value.some((item) => item.status === "cancelled") || aborter.signal.aborted) {
+        task.finish("cancelled");
+        return;
+      }
+      if (failed) {
+        task.finish(done ? "partial" : "failed");
+      } else {
+        task.finish(done ? "succeeded" : "skipped");
+      }
+    } catch (error) {
+      if (aborter.signal.aborted) {
+        task.finish("cancelled");
+        return;
+      }
+      task.finish("failed", error);
+      throw error;
     } finally {
       running.value = false;
       aborter = null;

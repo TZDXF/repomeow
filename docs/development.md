@@ -1,6 +1,6 @@
 # 开发指南
 
-面向要改 RepoMeow 代码的人。使用说明见 [README](../README.md)，命令速查见 [build-and-test.md](build-and-test.md)，CLI 见 [CLI.md](../CLI.md)。
+面向要改 RepoMeow 代码的人。使用说明见 [README](../README.md)，命令速查见 [build-and-test.md](build-and-test.md)，CLI 见 [CLI.md](../CLI.md)。后续开发方向与验收场景见[优化路线图（提案）](roadmap.md)。
 
 ## 技术栈
 

@@ -6,6 +6,11 @@ import { useRouter } from "vue-router";
 import {
   BookOpenText,
   CheckCircle2,
+  CircleAlert,
+  CircleHelp,
+  CircleMinus,
+  CircleX,
+  Ban,
   ChevronRight,
   Clock3,
   FileText,
@@ -22,19 +27,41 @@ import {
   useBackgroundTasksStore,
   type BackgroundTaskItem,
   type BackgroundTaskKind,
-  type FrontendBackgroundTask,
+  needsAttention,
 } from "@/stores/background-tasks";
-import { useAgentsMdStore } from "@/stores/agents-md";
-import { useBatchReportStore } from "@/stores/batch-report";
-import { useWikiStore } from "@/stores/wiki";
+import type { BackgroundTaskOutcome } from "@/types";
 
-const { t } = useI18n(),
+const { t, te } = useI18n(),
   router = useRouter(),
   store = useBackgroundTasksStore(),
-  agentsMdStore = useAgentsMdStore(),
-  batchReportStore = useBatchReportStore(),
-  wikiStore = useWikiStore(),
-  open = ref(false);
+  open = ref(false),
+  onlyIssues = ref(false),
+  issues = computed(() => store.history.filter(needsAttention)),
+  history = computed(() =>
+    onlyIssues.value && issues.value.length ? issues.value : store.history,
+  );
+
+const OUTCOME_ICONS: Record<BackgroundTaskOutcome, Component> = {
+  succeeded: CheckCircle2,
+  failed: CircleX,
+  partial: CircleAlert,
+  cancelled: Ban,
+  skipped: CircleMinus,
+  unknown: CircleHelp,
+};
+
+function outcomeColor(outcome?: BackgroundTaskOutcome) {
+  switch (outcome) {
+    case "failed":
+      return "text-destructive";
+    case "partial":
+      return "text-amber-700 dark:text-amber-400";
+    case "succeeded":
+      return "text-emerald-700 dark:text-emerald-400";
+    default:
+      return "text-muted-foreground";
+  }
+}
 
 interface TaskGroup {
   key: BackgroundTaskKind;
@@ -63,56 +90,9 @@ function progressLabel(task: Pick<BackgroundTaskItem, "completed" | "total">): s
   return task.total > 0 ? `${task.completed}/${task.total}` : t("titleBar.running");
 }
 
-const frontendTasks = computed<FrontendBackgroundTask[]>(() => {
-  const tasks: FrontendBackgroundTask[] = [];
-  if (batchReportStore.running) {
-    tasks.push({
-      id: "batch-report",
-      kind: "report",
-      label: t("report.batchFloatTitle"),
-      completed: batchReportStore.stats.finished,
-      total: batchReportStore.stats.total,
-    });
-  }
-  for (const task of agentsMdStore.backgroundTasks) {
-    tasks.push({
-      id: task.id,
-      kind: "agents-md",
-      label: task.projectName,
-      completed: 0,
-      total: 0,
-      target: { kind: "project", projectId: task.projectId },
-    });
-  }
-  for (const task of wikiStore.backgroundTasks) {
-    const action = {
-      generate: t("titleBar.wikiGenerateTask"),
-      update: t("titleBar.wikiUpdateTask"),
-      page: t("titleBar.wikiPageTask"),
-    }[task.action];
-    tasks.push({
-      id: task.id,
-      kind: "wiki",
-      label: `${task.projectName} · ${action}`,
-      completed: task.completed,
-      total: task.total,
-      target:
-        task.projectId === undefined ? undefined : { kind: "wiki", projectId: task.projectId },
-    });
-  }
-  return tasks;
-});
-
-watch(
-  frontendTasks,
-  (tasks) => {
-    store.syncFrontendTasks("title-bar", tasks);
-  },
-  { deep: true, immediate: true },
-);
-
 watch(open, (isOpen) => {
   if (isOpen) {
+    onlyIssues.value = false;
     store.refreshHistory();
   }
 });
@@ -150,13 +130,23 @@ function finishedTime(task: BackgroundTaskItem): string {
   return formatRelativeTime(task.finishedAt === null ? null : task.finishedAt / 1000);
 }
 
-async function openTask(task: BackgroundTaskItem) {
+function taskPath(task: BackgroundTaskItem) {
+  if (task.kind === "report") {
+    return "/report-history";
+  }
   if (!task.target) {
-    return;
+    return null;
   }
   const suffix = task.target.kind === "wiki" ? "/wiki" : "";
-  await router.push(`/projects/${task.target.projectId}${suffix}`);
-  open.value = false;
+  return `/projects/${task.target.projectId}${suffix}`;
+}
+
+async function openTask(task: BackgroundTaskItem) {
+  const path = taskPath(task);
+  if (path) {
+    await router.push(path);
+    open.value = false;
+  }
 }
 </script>
 
@@ -165,7 +155,7 @@ async function openTask(task: BackgroundTaskItem) {
     <PopoverTrigger as-child>
       <button
         type="button"
-        class="flex items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+        class="app-no-drag flex items-center justify-center text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
         :class="taskCount ? 'px-3' : 'w-11'"
         :title="t('titleBar.taskCenter')"
         @mousedown.stop
@@ -203,37 +193,50 @@ async function openTask(task: BackgroundTaskItem) {
           <h3 class="px-1 pb-1.5 text-xs font-medium text-muted-foreground">
             {{ t("titleBar.activeTasks") }}
           </h3>
-          <button
-            v-for="task in store.tasks"
-            :key="task.id"
-            type="button"
-            class="group flex w-full items-center gap-2 rounded-md px-2 py-2 text-left hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent"
-            :disabled="!task.target"
-            @click="openTask(task)"
-          >
-            <component :is="KIND_ICONS[task.kind]" class="h-4 w-4 shrink-0 text-primary" />
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center gap-2">
-                <span class="shrink-0 text-xs text-muted-foreground">{{
-                  kindLabel(task.kind)
-                }}</span>
-                <span class="min-w-0 flex-1 truncate text-sm">{{ task.label }}</span>
-                <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
-                  {{ progressLabel(task) }}
-                </span>
+          <div v-for="task in store.tasks" :key="task.id" class="flex items-center gap-1">
+            <button
+              :title="task.label"
+              type="button"
+              class="group flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-2 text-left hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent"
+              :disabled="!taskPath(task)"
+              @click="openTask(task)"
+            >
+              <component :is="KIND_ICONS[task.kind]" class="h-4 w-4 shrink-0 text-primary" />
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <span class="shrink-0 text-xs text-muted-foreground">{{
+                    kindLabel(task.kind)
+                  }}</span>
+                  <span class="min-w-0 flex-1 truncate text-sm">{{ task.label }}</span>
+                  <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
+                    {{ progressLabel(task) }}
+                  </span>
+                </div>
+                <div v-if="task.total > 0" class="mt-1.5 h-1 overflow-hidden rounded-full bg-muted">
+                  <div
+                    class="h-full rounded-full bg-primary transition-[width] duration-300"
+                    :style="{ width: `${progressPercent(task)}%` }"
+                  />
+                </div>
+                <div v-else class="mt-1.5 h-1 overflow-hidden rounded-full bg-muted">
+                  <div class="task-progress-indeterminate h-full rounded-full bg-primary" />
+                </div>
               </div>
-              <div v-if="task.total > 0" class="mt-1.5 h-1 overflow-hidden rounded-full bg-muted">
-                <div
-                  class="h-full rounded-full bg-primary transition-[width] duration-300"
-                  :style="{ width: `${progressPercent(task)}%` }"
-                />
-              </div>
-              <div v-else class="mt-1.5 h-1 overflow-hidden rounded-full bg-muted">
-                <div class="task-progress-indeterminate h-full rounded-full bg-primary" />
-              </div>
-            </div>
-            <ChevronRight v-if="task.target" class="h-4 w-4 shrink-0 text-muted-foreground" />
-          </button>
+              <ChevronRight v-if="taskPath(task)" class="h-4 w-4 shrink-0 text-muted-foreground" />
+            </button>
+            <button
+              v-if="task.cancellation"
+              type="button"
+              class="shrink-0 rounded-md px-2 py-1.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-60"
+              :disabled="task.cancellation === 'requested'"
+              :aria-label="t('titleBar.cancelTask', { name: task.label })"
+              @click="store.cancel(task.id)"
+            >
+              {{
+                task.cancellation === "requested" ? t("titleBar.cancelling") : t("common.cancel")
+              }}
+            </button>
+          </div>
         </section>
 
         <section v-if="store.history.length" :class="store.tasks.length ? 'mt-3' : ''">
@@ -241,6 +244,15 @@ async function openTask(task: BackgroundTaskItem) {
             <h3 class="text-xs font-medium text-muted-foreground">
               {{ t("titleBar.recentCompleted") }}
             </h3>
+            <button
+              v-if="issues.length"
+              type="button"
+              :aria-pressed="onlyIssues"
+              @click="onlyIssues = !onlyIssues"
+              class="ml-2 mr-auto rounded px-1.5 py-0.5 text-xs text-destructive hover:bg-destructive/10 aria-pressed:bg-destructive/10"
+            >
+              {{ t("titleBar.taskIssues", { count: issues.length }) }}
+            </button>
             <button
               type="button"
               class="flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
@@ -251,14 +263,19 @@ async function openTask(task: BackgroundTaskItem) {
             </button>
           </div>
           <button
-            v-for="task in store.history"
+            v-for="task in history"
+            :title="task.label"
             :key="`${task.id}:${task.finishedAt}`"
             type="button"
             class="group flex w-full items-center gap-2 rounded-md px-2 py-2 text-left hover:bg-accent disabled:cursor-default disabled:hover:bg-transparent"
-            :disabled="!task.target"
+            :disabled="!taskPath(task)"
             @click="openTask(task)"
           >
-            <CheckCircle2 class="h-4 w-4 shrink-0 text-muted-foreground" />
+            <component
+              :is="OUTCOME_ICONS[task.outcome ?? 'unknown']"
+              :class="outcomeColor(task.outcome)"
+              class="h-4 w-4 shrink-0"
+            />
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2">
                 <span class="shrink-0 text-xs text-muted-foreground">{{
@@ -266,14 +283,36 @@ async function openTask(task: BackgroundTaskItem) {
                 }}</span>
                 <span class="min-w-0 flex-1 truncate text-sm">{{ task.label }}</span>
               </div>
-              <div class="mt-0.5 flex items-center gap-1 text-xs text-muted-foreground">
-                <Clock3 class="h-3 w-3" />
-                {{ finishedTime(task) }}
-                <span>·</span>
-                <span>{{ t("titleBar.finished") }}</span>
+              <div
+                class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
+              >
+                <span :class="outcomeColor(task.outcome)">{{
+                  t(`titleBar.outcome.${task.outcome ?? "unknown"}`)
+                }}</span>
+                <span v-if="task.total > 0 && task.outcome !== 'unknown'" class="tabular-nums">{{
+                  progressLabel(task)
+                }}</span>
+                <span v-if="task.delivery" :class="outcomeColor(task.delivery)">{{
+                  t(`titleBar.delivery.${task.delivery}`)
+                }}</span>
+                <span class="inline-flex items-center gap-1"
+                  ><Clock3 class="h-3 w-3" />{{ finishedTime(task) }}</span
+                >
               </div>
+              <p
+                v-if="task.errorCode && te(`errors.${task.errorCode}`)"
+                class="mt-1 text-xs text-muted-foreground"
+              >
+                {{ t(`errors.${task.errorCode}`) }}
+              </p>
+              <p
+                v-else-if="task.kind === 'conflict' && task.outcome === 'failed'"
+                class="mt-1 text-xs text-muted-foreground"
+              >
+                {{ t("titleBar.conflictCheck") }}
+              </p>
             </div>
-            <ChevronRight v-if="task.target" class="h-4 w-4 shrink-0 text-muted-foreground" />
+            <ChevronRight v-if="taskPath(task)" class="h-4 w-4 shrink-0 text-muted-foreground" />
           </button>
         </section>
       </ScrollArea>

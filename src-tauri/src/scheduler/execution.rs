@@ -6,6 +6,8 @@ use std::path::Path;
 use chrono::Datelike;
 use tauri::{AppHandle, Emitter, Manager};
 
+use crate::background_task::{BackgroundTask, TaskOutcome};
+use crate::commands::notify::DeliverySummary;
 use crate::commands::report::{ReportGeneratedPayload, ReportSchedule};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::GitCommitInfo;
@@ -216,8 +218,45 @@ pub(crate) async fn fire_schedule(
     } else {
         schedule.name.clone()
     };
-    let mut background_task =
-        crate::background_task::BackgroundTask::new(app, "report", task_label, 4);
+    let mut task = BackgroundTask::new(app, "report", task_label, 4);
+    let result = execute_schedule(app, data_dir, schedule, fired_at, &mut task).await;
+    match &result {
+        Ok((_, partial)) => task.finish(
+            if *partial {
+                TaskOutcome::Partial
+            } else {
+                TaskOutcome::Succeeded
+            },
+            None,
+        ),
+        Err(error) => task.finish(
+            if error.code_enum() == ErrorCode::SchedulerNoCommits {
+                TaskOutcome::Skipped
+            } else {
+                TaskOutcome::Failed
+            },
+            Some(error.code()),
+        ),
+    }
+    result.map(|(id, _)| id)
+}
+
+fn delivery_outcome(summary: &DeliverySummary) -> Option<TaskOutcome> {
+    match (summary.sent, summary.failed) {
+        (0, 0) => None,
+        (_, 0) => Some(TaskOutcome::Succeeded),
+        (0, _) => Some(TaskOutcome::Failed),
+        _ => Some(TaskOutcome::Partial),
+    }
+}
+
+async fn execute_schedule(
+    app: &AppHandle,
+    data_dir: &Path,
+    schedule: &ReportSchedule,
+    fired_at: chrono::DateTime<chrono::Local>,
+    background_task: &mut BackgroundTask,
+) -> AppResult<(i64, bool)> {
     eprintln!(
         "[scheduler] 触发任务({}) @ {}",
         schedule.report_type,
@@ -433,6 +472,7 @@ pub(crate) async fn fire_schedule(
     background_task.set_completed(4);
 
     // 10-11. 逐份通知前端与通知渠道:分作者 N 人 → N 条历史 + N 次渠道投递
+    let mut delivery = DeliverySummary::default();
     let mut first_history_id: Option<i64> = None;
     for (history_id, author, result, project_names) in saved {
         if first_history_id.is_none() {
@@ -452,15 +492,49 @@ pub(crate) async fn fire_schedule(
             Some(label) if !label.is_empty() => format!("{schedule_name} · {label}"),
             _ => schedule_name.clone(),
         };
-        crate::commands::notify::notify_report(
+        match crate::commands::notify::notify_report(
             app,
             &notify_name,
             &range_label,
             &project_names,
             &result,
         )
-        .await;
+        .await
+        {
+            Ok(summary) => {
+                delivery.sent += summary.sent;
+                delivery.failed += summary.failed;
+            }
+            Err(error) => {
+                eprintln!("[notify] 报告通知派发失败: {error}");
+                delivery.failed += 1;
+            }
+        }
         eprintln!("[scheduler] {schedule_name}: 报告已生成 (id={history_id})");
     }
-    Ok(first_history_id.unwrap_or_default())
+    background_task.set_delivery(delivery_outcome(&delivery));
+    Ok((
+        first_history_id.unwrap_or_default(),
+        !failures.is_empty() || !save_errors.is_empty(),
+    ))
+}
+
+#[cfg(test)]
+mod task_tests {
+    use super::*;
+
+    #[test]
+    fn delivery_distinguishes_unsubscribed_failed_and_partial() {
+        for (sent, failed, expected) in [
+            (0, 0, None),
+            (2, 0, Some(TaskOutcome::Succeeded)),
+            (0, 2, Some(TaskOutcome::Failed)),
+            (1, 1, Some(TaskOutcome::Partial)),
+        ] {
+            assert_eq!(
+                delivery_outcome(&DeliverySummary { sent, failed }),
+                expected
+            );
+        }
+    }
 }

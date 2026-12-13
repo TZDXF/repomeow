@@ -10,7 +10,7 @@ use crate::agent::harness::tools::index::{
     create_edit_tool, create_find_tool, create_grep_tool, create_ls_tool, create_read_tool,
     create_write_tool,
 };
-use crate::background_task::BackgroundTask;
+use crate::background_task::{BackgroundTask, TaskOutcome};
 use crate::commands::ai::harness_support::{
     builtin_stream_fn, collect_usage_events, create_harness, effective_thinking_level,
     load_builtin_agent_model, prompt_with_timeout, record_collected_usage, BuiltinAgentModel,
@@ -144,7 +144,16 @@ async fn run_resolution_task(
     }
     let success = error.is_none() && remaining.is_empty();
     conflict_tasks().lock().unwrap().remove(&path);
-    drop(task);
+    task.finish(
+        if success {
+            TaskOutcome::Succeeded
+        } else if remaining.len() < conflicts.len() {
+            TaskOutcome::Partial
+        } else {
+            TaskOutcome::Failed
+        },
+        None,
+    );
     let _ = app.emit(
         FINISHED_EVENT,
         ConflictResolutionFinishedPayload {

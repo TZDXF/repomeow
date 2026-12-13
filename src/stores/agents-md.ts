@@ -1,8 +1,9 @@
-import { computed, reactive } from "vue";
+import { reactive } from "vue";
 import { defineStore } from "pinia";
 import { toast } from "vue-sonner";
 import { i18n, type SupportedLocale } from "@/i18n";
 import { generateAgentsMd } from "@/lib/ai";
+import { useBackgroundTasksStore } from "@/stores/background-tasks";
 import { cleanPath } from "@/lib/path";
 import type { Project } from "@/types";
 
@@ -18,7 +19,7 @@ export interface AgentsMdGenerationState {
 /**
  * AGENTS.md 生成的全局任务状态(对齐 wiki/batch-report 模式):
  * 任务挂在 Pinia 而非组件上,离开项目页后生成继续、完成/失败照样 toast,
- * 标题栏任务中心经 backgroundTasks 镜像进度;回到页面时可按状态恢复展示。
+ * 标题栏任务中心与页面共用取消控制器;回到页面时可按状态恢复展示。
  */
 export const useAgentsMdStore = defineStore("agentsMd", () => {
   /** 按项目路径(归一化)记录最近一次生成;同项目同时只允许一个任务 */
@@ -34,17 +35,6 @@ export const useAgentsMdStore = defineStore("agentsMd", () => {
     return generationFor(projectPath)?.status === "running";
   }
 
-  /** 标题栏任务中心镜像:进行中的生成(不定进度,total=0) */
-  const backgroundTasks = computed(() =>
-    Object.values(generations)
-      .filter((state) => state.status === "running")
-      .map((state) => ({
-        id: `agents-md:${cleanPath(state.projectPath)}`,
-        projectId: state.projectId,
-        projectName: state.projectName,
-      })),
-  );
-
   /** 生成/重新生成;成功/失败在此 toast(页面可能已离开),取消静默收场。 */
   async function generate(
     project: Project,
@@ -55,7 +45,17 @@ export const useAgentsMdStore = defineStore("agentsMd", () => {
     if (generations[key]?.status === "running") {
       return;
     }
-    const controller = new AbortController();
+    const controller = new AbortController(),
+      task = useBackgroundTasksStore().start(
+        {
+          kind: "agents-md",
+          label: project.name,
+          completed: 0,
+          total: 0,
+          target: { kind: "project", projectId: project.id },
+        },
+        controller,
+      );
     controllers.set(key, controller);
     const state = reactive<AgentsMdGenerationState>({
       projectId: project.id,
@@ -72,13 +72,21 @@ export const useAgentsMdStore = defineStore("agentsMd", () => {
         signal: controller.signal,
       });
       if (!result) {
+        task.finish("cancelled");
         state.status = "cancelled";
         return;
       }
       state.status = "done";
+      task.finish("succeeded");
       toast.success(i18n.global.t("aiAssets.agentsMdDone"));
     } catch (e) {
+      if (controller.signal.aborted) {
+        state.status = "cancelled";
+        task.finish("cancelled");
+        return;
+      }
       state.status = "failed";
+      task.finish("failed", e);
       toast.error(String(e));
     } finally {
       controllers.delete(key);
@@ -91,5 +99,5 @@ export const useAgentsMdStore = defineStore("agentsMd", () => {
     controllers.get(cleanPath(projectPath))?.abort();
   }
 
-  return { generations, backgroundTasks, generationFor, isGenerating, generate, cancel };
+  return { generations, generationFor, isGenerating, generate, cancel };
 });

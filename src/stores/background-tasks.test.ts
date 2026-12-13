@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createPinia, setActivePinia } from "pinia";
-import { useBackgroundTasksStore } from "@/stores/background-tasks";
+import { needsAttention, useBackgroundTasksStore } from "@/stores/background-tasks";
+
+const KEY = "repomeow.background-task-history.v1";
 
 describe("background tasks store", () => {
   const values = new Map<string, string>();
@@ -20,68 +22,117 @@ describe("background tasks store", () => {
     setActivePinia(createPinia());
   });
 
-  it("按任务 id 更新进度并在结束时移除", () => {
+  it("后端任务保留真实结果，不把失败进度补满", () => {
     const store = useBackgroundTasksStore();
-    store.applyProgress({
-      task_id: "report-1",
-      kind: "report",
-      label: "日报",
-      completed: 0,
-      total: 3,
-      status: "running",
-    });
     store.applyProgress({
       task_id: "report-1",
       kind: "report",
       label: "日报",
       completed: 2,
-      total: 3,
+      total: 4,
       status: "running",
     });
-
-    expect(store.tasks).toEqual([
-      expect.objectContaining({ id: "backend:report-1", completed: 2, total: 3 }),
-    ]);
+    expect(store.tasks[0]).toEqual(expect.objectContaining({ completed: 2, total: 4 }));
 
     store.applyProgress({
       task_id: "report-1",
       kind: "report",
       label: "日报",
-      completed: 3,
-      total: 3,
+      completed: 2,
+      total: 4,
       status: "finished",
+      outcome: "failed",
+      error_code: "ai_timeout",
     });
     expect(store.tasks).toEqual([]);
-    expect(store.history).toEqual([
-      expect.objectContaining({ id: "backend:report-1", status: "finished", completed: 3 }),
-    ]);
+    expect(store.history[0]).toEqual(
+      expect.objectContaining({
+        id: "backend:report-1",
+        status: "finished",
+        completed: 2,
+        total: 4,
+        outcome: "failed",
+        errorCode: "ai_timeout",
+      }),
+    );
+    expect(needsAttention(store.history[0]!)).toBe(true);
 
     setActivePinia(createPinia());
-    expect(useBackgroundTasksStore().history).toHaveLength(1);
+    expect(useBackgroundTasksStore().history[0]?.outcome).toBe("failed");
   });
 
-  it("同步前端 Wiki 任务并保留可跳转目标", () => {
+  it("报告保存成功与通知投递失败分别记录", () => {
     const store = useBackgroundTasksStore();
-    store.syncFrontendTasks("title-bar", [
-      {
-        id: "generate:repo",
+    store.applyProgress({
+      task_id: "report-2",
+      kind: "report",
+      label: "周报",
+      completed: 4,
+      total: 4,
+      status: "finished",
+      outcome: "succeeded",
+      delivery: "failed",
+    });
+    expect(store.history[0]).toEqual(
+      expect.objectContaining({
+        outcome: "succeeded",
+        delivery: "failed",
+        completed: 4,
+        total: 4,
+      }),
+    );
+    expect(needsAttention(store.history[0]!)).toBe(true);
+  });
+
+  it("前端任务由执行者提交终态，并保留跳转目标", () => {
+    const store = useBackgroundTasksStore(),
+      task = store.start({
         kind: "wiki",
         label: "RepoMeow · 整本生成",
-        completed: 1,
+        completed: 0,
         total: 4,
         target: { kind: "wiki", projectId: 7 },
-      },
-    ]);
+      });
+    task.progress(1, 4);
     expect(store.tasks[0]).toEqual(
       expect.objectContaining({
-        id: "frontend:title-bar:generate:repo",
+        completed: 1,
+        total: 4,
         target: { kind: "wiki", projectId: 7 },
       }),
     );
 
-    store.syncFrontendTasks("title-bar", []);
+    task.finish("cancelled");
     expect(store.tasks).toHaveLength(0);
-    expect(store.history[0]?.target).toEqual({ kind: "wiki", projectId: 7 });
+    expect(store.history[0]).toEqual(
+      expect.objectContaining({
+        target: { kind: "wiki", projectId: 7 },
+        completed: 1,
+        total: 4,
+        outcome: "cancelled",
+      }),
+    );
+    task.finish("failed");
+    expect(store.history).toHaveLength(1);
+  });
+
+  it("取消入口只中止拥有控制器的任务，并保持取消中状态", () => {
+    const store = useBackgroundTasksStore(),
+      controller = new AbortController();
+    const abort = vi.spyOn(controller, "abort"),
+      task = store.start(
+        { kind: "agents-md", label: "RepoMeow", completed: 0, total: 0 },
+        controller,
+      );
+    store.cancel(store.tasks[0]!.id);
+    expect(abort).toHaveBeenCalledOnce();
+    expect(store.tasks[0]?.cancellation).toBe("requested");
+    task.finish("cancelled");
+    expect(store.history[0]?.cancellation).toBeUndefined();
+
+    store.start({ kind: "wiki", label: "backend controlled", completed: 0, total: 0 });
+    store.cancel(store.tasks[0]!.id);
+    expect(store.tasks[0]?.cancellation).toBeUndefined();
   });
 
   it("接收 Agent 冲突任务并保留项目跳转目标", () => {
@@ -90,29 +141,78 @@ describe("background tasks store", () => {
       task_id: "conflict-1",
       kind: "conflict",
       label: "RepoMeow · Agent",
-      completed: 0,
+      completed: 1,
       total: 2,
       status: "running",
       project_id: 9,
     });
-
-    expect(store.tasks[0]).toEqual(
-      expect.objectContaining({
-        kind: "conflict",
-        target: { kind: "project", projectId: 9 },
-      }),
-    );
-
     store.applyProgress({
       task_id: "conflict-1",
       kind: "conflict",
       label: "RepoMeow · Agent",
-      completed: 2,
+      completed: 1,
       total: 2,
       status: "finished",
+      outcome: "failed",
       project_id: 9,
     });
-    expect(store.history[0]?.target).toEqual({ kind: "project", projectId: 9 });
+    expect(store.history[0]).toEqual(
+      expect.objectContaining({
+        target: { kind: "project", projectId: 9 },
+        outcome: "failed",
+        completed: 1,
+        total: 2,
+      }),
+    );
+  });
+
+  it("重复终态不会覆盖较新的记录", () => {
+    const store = useBackgroundTasksStore();
+    store.applyProgress({
+      task_id: "wiki-1",
+      kind: "wiki",
+      label: "Wiki",
+      completed: 0,
+      total: 1,
+      status: "running",
+    });
+    store.applyProgress({
+      task_id: "wiki-1",
+      kind: "wiki",
+      label: "Wiki",
+      completed: 0,
+      total: 1,
+      status: "finished",
+      outcome: "failed",
+    });
+    store.applyProgress({
+      task_id: "wiki-1",
+      kind: "wiki",
+      label: "Wiki",
+      completed: 0,
+      total: 1,
+      status: "running",
+    });
+    store.applyProgress({
+      task_id: "wiki-1",
+      kind: "wiki",
+      label: "Wiki",
+      completed: 1,
+      total: 1,
+      status: "finished",
+      outcome: "succeeded",
+    });
+    store.applyProgress({
+      task_id: "wiki-1",
+      kind: "wiki",
+      label: "Wiki",
+      completed: 0,
+      total: 1,
+      status: "finished",
+      outcome: "failed",
+    });
+    expect(store.history).toHaveLength(2);
+    expect(store.history[0]?.outcome).toBe("succeeded");
   });
 
   it("每类历史最多保留十条", () => {
@@ -133,16 +233,28 @@ describe("background tasks store", () => {
         completed: 1,
         total: 1,
         status: "finished",
+        outcome: "succeeded",
       });
     }
     expect(store.history).toHaveLength(10);
   });
 
-  it("忽略 Git 进度并清理旧版本留下的 Git 历史", () => {
-    const key = "repomeow.background-task-history.v1";
+  it("兼容旧历史并标记结果未知，忽略 Git 进度", () => {
     values.set(
-      key,
+      KEY,
       JSON.stringify([
+        {
+          id: "backend:wiki-1",
+          source: "backend",
+          kind: "wiki",
+          label: "Wiki",
+          completed: 1,
+          total: 3,
+          status: "finished",
+          startedAt: Date.now() - 1000,
+          updatedAt: Date.now(),
+          finishedAt: Date.now(),
+        },
         {
           id: "backend:git-1",
           source: "backend",
@@ -157,10 +269,10 @@ describe("background tasks store", () => {
         },
       ]),
     );
-
     const store = useBackgroundTasksStore();
-    expect(store.history).toEqual([]);
-    expect(values.get(key)).toBe("[]");
+    expect(store.history).toHaveLength(1);
+    expect(store.history[0]?.outcome).toBe("unknown");
+    expect(JSON.parse(values.get(KEY)!)[0].outcome).toBe("unknown");
 
     store.applyProgress({
       task_id: "git-2",

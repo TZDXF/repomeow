@@ -1,6 +1,6 @@
 import { computed, reactive, ref } from "vue";
 import { defineStore } from "pinia";
-import type { BackgroundTaskProgressPayload } from "@/types";
+import type { BackgroundTaskOutcome, BackgroundTaskProgressPayload, TaskDelivery } from "@/types";
 
 export type BackgroundTaskKind = "report" | "wiki" | "conflict" | "agents-md";
 
@@ -16,19 +16,33 @@ export interface BackgroundTaskItem {
   completed: number;
   total: number;
   status: "running" | "finished";
+  outcome?: BackgroundTaskOutcome;
+  errorCode?: string;
+  delivery?: TaskDelivery;
+  cancellation?: "available" | "requested";
   startedAt: number;
   updatedAt: number;
   finishedAt: number | null;
   target?: BackgroundTaskTarget;
 }
 
-export interface FrontendBackgroundTask {
-  id: string;
-  kind: BackgroundTaskKind;
-  label: string;
-  completed: number;
-  total: number;
-  target?: BackgroundTaskTarget;
+type FrontendTask = Pick<BackgroundTaskItem, "kind" | "label" | "completed" | "total" | "target">;
+
+function isDelivery(value: unknown): value is TaskDelivery {
+  return value === "succeeded" || value === "partial" || value === "failed";
+}
+
+function isOutcome(value: unknown): value is BackgroundTaskOutcome {
+  return isDelivery(value) || value === "cancelled" || value === "skipped" || value === "unknown";
+}
+
+export function needsAttention(task: BackgroundTaskItem): boolean {
+  return (
+    task.outcome === "failed" ||
+    task.outcome === "partial" ||
+    task.delivery === "failed" ||
+    task.delivery === "partial"
+  );
 }
 
 const HISTORY_STORAGE_KEY = "repomeow.background-task-history.v1";
@@ -98,14 +112,22 @@ function pruneHistory(items: BackgroundTaskItem[], now = Date.now()): Background
 }
 
 function loadHistory(): BackgroundTaskItem[] {
-  const target = storage(),
-    value = target?.getItem(HISTORY_STORAGE_KEY);
-  if (!value) {
-    return [];
-  }
   try {
+    const target = storage(),
+      value = target?.getItem(HISTORY_STORAGE_KEY);
+    if (!value) {
+      return [];
+    }
     const parsed: unknown = JSON.parse(value),
-      history = pruneHistory(Array.isArray(parsed) ? parsed.filter(isStoredTask) : []);
+      records = Array.isArray(parsed) ? parsed.filter(isStoredTask) : [],
+      history = pruneHistory(
+        records.map((task) => ({
+          ...task,
+          outcome: isOutcome(task.outcome) ? task.outcome : "unknown",
+          delivery: isDelivery(task.delivery) ? task.delivery : undefined,
+          errorCode: typeof task.errorCode === "string" ? task.errorCode : undefined,
+        })),
+      );
     // 兼容旧版本：Git 检查不再属于可记录的后台任务，读取时同步清掉历史记录。
     try {
       target?.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history));
@@ -120,7 +142,7 @@ function loadHistory(): BackgroundTaskItem[] {
 
 /**
  * 标题栏任务中心：活动任务只保存在内存中，完成记录短期写入 localStorage。
- * Rust 任务走 applyProgress；前端 Store 任务由 syncFrontendTasks 镜像进来。
+ * Rust 任务走 applyProgress；前端任务由执行者显式开始和结束，不从组件卸载推断结果。
  */
 export const useBackgroundTasksStore = defineStore("backgroundTasks", () => {
   const tasksById = reactive<Record<string, BackgroundTaskItem>>({}),
@@ -139,41 +161,56 @@ export const useBackgroundTasksStore = defineStore("backgroundTasks", () => {
     }
   }
 
-  function upsert(
-    input: {
-      id: string;
-      source: string;
-      task: Omit<FrontendBackgroundTask, "id">;
-    },
-    now = Date.now(),
-  ) {
-    const { id, source, task } = input,
-      previous = tasksById[id];
+  const finishedTaskIds = new Set<string>(),
+    controllers = new Map<string, AbortController>();
+  let sequence = 0;
+
+  function begin(id: string, source: string, task: FrontendTask) {
+    const now = Date.now();
     tasksById[id] = {
+      ...task,
       id,
       source,
-      kind: task.kind,
-      label: task.label,
-      completed: task.completed,
-      total: task.total,
       status: "running",
-      startedAt: previous?.startedAt ?? now,
+      startedAt: now,
       updatedAt: now,
       finishedAt: null,
-      target: task.target,
     };
   }
 
-  function finish(id: string, now = Date.now()) {
+  function progress(id: string, completed: number, total: number) {
+    const task = tasksById[id];
+    if (task) {
+      task.completed = completed;
+      task.total = total;
+      task.updatedAt = Date.now();
+    }
+  }
+
+  function finish(
+    id: string,
+    outcome: BackgroundTaskOutcome,
+    errorCode?: string,
+    delivery?: TaskDelivery,
+  ) {
     const task = tasksById[id];
     if (!task) {
       return;
     }
+    controllers.delete(id);
+    if (task.source === "backend") {
+      finishedTaskIds.add(id);
+    }
     delete tasksById[id];
+    const now = Date.now();
+    // 只保留已处理的进度和错误码；不能把失败/取消补满，也不落盘原始 AI 响应。
     history.value = pruneHistory([
       {
         ...task,
-        completed: task.total > 0 ? task.total : task.completed,
+        cancellation: undefined,
+        outcome,
+        errorCode,
+        delivery,
         status: "finished",
         updatedAt: now,
         finishedAt: now,
@@ -188,14 +225,11 @@ export const useBackgroundTasksStore = defineStore("backgroundTasks", () => {
       return;
     }
     const id = `backend:${payload.task_id}`;
-    if (payload.status === "finished") {
-      finish(id);
-      return;
-    }
-    upsert({
-      id,
-      source: "backend",
-      task: {
+    if (!tasksById[id]) {
+      if (payload.status === "finished" && finishedTaskIds.has(id)) {
+        return;
+      }
+      begin(id, "backend", {
         kind: payload.kind,
         label: payload.label,
         completed: payload.completed,
@@ -204,22 +238,51 @@ export const useBackgroundTasksStore = defineStore("backgroundTasks", () => {
           payload.kind === "conflict" && typeof payload.project_id === "number"
             ? { kind: "project", projectId: payload.project_id }
             : undefined,
-      },
-    });
+      });
+    } else {
+      progress(id, payload.completed, payload.total);
+    }
+    if (payload.status === "finished") {
+      finish(
+        id,
+        isOutcome(payload.outcome) ? payload.outcome : "unknown",
+        payload.error_code ?? undefined,
+        payload.delivery ?? undefined,
+      );
+    }
   }
 
-  /** 以命名空间全量同步一组前端任务；上次存在、本次消失的任务自动进入历史。 */
-  function syncFrontendTasks(namespace: string, nextTasks: FrontendBackgroundTask[]) {
-    const source = `frontend:${namespace}`,
-      nextIds = new Set(nextTasks.map((task) => `${source}:${task.id}`));
-    for (const task of Object.values(tasksById)) {
-      if (task.source === source && !nextIds.has(task.id)) {
-        finish(task.id);
-      }
+  function start(task: FrontendTask, controller?: AbortController) {
+    const id = `frontend:${Date.now()}:${++sequence}`;
+    begin(id, "frontend", task);
+    if (controller) {
+      controllers.set(id, controller);
+      tasksById[id].cancellation = "available";
+      controller.signal.addEventListener(
+        "abort",
+        () => {
+          if (tasksById[id]) {
+            tasksById[id].cancellation = "requested";
+          }
+        },
+        { once: true },
+      );
     }
-    for (const task of nextTasks) {
-      upsert({ id: `${source}:${task.id}`, source, task });
-    }
+    return {
+      progress: (completed: number, total: number) => progress(id, completed, total),
+      finish(outcome: BackgroundTaskOutcome, error?: unknown) {
+        const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+        finish(
+          id,
+          outcome,
+          typeof code === "string" && /^[a-z0-9_]+$/.test(code) ? code : undefined,
+        );
+      },
+    };
+  }
+
+  function cancel(id: string) {
+    controllers.get(id)?.abort();
   }
 
   function clearHistory() {
@@ -235,5 +298,5 @@ export const useBackgroundTasksStore = defineStore("backgroundTasks", () => {
     }
   }
 
-  return { tasks, history, applyProgress, syncFrontendTasks, clearHistory, refreshHistory };
+  return { tasks, history, applyProgress, start, cancel, clearHistory, refreshHistory };
 });

@@ -13,6 +13,7 @@ import {
 } from "@/lib/wiki-generator";
 import { deleteWiki, loadWiki } from "@/lib/wiki";
 import { cleanPath } from "@/lib/path";
+import { useBackgroundTasksStore } from "@/stores/background-tasks";
 import { useSettingsStore } from "@/stores/settings";
 import type { WikiData, WikiOutlinePage } from "@/types";
 
@@ -77,22 +78,6 @@ export interface WikiGenerationState {
 export interface WikiDocumentState {
   data: WikiData | null;
   loading: boolean;
-}
-
-export interface WikiBackgroundTask {
-  id: string;
-  action: "generate" | "update" | "page";
-  projectId?: number;
-  projectName: string;
-  completed: number;
-  total: number;
-}
-
-interface WikiUpdateProgress {
-  projectId?: number;
-  projectName: string;
-  completed: number;
-  total: number;
 }
 
 interface WikiTaskProject {
@@ -219,43 +204,20 @@ export const useWikiStore = defineStore("wiki", () => {
   }
 
   /** 是否存在任意整本生成任务,供需要全局概览的调用方使用 */
-  const generating = computed(() => Object.values(generations).some(isActiveGeneration)),
-    /** 标题栏使用的 Wiki 后台任务摘要；整本生成、增量更新、单页重生成统一计数。 */
-    backgroundTasks = computed<WikiBackgroundTask[]>(() => {
-      const tasks: WikiBackgroundTask[] = Object.entries(generations)
-        .filter(([, state]) => isActiveGeneration(state))
-        .map(([key, state]) => ({
-          id: `generate:${key}`,
-          action: "generate",
-          projectId: state.projectId,
-          projectName: state.projectName,
-          completed: state.pages.filter((page) =>
-            ["done", "failed", "cancelled"].includes(page.status),
-          ).length,
-          total: state.pages.length,
-        }));
-      for (const [key, progress] of Object.entries(updateProgress)) {
-        tasks.push({
-          id: `update:${key}`,
-          action: "update",
-          projectId: progress.projectId,
-          projectName: progress.projectName,
-          completed: progress.completed,
-          total: progress.total,
-        });
-      }
-      if (!Object.keys(updateProgress).length && pageRegeneration.value) {
-        tasks.push({
-          id: `page:${pageRegeneration.value.projectName}:${pageRegeneration.value.pageTitle}`,
-          action: "page",
-          projectId: pageRegeneration.value.projectId,
-          projectName: pageRegeneration.value.projectName,
-          completed: 0,
-          total: 1,
-        });
-      }
-      return tasks;
-    });
+  const generating = computed(() => Object.values(generations).some(isActiveGeneration));
+
+  function startWikiTask(project: WikiTaskProject, action: string, controller?: AbortController) {
+    return useBackgroundTasksStore().start(
+      {
+        kind: "wiki",
+        label: `${project.name} · ${action}`,
+        completed: 0,
+        total: 0,
+        target: project.id === undefined ? undefined : { kind: "wiki", projectId: project.id },
+      },
+      controller,
+    );
+  }
 
   async function load(projectPath: string) {
     const key = generationKey(projectPath),
@@ -302,6 +264,7 @@ export const useWikiStore = defineStore("wiki", () => {
 
   async function runGenerate(project: WikiTaskProject, language: SupportedLocale, key: string) {
     const controller = new AbortController(),
+      task = startWikiTask(project, i18n.global.t("titleBar.wikiGenerateTask"), controller),
       state = reactive<WikiGenerationState>({
         projectId: project.id,
         projectName: project.name,
@@ -341,6 +304,11 @@ export const useWikiStore = defineStore("wiki", () => {
               durationMs: stats?.durationMs,
             });
           }
+          task.progress(
+            state.pages.filter((entry) => entry.status === "done" || entry.status === "failed")
+              .length,
+            state.pages.length,
+          );
           // 完成页保留正文，整本生成期间仍可阅读；失败/取消页释放残稿。
           if (status !== "running" && status !== "pending") {
             if (status !== "done") {
@@ -371,11 +339,17 @@ export const useWikiStore = defineStore("wiki", () => {
         },
       });
       if (state.phase === "done") {
+        task.finish("succeeded");
         clearUnreadPages(project.path);
+      } else if (state.phase === "cancelled" || controller.signal.aborted) {
+        task.finish("cancelled");
+      } else {
+        task.finish(state.phase === "failed" ? "failed" : "unknown");
       }
     } catch (e) {
       state.error = toFriendlyWikiGenerationError(e);
       state.phase = controller.signal.aborted ? "cancelled" : "failed";
+      task.finish(state.phase, e);
     } finally {
       generationControllers.delete(key);
       generationRuns.delete(key);
@@ -393,12 +367,7 @@ export const useWikiStore = defineStore("wiki", () => {
   }
 
   /** 单页重生成:就地更新该页内容,保持其余页面与 meta 不变 */
-  const regeneratingPage = ref<string | null>(null),
-    pageRegeneration = ref<{
-      projectId?: number;
-      projectName: string;
-      pageTitle: string;
-    } | null>(null);
+  const regeneratingPage = ref<string | null>(null);
   async function regeneratePage(
     project: WikiTaskProject,
     page: WikiOutlinePage,
@@ -408,19 +377,24 @@ export const useWikiStore = defineStore("wiki", () => {
       return;
     }
     regeneratingPage.value = page.id;
-    pageRegeneration.value = {
-      projectId: project.id,
-      projectName: project.name,
-      pageTitle: page.title,
-    };
+    const task = startWikiTask(
+      project,
+      `${i18n.global.t("titleBar.wikiPageTask")} · ${page.title}`,
+    );
+    task.progress(0, 1);
     try {
+      // 增量更新期间只刷新局部任务，不能抢走另一个项目的手动更新进度。
       await regenerateWikiPage(project, page, language, new AbortController().signal);
+      task.progress(1, 1);
+      task.finish("succeeded");
       if (documents[generationKey(project.path)]) {
         await load(project.path);
       }
+    } catch (error) {
+      task.finish("failed", error);
+      throw error;
     } finally {
       regeneratingPage.value = null;
-      pageRegeneration.value = null;
     }
   }
 
@@ -429,40 +403,44 @@ export const useWikiStore = defineStore("wiki", () => {
    * 成功后把 meta.headSha 推进到当前 HEAD。返回重生成的页数;
    * 无 headSha(非 git 项目)或历史被改写时抛错,由调用方退化为整本重生成
    */
-  const updateProgress = reactive<Record<string, WikiUpdateProgress>>({}),
-    updating = computed(() => Object.keys(updateProgress).length > 0);
+  const updatingPaths = reactive(new Set<string>()),
+    updating = computed(() => updatingPaths.size > 0);
 
   function isUpdating(projectPath: string): boolean {
-    return !!updateProgress[generationKey(projectPath)];
+    return updatingPaths.has(generationKey(projectPath));
   }
 
   async function update(project: WikiTaskProject, language: SupportedLocale): Promise<number> {
-    const key = generationKey(project.path);
     if (!documentFor(project.path).data || isUpdating(project.path) || isGenerating(project.path)) {
       return 0;
     }
-    const options = buildGenOptions(language);
-    updateProgress[key] = {
-      projectId: project.id,
-      projectName: project.name,
-      completed: 0,
-      total: 0,
-    };
+    return runUpdate(project, language, false);
+  }
+
+  async function runUpdate(
+    project: WikiTaskProject,
+    language: SupportedLocale,
+    automatic: boolean,
+  ) {
+    const key = generationKey(project.path),
+      options = buildGenOptions(language),
+      task = startWikiTask(project, i18n.global.t("titleBar.wikiUpdateTask"));
+    updatingPaths.add(key);
     try {
-      const result = await updateWiki(project, options, false, (progress) => {
-        const current = updateProgress[key];
-        if (current) {
-          current.completed = progress.completed;
-          current.total = progress.total;
-        }
+      const result = await updateWiki(project, options, automatic, (progress) => {
+        task.progress(progress.completed, progress.total);
       });
+      task.finish(result.updatedPageIds.length ? "succeeded" : "skipped");
       markPagesUnread(project.path, result.updatedPageIds);
       if (documents[key]) {
         await load(project.path);
       }
       return result.updatedPageIds.length;
+    } catch (error) {
+      task.finish("failed", error);
+      throw error;
     } finally {
-      delete updateProgress[key];
+      updatingPaths.delete(key);
     }
   }
 
@@ -492,30 +470,7 @@ export const useWikiStore = defineStore("wiki", () => {
     if (updating.value || isGenerating(project.path) || regeneratingPage.value) {
       return 0;
     }
-    const key = generationKey(project.path),
-      options = buildGenOptions(language);
-    updateProgress[key] = {
-      projectId: project.id,
-      projectName: project.name,
-      completed: 0,
-      total: 0,
-    };
-    try {
-      const result = await updateWiki(project, options, true, (progress) => {
-        const current = updateProgress[key];
-        if (current) {
-          current.completed = progress.completed;
-          current.total = progress.total;
-        }
-      });
-      markPagesUnread(project.path, result.updatedPageIds);
-      if (documents[key]) {
-        await load(project.path);
-      }
-      return result.updatedPageIds.length;
-    } finally {
-      delete updateProgress[key];
-    }
+    return runUpdate(project, language, true);
   }
 
   async function remove(projectPath: string) {
@@ -542,7 +497,6 @@ export const useWikiStore = defineStore("wiki", () => {
     generationFor,
     isGenerating,
     generating,
-    backgroundTasks,
     regeneratingPage,
     updating,
     isUpdating,

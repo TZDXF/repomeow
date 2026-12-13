@@ -108,6 +108,15 @@ export interface GitProjectChangedPayload {
   wiki_auto_update: boolean;
 }
 
+export type BackgroundTaskOutcome =
+  | "succeeded"
+  | "partial"
+  | "failed"
+  | "cancelled"
+  | "skipped"
+  | "unknown";
+export type TaskDelivery = "succeeded" | "partial" | "failed";
+
 /** Rust 后台任务统一进度事件（定时报告等）。 */
 export interface BackgroundTaskProgressPayload {
   task_id: string;
@@ -116,6 +125,9 @@ export interface BackgroundTaskProgressPayload {
   completed: number;
   total: number;
   status: "running" | "finished";
+  outcome?: BackgroundTaskOutcome | null;
+  error_code?: string | null;
+  delivery?: TaskDelivery | null;
   project_id?: number | null;
 }
 
