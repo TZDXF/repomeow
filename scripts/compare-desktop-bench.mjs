@@ -89,6 +89,7 @@ function load(dir) {
   };
   const meta = read("environment.json");
   const { size, runs, revision, binary, dirty } = meta;
+  const protocol = meta.protocol ?? 1;
   check(
     [10, 100, 500].includes(size) && Number.isInteger(runs) && runs >= 7 && runs <= 100,
     `${dir}: expected size 10/100/500 and 7..100 runs`,
@@ -125,14 +126,14 @@ function load(dir) {
   }
   // Pool all three visits per restart, not the three per-position medians.
   medians.hot = stats(rows.flatMap((r) => hot.map((k) => r[k]))).median;
-  return { dir, meta: { ...meta, viewport }, rows, medians };
+  return { dir, meta: { ...meta, protocol, viewport }, rows, medians };
 }
 
 function compare(paths) {
   check(paths.length === 2 || paths.length === 3, usage);
   const [base, ...rounds] = paths.map(load);
   for (const round of rounds) {
-    for (const key of [...environment, "size", "runs", "viewport"]) {
+    for (const key of [...environment, "protocol", "size", "runs", "viewport"]) {
       check(
         isDeepStrictEqual(round.meta[key], base.meta[key]),
         `${round.dir}: incompatible ${key}`,

@@ -102,6 +102,10 @@ test("reject incompatible environments, changed builds and reused rounds", (t) =
   assert.match(run(2, base, one, make("bb", {}, { binary: "c".repeat(64) })), /binary/);
   assert.match(run(2, base, one, make("b")), /duplicate/);
   assert.match(run(2, base, make("small", {}, { runs: 1 })), /runs/);
+  assert.match(
+    run(2, make("new-protocol", {}, { protocol: 2 }), make("old-protocol", {}, { protocol: 1 })),
+    /incompatible protocol/,
+  );
 });
 
 test("reject incomplete or failed samples and stale summaries", (t) => {

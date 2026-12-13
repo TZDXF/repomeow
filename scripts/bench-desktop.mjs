@@ -65,6 +65,7 @@ if (
 const exe = bin("repomeow"),
   cli = bin("repomeow-cli");
 const meta = {
+  protocol: 2,
   action,
   seconds,
   size,
