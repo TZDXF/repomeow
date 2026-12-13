@@ -65,17 +65,8 @@ async function copyCommand() {
         >
           {{ command }}
         </span>
-        <Button
-          v-if="pinnable"
-          variant="ghost"
-          size="icon"
-          class="h-7 w-7 shrink-0"
-          :class="pinned ? 'text-yellow-500' : 'text-muted-foreground'"
-          :title="pinned ? t('pins.unmark') : t('pins.mark')"
-          @click="emit('togglePin')"
-        >
-          <Star class="h-3.5 w-3.5" :class="{ 'fill-yellow-400': pinned }" />
-        </Button>
+        <!-- 悬停才出现的按钮一律排在常显按钮左侧:常显按钮(星标)固定在行尾,
+             悬停时只压缩命令文本,已显示的按钮不会位移,鼠标无需再次移动 -->
         <Button
           v-if="hidable"
           variant="ghost"
@@ -117,6 +108,17 @@ async function copyCommand() {
             <Trash2 class="h-3.5 w-3.5" />
           </Button>
         </template>
+        <Button
+          v-if="pinnable"
+          variant="ghost"
+          size="icon"
+          class="h-7 w-7 shrink-0"
+          :class="pinned ? 'text-yellow-500' : 'text-muted-foreground'"
+          :title="pinned ? t('pins.unmark') : t('pins.mark')"
+          @click="emit('togglePin')"
+        >
+          <Star class="h-3.5 w-3.5" :class="{ 'fill-yellow-400': pinned }" />
+        </Button>
       </div>
     </ContextMenuTrigger>
     <ContextMenuContent v-if="$slots.menu" class="w-44">

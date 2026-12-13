@@ -2,16 +2,12 @@
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { VueDraggable } from "vue-draggable-plus";
-import { Play, StarOff, Pencil, Terminal, MoreHorizontal } from "@lucide/vue";
+import { Play, StarOff, Pencil, Terminal, Hammer, RotateCw, Square } from "@lucide/vue";
 import Dialog from "@/components/common/ProjectDialog.vue";
 import { toast } from "vue-sonner";
 import { ContextMenu, ContextMenuTrigger, ContextMenuItem } from "@/components/ui/context-menu";
 import { ContextMenuSeparator } from "reka-ui";
-import {
-  ContextMenuContent,
-  DropdownMenuContent,
-} from "@/components/common/project-floating-content";
-import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { ContextMenuContent } from "@/components/common/project-floating-content";
 import { DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -106,8 +102,17 @@ function selectExisting(pin: PinnedCommand) {
     emit("selectTerminal", id);
   }
 }
-function run(pin: PinnedCommand) {
+/** 启动按钮:compose 走 up -d,其余执行标记时存下的命令 */
+function start(pin: PinnedCommand) {
   return compose(pin) ? runCompose(pin, "up -d") : runPinned(pin);
+}
+/** 构建并启动(仅 compose 卡片有该按钮) */
+function buildUp(pin: PinnedCommand) {
+  return runCompose(pin, "up -d --build");
+}
+/** 双击/回车:普通卡片运行命令,compose 卡片构建并启动 */
+function run(pin: PinnedCommand) {
+  return compose(pin) ? buildUp(pin) : runPinned(pin);
 }
 async function unpin(pin: PinnedCommand) {
   try {
@@ -173,8 +178,16 @@ async function save() {
               <button
                 type="button"
                 class="flex cursor-default min-h-17 min-w-0 flex-1 select-none items-center gap-2.5 self-stretch rounded-lg py-2 pl-3 pr-1 text-left"
-                :title="t('pins.run', { name: appearances.get(pin.id)?.name })"
-                :aria-label="t('pins.run', { name: appearances.get(pin.id)?.name })"
+                :title="
+                  t(compose(pin) ? 'pins.runBuildUp' : 'pins.run', {
+                    name: appearances.get(pin.id)?.name,
+                  })
+                "
+                :aria-label="
+                  t(compose(pin) ? 'pins.runBuildUp' : 'pins.run', {
+                    name: appearances.get(pin.id)?.name,
+                  })
+                "
                 @click="selectExisting(pin)"
                 @dblclick="run(pin)"
                 @keydown.enter.prevent="!$event.repeat && run(pin)"
@@ -195,7 +208,9 @@ async function save() {
                   ></span
                 >
               </button>
-              <div class="flex shrink-0 flex-col items-center pr-1 text-muted-foreground">
+              <!-- 操作区横向排列:编辑仅悬停显示(占位不变,不会挤动常显按钮),
+                   启动/构建并启动常显;compose 卡片不再提供三点菜单 -->
+              <div class="flex shrink-0 items-center gap-0.5 pr-1 text-muted-foreground">
                 <Button
                   variant="ghost"
                   size="icon"
@@ -205,42 +220,58 @@ async function save() {
                   @click="edit(pin)"
                   ><Pencil class="size-3.5"
                 /></Button>
-                <template v-if="compose(pin)">
-                  <DropdownMenu
-                    ><DropdownMenuTrigger as-child
-                      ><Button
-                        variant="ghost"
-                        size="icon"
-                        class="card-action size-7"
-                        :title="t('docker.more')"
-                        ><MoreHorizontal class="size-4" /></Button></DropdownMenuTrigger
-                    ><DropdownMenuContent align="end">
-                      <DropdownMenuItem @select="runCompose(pin, 'build')">{{
-                        t("docker.build")
-                      }}</DropdownMenuItem>
-                      <DropdownMenuItem @select="runCompose(pin, 'up -d --build')">{{
-                        t("docker.buildUp")
-                      }}</DropdownMenuItem>
-                      <DropdownMenuItem @select="runCompose(pin, 'restart')">{{
-                        t("docker.restart")
-                      }}</DropdownMenuItem>
-                      <DropdownMenuItem
-                        class="text-destructive"
-                        @select="runCompose(pin, pin.kind === 'composeFile' ? 'down' : 'stop')"
-                        >{{
-                          t(pin.kind === "composeFile" ? "docker.down" : "docker.stop")
-                        }}</DropdownMenuItem
-                      >
-                    </DropdownMenuContent></DropdownMenu
-                  >
-                </template>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  class="card-action size-7 text-emerald-600"
+                  :title="
+                    compose(pin)
+                      ? t('docker.up')
+                      : t('scripts.item.runTitle', { command: pin.command })
+                  "
+                  :aria-label="compose(pin) ? t('docker.up') : t('scripts.item.run')"
+                  @click="start(pin)"
+                  ><Play class="size-3.5"
+                /></Button>
+                <Button
+                  v-if="compose(pin)"
+                  variant="ghost"
+                  size="icon"
+                  class="card-action size-7 text-emerald-600"
+                  :title="t('docker.buildUp')"
+                  :aria-label="t('docker.buildUp')"
+                  @click="buildUp(pin)"
+                  ><Hammer class="size-3.5"
+                /></Button>
               </div>
             </div>
           </ContextMenuTrigger>
           <ContextMenuContent class="w-44">
-            <ContextMenuItem @select="run(pin)"
+            <ContextMenuItem @select="start(pin)"
               ><Play class="size-4 text-emerald-600" />{{ t("scripts.item.run") }}</ContextMenuItem
             >
+            <!-- 三点菜单移除后,compose 的其余动作并入右键菜单,避免功能丢失 -->
+            <template v-if="compose(pin)">
+              <ContextMenuItem @select="buildUp(pin)"
+                ><Hammer class="size-4 text-emerald-600" />{{
+                  t("docker.buildUp")
+                }}</ContextMenuItem
+              >
+              <ContextMenuItem @select="runCompose(pin, 'build')"
+                ><Hammer class="size-4 text-sky-600" />{{ t("docker.build") }}</ContextMenuItem
+              >
+              <ContextMenuItem @select="runCompose(pin, 'restart')"
+                ><RotateCw class="size-4 text-amber-600" />{{
+                  t("docker.restart")
+                }}</ContextMenuItem
+              >
+              <ContextMenuItem
+                @select="runCompose(pin, pin.kind === 'composeFile' ? 'down' : 'stop')"
+                ><Square class="size-4 text-red-600" />{{
+                  t(pin.kind === "composeFile" ? "docker.down" : "docker.stop")
+                }}</ContextMenuItem
+              >
+            </template>
             <ContextMenuItem @select="edit(pin)"
               ><Pencil class="size-4" />{{ t("pins.edit") }}</ContextMenuItem
             >

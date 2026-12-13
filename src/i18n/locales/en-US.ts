@@ -515,6 +515,7 @@ export default {
     edit: "Edit card",
     reset: "Reset",
     run: "Click to view an existing terminal. Double-click to run {name}.",
+    runBuildUp: "Click to view an existing terminal. Double-click to build and start {name}.",
     devDesc: "Start the local development environment",
     startDesc: "Launch the application",
     buildDesc: "Create a production build",

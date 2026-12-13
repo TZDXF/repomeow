@@ -445,6 +445,18 @@ onCliDataChanged(["hidden", "file"], () => load(false));
                       {{ d.file.path }}
                     </span>
                   </template>
+                  <!-- 悬停才出现的按钮排在常显按钮左侧:常显按钮固定在行尾,悬停时不位移 -->
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="h-7 w-7 shrink-0"
+                    :class="d.hidden ? 'text-muted-foreground' : 'hidden group-hover:inline-flex'"
+                    :title="d.hidden ? t('common.unhide') : t('docker.hideFile')"
+                    @click="toggleFileHidden(d.file.path, d.hidden)"
+                  >
+                    <Eye v-if="d.hidden" class="h-3.5 w-3.5" />
+                    <EyeOff v-else class="h-3.5 w-3.5" />
+                  </Button>
                   <Button
                     variant="ghost"
                     size="icon"
@@ -471,17 +483,6 @@ onCliDataChanged(["hidden", "file"], () => load(false));
                         ),
                       }"
                     />
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    class="h-7 w-7 shrink-0"
-                    :class="d.hidden ? 'text-muted-foreground' : 'hidden group-hover:inline-flex'"
-                    :title="d.hidden ? t('common.unhide') : t('docker.hideFile')"
-                    @click="toggleFileHidden(d.file.path, d.hidden)"
-                  >
-                    <Eye v-if="d.hidden" class="h-3.5 w-3.5" />
-                    <EyeOff v-else class="h-3.5 w-3.5" />
                   </Button>
                   <Button
                     variant="ghost"
@@ -583,33 +584,7 @@ onCliDataChanged(["hidden", "file"], () => load(false));
                       {{ p.published }}:{{ p.target }}
                     </button>
                     <span class="min-w-0 flex-1" />
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      class="h-7 w-7 shrink-0"
-                      :class="
-                        pinsStore.isPinned(project.id, 'composeService', stateKey(d.file, s.name))
-                          ? 'text-yellow-500'
-                          : 'text-muted-foreground'
-                      "
-                      :title="
-                        pinsStore.isPinned(project.id, 'composeService', stateKey(d.file, s.name))
-                          ? t('pins.unmark')
-                          : t('pins.mark')
-                      "
-                      @click="toggleServicePin(d.file, s.name)"
-                    >
-                      <Star
-                        class="h-3.5 w-3.5"
-                        :class="{
-                          'fill-yellow-400': pinsStore.isPinned(
-                            project.id,
-                            'composeService',
-                            stateKey(d.file, s.name),
-                          ),
-                        }"
-                      />
-                    </Button>
+                    <!-- 悬停才出现的按钮排在常显按钮左侧:常显的星标固定在行尾,悬停时不位移 -->
                     <Button
                       variant="ghost"
                       size="icon"
@@ -655,6 +630,33 @@ onCliDataChanged(["hidden", "file"], () => load(false));
                         />
                       </DropdownMenuContent>
                     </DropdownMenu>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      class="h-7 w-7 shrink-0"
+                      :class="
+                        pinsStore.isPinned(project.id, 'composeService', stateKey(d.file, s.name))
+                          ? 'text-yellow-500'
+                          : 'text-muted-foreground'
+                      "
+                      :title="
+                        pinsStore.isPinned(project.id, 'composeService', stateKey(d.file, s.name))
+                          ? t('pins.unmark')
+                          : t('pins.mark')
+                      "
+                      @click="toggleServicePin(d.file, s.name)"
+                    >
+                      <Star
+                        class="h-3.5 w-3.5"
+                        :class="{
+                          'fill-yellow-400': pinsStore.isPinned(
+                            project.id,
+                            'composeService',
+                            stateKey(d.file, s.name),
+                          ),
+                        }"
+                      />
+                    </Button>
                   </div>
                 </ContextMenuTrigger>
                 <ContextMenuContent class="w-44">

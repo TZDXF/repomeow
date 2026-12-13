@@ -284,6 +284,22 @@ const ACTION_ICONS: Record<string, typeof Play> = {
           >
             {{ d.group.run_command }}
           </span>
+          <!-- 悬停才出现的按钮排在常显按钮左侧:常显的星标/更多菜单固定在行尾,悬停时不位移 -->
+          <Button
+            variant="ghost"
+            size="icon"
+            class="h-6 w-6 shrink-0"
+            :class="
+              d.hidden
+                ? 'text-muted-foreground'
+                : 'hidden text-muted-foreground group-hover:inline-flex'
+            "
+            :title="d.hidden ? t('common.unhide') : t('common.hide')"
+            @click="setHidden('javaBuild', `${d.group.dir}\n${d.group.tool}`, !d.hidden)"
+          >
+            <Eye v-if="d.hidden" class="h-3.5 w-3.5" />
+            <EyeOff v-else class="h-3.5 w-3.5" />
+          </Button>
           <Button
             variant="ghost"
             size="icon"
@@ -310,21 +326,6 @@ const ACTION_ICONS: Record<string, typeof Play> = {
                 ),
               }"
             />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            class="h-6 w-6 shrink-0"
-            :class="
-              d.hidden
-                ? 'text-muted-foreground'
-                : 'hidden text-muted-foreground group-hover:inline-flex'
-            "
-            :title="d.hidden ? t('common.unhide') : t('common.hide')"
-            @click="setHidden('javaBuild', `${d.group.dir}\n${d.group.tool}`, !d.hidden)"
-          >
-            <Eye v-if="d.hidden" class="h-3.5 w-3.5" />
-            <EyeOff v-else class="h-3.5 w-3.5" />
           </Button>
           <DropdownMenu>
             <DropdownMenuTrigger as-child>

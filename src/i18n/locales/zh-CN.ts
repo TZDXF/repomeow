@@ -476,6 +476,7 @@ export default {
     edit: "编辑卡片",
     reset: "恢复默认",
     run: "单击查看已有终端，双击运行「{name}」",
+    runBuildUp: "单击查看已有终端，双击构建并启动「{name}」",
     devDesc: "启动本地开发环境",
     startDesc: "启动应用",
     buildDesc: "生成可发布的构建产物",
