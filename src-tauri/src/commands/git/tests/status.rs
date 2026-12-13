@@ -251,3 +251,28 @@ fn system_schedule_reads_sqlite_integer_and_rejects_negative_interval() {
         .unwrap();
     assert!(read_git_system_schedule(&conn).is_err());
 }
+
+#[tokio::test]
+async fn initial_status_rechecks_remote_config_even_on_cache_hit() {
+    let dir = temp_dir("monitor-local");
+    init_repo(&dir);
+    let path = dir.to_str().unwrap();
+    let (local, fetch) = initial_status(path, false, true).await.unwrap();
+    assert!(local.is_repo && !fetch);
+    assert_eq!(local.last_fetch_at, None);
+
+    fs::write(dir.join("new.txt"), "new").unwrap();
+    git(&dir, &["remote", "add", "upstream", "."]);
+    let (cached, fetch) = initial_status(path, false, true).await.unwrap();
+    assert!(fetch);
+    assert_eq!(cached.untracked, 0);
+    assert!(!initial_status(path, false, false).await.unwrap().1);
+
+    git(&dir, &["remote", "remove", "upstream"]);
+    assert!(!initial_status(path, false, true).await.unwrap().1);
+    let (fresh, fetch) = initial_status(path, true, true).await.unwrap();
+    assert!(!fetch);
+    assert_eq!(fresh.untracked, 1);
+    invalidate_status(path);
+    let _ = fs::remove_dir_all(&dir);
+}

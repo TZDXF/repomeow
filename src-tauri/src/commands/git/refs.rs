@@ -34,11 +34,8 @@ pub(super) fn list_remotes_blocking(path: &str) -> AppResult<Vec<GitRemote>> {
 /// - http(s) 协议由 git 连接/低速超时配置兜底(慢速连接 30s 无进展即中止)
 /// - ssh 等其他协议由外层 timeout 兜底,超时 kill 进程树
 ///
-/// 无 remote 的仓库直接视为成功(无需退避)
+/// 调用方在申请 fetch 并发额度前已检查 remote。
 pub(super) async fn fetch_with_timeout(path: &str) -> bool {
-    if !repo_has_remote(path) {
-        return true;
-    }
     let mut cmd = git_tokio_command();
     cmd.arg("-C")
         .arg(path)

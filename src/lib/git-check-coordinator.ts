@@ -47,13 +47,59 @@ export function createGitCheckCoordinator(options: GitCheckCoordinatorOptions = 
     inFlight = new Map<string, InFlightEntry>(),
     recent = new Map<string, { at: number; value: unknown }>();
 
+  // 每个协调器只保留一个清理定时器,不依赖已离开的路径再次被访问。
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  function cancelSweep() {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+  }
+
+  function scheduleSweep(delay: number) {
+    if (timer !== undefined || !recent.size || !Number.isFinite(delay)) {
+      return;
+    }
+    timer = setTimeout(() => {
+      timer = undefined;
+      const at = now();
+      let next = ttlMs;
+      for (const [key, record] of recent) {
+        const age = at - record.at;
+        if (age < 0 || age >= ttlMs) {
+          recent.delete(key);
+        } else {
+          next = Math.min(next, ttlMs - age);
+        }
+      }
+      scheduleSweep(next);
+    }, delay);
+  }
+
+  function remember(key: string, value: unknown, at: number) {
+    if (!(ttlMs > 0)) {
+      return;
+    }
+    recent.set(key, { at, value });
+    scheduleSweep(ttlMs);
+  }
+
   function freshAt(path: string, at: number) {
-    const record = recent.get(gitCheckKey(path));
+    const key = gitCheckKey(path),
+      record = recent.get(key);
     if (!record) {
       return undefined;
     }
     // at < record.at 说明系统时钟回拨:按"不新鲜"处理,宁可多查一次也不长期冻结
-    return at >= record.at && at - record.at < ttlMs ? record : undefined;
+    if (at >= record.at && at - record.at < ttlMs) {
+      return record;
+    }
+    recent.delete(key);
+    if (!recent.size) {
+      cancelSweep();
+    }
+    return undefined;
   }
 
   return {
@@ -77,20 +123,24 @@ export function createGitCheckCoordinator(options: GitCheckCoordinatorOptions = 
       const key = gitCheckKey(path),
         token = {};
       inFlight.set(key, { check, token });
-      return (result: GitCheckFinishResult<T> = { ok: false }) => {
+      const finish = (result: GitCheckFinishResult<T> = { ok: false }) => {
         const entry = inFlight.get(key);
         if (!entry || entry.token !== token) {
           return;
         }
         inFlight.delete(key);
         if (result.ok) {
-          recent.set(key, { at: now(), value: result.value });
+          remember(key, result.value, now());
         }
       };
+      // 先让调用方 await 后显式报告成败;漏调 finish 时只释放登记,不推断成功。
+      const release = () => queueMicrotask(finish);
+      void check.then(release, release);
+      return finish;
     },
     /** 该路径刚被检查过(批量结果/后端事件推送):登记时间与结果,供紧随其后的入口复用 */
     record<T>(path: string, value: T, at: number = now()) {
-      recent.set(gitCheckKey(path), { at, value });
+      remember(gitCheckKey(path), value, at);
     },
     /**
      * 彻底丢弃该路径的记录与进行中请求(路径变更、worktree 合回/变基后必须真正重扫)。
@@ -99,12 +149,16 @@ export function createGitCheckCoordinator(options: GitCheckCoordinatorOptions = 
     forget(path: string) {
       const key = gitCheckKey(path);
       recent.delete(key);
+      if (!recent.size) {
+        cancelSweep();
+      }
       inFlight.delete(key);
     },
     /** 清空全部记录(仅测试使用) */
     reset() {
       inFlight.clear();
       recent.clear();
+      cancelSweep();
     },
   };
 }

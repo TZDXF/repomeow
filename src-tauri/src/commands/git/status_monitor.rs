@@ -638,9 +638,26 @@ pub(crate) fn publish_write_status(
 /// 单批状态查询并发上限。
 pub(super) const STATUS_CONCURRENCY: usize = 8;
 
-pub(super) async fn status_async(path: &str, force: bool) -> Option<GitStatus> {
+/// 在同一个阻塞任务里检查远端配置，不随状态缓存，以便立即识别新增/移除的 remote。
+/// 无远端时保留本地快照，不排队 fetch，也不触发成功后的强制重扫和自动拉取。
+pub(super) async fn initial_status(
+    path: &str,
+    force: bool,
+    fetch_remote: bool,
+) -> Option<(GitStatus, bool)> {
     let path = path.to_string();
-    tokio::task::spawn_blocking(move || status_cached(&path, force))
+    tokio::task::spawn_blocking(move || {
+        let status = status_cached(&path, force).ok()?;
+        let should_fetch = fetch_remote && status.is_repo && repo_has_remote(&path);
+        Some((status, should_fetch))
+    })
+    .await
+    .ok()?
+}
+
+async fn refreshed_status(path: &str) -> Option<GitStatus> {
+    let path = path.to_string();
+    tokio::task::spawn_blocking(move || status_cached(&path, true))
         .await
         .ok()?
         .ok()
@@ -654,16 +671,16 @@ pub(super) async fn check_target(
     source: String,
 ) -> Option<GitStatusItem> {
     let path = target.path.clone();
-    let mut status = status_async(&path, force).await?;
+    let (mut status, should_fetch) = initial_status(&path, force, fetch_remote).await?;
 
     let mut auto_pulled = false;
     let mut pulled_commits = 0;
-    if fetch_remote && status.is_repo && try_begin_fetch(&path) {
+    if should_fetch && try_begin_fetch(&path) {
         let fetch_semaphore = FETCH_PERMITS.get_or_init(|| Semaphore::new(3));
         let _fetch_permit = fetch_semaphore.acquire().await;
         let ok = fetch_with_timeout(&path).await;
         if ok {
-            if let Some(mut refreshed) = status_async(&path, true).await {
+            if let Some(mut refreshed) = refreshed_status(&path).await {
                 refreshed.last_fetch_at = Some(crate::time_util::now_ts());
                 status = refreshed;
                 if target.auto_pull && status.behind > 0 {
@@ -675,7 +692,7 @@ pub(super) async fn check_target(
                     .await
                     .unwrap_or(false);
                     if pulled {
-                        if let Some(mut refreshed) = status_async(&path, true).await {
+                        if let Some(mut refreshed) = refreshed_status(&path).await {
                             refreshed.last_fetch_at = Some(crate::time_util::now_ts());
                             status = refreshed;
                             auto_pulled = true;

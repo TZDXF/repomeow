@@ -95,3 +95,76 @@ describe("createGitCheckCoordinator", () => {
     }
   });
 });
+
+describe("Git 检查记录生命周期", () => {
+  it("闲置时清除过期路径,保留续期结果并在清空后停止计时", () => {
+    vi.useFakeTimers();
+    try {
+      const coordinator = createGitCheckCoordinator({ ttlMs: 100 }),
+        start = Date.now();
+      coordinator.record("/old", 1);
+      coordinator.record("/repo", 2);
+      vi.advanceTimersByTime(50);
+      coordinator.record("/repo", 3);
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(50);
+      expect(coordinator.cached("/old", start)).toBeUndefined();
+      expect(coordinator.cached("/repo")).toBe(3);
+      vi.advanceTimersByTime(50);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(coordinator.cached("/repo", start + 50)).toBeUndefined();
+      coordinator.record("/repo", 4);
+      coordinator.forget("/repo");
+      expect(vi.getTimerCount()).toBe(0);
+      coordinator.record("/repo", 5);
+      coordinator.reset();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("结果过期不解除仍在执行的请求", () => {
+    vi.useFakeTimers();
+    try {
+      const coordinator = createGitCheckCoordinator(),
+        request = new Promise<void>(() => {});
+      coordinator.record("/repo", 1);
+      const finish = coordinator.begin("/repo", request);
+      vi.advanceTimersByTime(GIT_STATUS_TTL_MS);
+      expect(coordinator.fresh("/repo")).toBe(false);
+      expect(coordinator.pending("/REPO")).toBe(request);
+      finish();
+      expect(coordinator.pending("/repo")).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("遗漏结束回调时释放成功和失败请求,不写入缓存", async () => {
+    const coordinator = createGitCheckCoordinator();
+    coordinator.begin("/ok", Promise.resolve(1));
+    coordinator.begin("/fail", Promise.reject(new Error("failed")));
+    await Promise.resolve();
+    await Promise.resolve();
+    for (const path of ["/ok", "/fail"]) {
+      expect(coordinator.pending(path)).toBeUndefined();
+      expect(coordinator.fresh(path)).toBe(false);
+    }
+  });
+
+  it("旧请求自动清理不影响新请求,await 后仍可显式登记成功", async () => {
+    const coordinator = createGitCheckCoordinator(),
+      request = Promise.resolve(2);
+    coordinator.begin("/repo", Promise.resolve(1));
+    coordinator.forget("/repo");
+    await Promise.resolve();
+    const finish = coordinator.begin("/repo", request);
+    const value = await request;
+    expect(coordinator.pending("/repo")).toBe(request);
+    finish({ ok: true, value });
+    await Promise.resolve();
+    expect(coordinator.cached("/repo")).toBe(2);
+    coordinator.reset();
+  });
+});
