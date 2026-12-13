@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { cmd } from "@/lib/tauri";
+import { describe, expect, it, vi } from "vitest";
 import zhCN from "@/i18n/locales/zh-CN";
 import enUS from "@/i18n/locales/en-US";
 import {
+  getEditorIcons,
   OPEN_WITH_OPTIONS,
   openWithDescKey,
   openWithLabelKey,
@@ -53,4 +55,17 @@ describe("打开方式默认顺序", () => {
     expect(order).toContain("explorer");
     expect(order).toContain("vscode");
   });
+});
+
+vi.mock("@/lib/tauri", () => ({ cmd: vi.fn() }));
+
+it("编辑器图标首次使用才请求,并发及后续使用共享结果", async () => {
+  const icons = { vscode: "data:image/png;base64,AA==" };
+  expect(cmd).not.toHaveBeenCalledWith("get_editor_icons");
+  vi.mocked(cmd).mockResolvedValueOnce(icons);
+  const first = getEditorIcons();
+  expect(getEditorIcons()).toBe(first);
+  expect(await first).toEqual(icons);
+  expect(await getEditorIcons()).toEqual(icons);
+  expect(cmd).toHaveBeenCalledExactlyOnceWith("get_editor_icons");
 });

@@ -82,13 +82,27 @@ export const useProjectsStore = defineStore("projects", () => {
   }
 
   async function refreshFromExternal() {
-    fetchSequence++;
-    const all = await cmd<Project[]>("list_projects", { query: null, tagIds: null });
+    const sequence = ++fetchSequence;
+    let all: Project[];
+    try {
+      all = await cmd<Project[]>("list_projects", { query: null, tagIds: null });
+    } finally {
+      // 被本次同步取代的列表请求不会再清理 loading。
+      if (sequence === fetchSequence) {
+        loading.value = false;
+      }
+    }
     const previous = projectsById.value;
     for (const project of all) {
       preserveGit(project, previous.get(project.id));
     }
     projectsById.value = new Map(all.map((project) => [project.id, project]));
+    // 无筛选时全量索引与首页来自同一查询。期间若有新请求,仍按最新条件回读。
+    if (sequence === fetchSequence && !query.value.trim() && !selectedTagIds.value.length) {
+      projects.value = all;
+      await fetchArchivedProjects();
+      return;
+    }
     await Promise.all([fetchProjects({ withGit: false }), fetchArchivedProjects()]);
   }
 

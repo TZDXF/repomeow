@@ -802,8 +802,8 @@ fn cmd_paths_reject_shell_metacharacters() {
 // 新的「应用目录优先」口径永远不生效 —— 界面照旧整排空。这里用假探测函数
 // 覆盖「旧缓存存在 → 新探测生效 → 新缓存落库」的完整路径。
 
-#[test]
-fn legacy_editor_cache_is_invalidated_and_reprobed() {
+#[tokio::test]
+async fn legacy_editor_cache_is_invalidated_and_reprobed() {
     let conn = Connection::open_in_memory().unwrap();
     db::init(&conn).unwrap();
     // 旧版本留下的结果(把 vscode 判成未安装,正是升级后仍看不到修复的成因)
@@ -816,12 +816,17 @@ fn legacy_editor_cache_is_invalidated_and_reprobed() {
     // v2 没有 Xcode;若不 invalidate,非 macOS 会把缺失键当作可用而错误展示 Xcode。
     db::set_setting(&conn, "editors_available_v2", r#"{"vscode":true}"#).unwrap();
 
-    let map = detect_editors_with(&conn, || {
+    let database = std::sync::Arc::new(db::Db(std::sync::Mutex::new(conn)));
+    let probe_db = database.clone();
+    let map = detect_editors_with(&database, move || {
+        assert!(probe_db.0.try_lock().is_ok(), "探测不得持有数据库锁");
         let mut map = HashMap::new();
         map.insert("vscode".to_string(), true);
         map
     })
+    .await
     .unwrap();
+    let conn = database.0.lock().unwrap();
     // 新探测生效:不再返回旧缓存里的 false
     assert_eq!(map.get("vscode"), Some(&true));
     // 旧键被清掉,新键写的是新口径的结果
@@ -838,28 +843,27 @@ fn legacy_editor_cache_is_invalidated_and_reprobed() {
     );
 }
 
-#[test]
-fn new_editor_cache_is_reused_without_reprobing() {
+#[tokio::test]
+async fn new_editor_cache_is_reused_without_reprobing() {
     let conn = Connection::open_in_memory().unwrap();
     db::init(&conn).unwrap();
     db::set_setting(&conn, EDITORS_SETTING_KEY, r#"{"zed":true}"#).unwrap();
-    let mut probed = false;
-    let map = detect_editors_with(&conn, || {
-        probed = true;
-        HashMap::new()
-    })
-    .unwrap();
-    assert!(!probed, "命中新键缓存时不应再探测");
+    let database = db::Db(std::sync::Mutex::new(conn));
+    let map = detect_editors_with(&database, || panic!("命中新键缓存时不应再探测"))
+        .await
+        .unwrap();
     assert_eq!(map.get("zed"), Some(&true));
 
     // 缓存损坏时回落到真实探测并覆盖写回
-    db::set_setting(&conn, EDITORS_SETTING_KEY, "not json").unwrap();
-    let map = detect_editors_with(&conn, || {
+    db::set_setting(&database.0.lock().unwrap(), EDITORS_SETTING_KEY, "not json").unwrap();
+    let map = detect_editors_with(&database, || {
         let mut map = HashMap::new();
         map.insert("cursor".to_string(), true);
         map
     })
+    .await
     .unwrap();
+    let conn = database.0.lock().unwrap();
     assert_eq!(map.get("cursor"), Some(&true));
     assert_eq!(
         db::get_setting(&conn, EDITORS_SETTING_KEY)

@@ -2,8 +2,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use super::move_dir::{move_dir, relocate};
 use super::repository::{
-    add, archive, get, get_by_path, list, list_archived, remove, set_auto_pull, set_favorite,
-    set_notify_git_update, set_notify_wiki_update, set_wiki_auto_update, unarchive, update,
+    add, archive, archived_snapshot, get, get_by_path, list_snapshot, remove, set_auto_pull,
+    set_favorite, set_notify_git_update, set_notify_wiki_update, set_wiki_auto_update, unarchive,
+    update,
 };
 use crate::db::Db;
 use crate::error::AppResult;
@@ -26,14 +27,19 @@ pub fn list_projects(
     query: Option<String>,
     tag_ids: Option<Vec<i64>>,
 ) -> AppResult<Vec<Project>> {
+    let snapshot = {
+        #[cfg(feature = "desktop-bench")]
+        let _timer = crate::desktop_bench::Timer::start("listLock");
+        let conn = db.0.lock().unwrap();
+        #[cfg(feature = "desktop-bench")]
+        drop(_timer);
+        #[cfg(feature = "desktop-bench")]
+        let _timer = crate::desktop_bench::Timer::start("listQuery");
+        list_snapshot(&conn, query, tag_ids)?
+    };
     #[cfg(feature = "desktop-bench")]
-    let _timer = crate::desktop_bench::Timer::start("listLock");
-    let conn = db.0.lock().unwrap();
-    #[cfg(feature = "desktop-bench")]
-    drop(_timer);
-    #[cfg(feature = "desktop-bench")]
-    let _timer = crate::desktop_bench::Timer::start("listQuery");
-    list(&conn, query, tag_ids)
+    let _timer = crate::desktop_bench::Timer::start("listResolve");
+    Ok(snapshot.resolve())
 }
 
 #[tauri::command]
@@ -96,8 +102,8 @@ pub fn archive_project(db: State<'_, Db>, id: i64) -> AppResult<()> {
 
 #[tauri::command]
 pub fn list_archived_projects(db: State<'_, Db>) -> AppResult<Vec<Project>> {
-    let conn = db.0.lock().unwrap();
-    list_archived(&conn)
+    let snapshot = archived_snapshot(&db.0.lock().unwrap())?;
+    Ok(snapshot.resolve())
 }
 
 #[tauri::command]

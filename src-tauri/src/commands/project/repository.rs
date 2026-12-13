@@ -123,16 +123,28 @@ fn with_tags(conn: &Connection, row: ProjectRow) -> AppResult<Project> {
     Ok(project_from_row(row, tags))
 }
 
-fn projects_with_tags(conn: &Connection, rows: Vec<ProjectRow>) -> AppResult<Vec<Project>> {
+/// 拥有查询结果，不借用连接。网络盘或离线目录的 is_dir 不应阻塞其他数据库操作。
+pub(super) struct ProjectSnapshot {
+    rows: Vec<ProjectRow>,
+    tags: HashMap<i64, Vec<Tag>>,
+}
+
+impl ProjectSnapshot {
+    pub(super) fn resolve(mut self) -> Vec<Project> {
+        self.rows
+            .into_iter()
+            .map(|row| {
+                let tags = self.tags.remove(&row.id).unwrap_or_default();
+                project_from_row(row, tags)
+            })
+            .collect()
+    }
+}
+
+fn projects_with_tags(conn: &Connection, rows: Vec<ProjectRow>) -> AppResult<ProjectSnapshot> {
     let project_ids: Vec<_> = rows.iter().map(|row| row.id).collect();
-    let mut tags_by_project = load_tags_by_project(conn, &project_ids)?;
-    Ok(rows
-        .into_iter()
-        .map(|row| {
-            let project_id = row.id;
-            project_from_row(row, tags_by_project.remove(&project_id).unwrap_or_default())
-        })
-        .collect())
+    let tags = load_tags_by_project(conn, &project_ids)?;
+    Ok(ProjectSnapshot { rows, tags })
 }
 
 pub fn add(conn: &Connection, path: &str, name: &str, description: &str) -> AppResult<Project> {
@@ -194,6 +206,14 @@ pub fn list(
     query: Option<String>,
     tag_ids: Option<Vec<i64>>,
 ) -> AppResult<Vec<Project>> {
+    Ok(list_snapshot(conn, query, tag_ids)?.resolve())
+}
+
+pub(super) fn list_snapshot(
+    conn: &Connection,
+    query: Option<String>,
+    tag_ids: Option<Vec<i64>>,
+) -> AppResult<ProjectSnapshot> {
     let mut sql = format!("SELECT {PROJECT_COLS} FROM projects");
     // 归档项目不出现在列表中(数据保留,但不展示、不获取 git 状态)
     let mut conditions: Vec<String> = vec!["archived_at IS NULL".to_string()];
@@ -284,6 +304,10 @@ pub fn archive(conn: &Connection, id: i64) -> AppResult<()> {
 
 /// 列出已归档项目(按归档时间倒序,设置页归档管理用)
 pub fn list_archived(conn: &Connection) -> AppResult<Vec<Project>> {
+    Ok(archived_snapshot(conn)?.resolve())
+}
+
+pub(super) fn archived_snapshot(conn: &Connection) -> AppResult<ProjectSnapshot> {
     let sql = format!(
         "SELECT {PROJECT_COLS} FROM projects WHERE archived_at IS NOT NULL ORDER BY archived_at DESC"
     );

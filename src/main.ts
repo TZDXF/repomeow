@@ -5,7 +5,6 @@ import { createPinia } from "pinia";
 import App from "./App.vue";
 import { router } from "./router";
 import { i18n } from "./i18n";
-import { getEditorIcons } from "./lib/open-with";
 import { enableDeveloperMode } from "@/lib/developer-mode";
 import { installTouchInput, type TouchWindow } from "@/lib/touch-input";
 import { isMacOS } from "@/lib/platform";
@@ -86,10 +85,6 @@ function touchWindow(): TouchWindow {
     setPosition: (x, y) => current.setPosition(new LogicalPosition(x, y)),
   };
 }
-
-// 应用启动即提前发起编辑器真实图标提取(fire-and-forget,结果走 open-with.ts 的模块级缓存)。
-// 否则 OpenWithIcon 挂载时才请求,会排在项目页数据请求之后、并争抢后端 DB 互斥锁,图标迟迟不出。
-void getEditorIcons();
 
 // 开发者模式:dev 构建恒启用;release 构建按 settings.json 的 developerMode 开关启用
 // (F12 切换 DevTools + Ctrl+Shift+E 元素源码选取)。element-source-dev 经动态 import

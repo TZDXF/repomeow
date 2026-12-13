@@ -103,6 +103,64 @@ describe("projects store 全量索引", () => {
     cmdMock.mockReset();
   });
 
+  it("CLI 同步无筛选时只读一次全量列表,保留 Git 并清除已归档项目", async () => {
+    const store = useProjectsStore(),
+      removed = makeProject(2, "removed");
+    cmdMock.mockResolvedValueOnce([{ ...project(), git: status }, removed]);
+    await store.fetchProjects({ withGit: false });
+    cmdMock.mockClear();
+    store.query = "   ";
+    cmdMock.mockResolvedValueOnce([project()]).mockResolvedValueOnce([removed]);
+    await store.refreshFromExternal();
+    expect(cmdMock.mock.calls.map(([name]) => name)).toEqual([
+      "list_projects",
+      "list_archived_projects",
+    ]);
+    expect(store.projects.map((p) => p.id)).toEqual([1]);
+    expect(store.projects[0]?.git).toEqual(status);
+    expect(store.getProjectById(2)).toBeUndefined();
+    expect(store.archivedProjects).toEqual([removed]);
+  });
+
+  it.each([
+    ["demo", []],
+    ["", [7]],
+  ] as const)("CLI 同步保留筛选 %s %j 和全量索引", async (query, tags) => {
+    const store = useProjectsStore();
+    store.query = query;
+    store.selectedTagIds = [...tags];
+    cmdMock
+      .mockResolvedValueOnce([project(), makeProject(2, "other")])
+      .mockResolvedValueOnce([project()])
+      .mockResolvedValueOnce([]);
+    await store.refreshFromExternal();
+    expect(cmdMock).toHaveBeenNthCalledWith(2, "list_projects", {
+      query: query || null,
+      tagIds: tags.length ? tags : null,
+    });
+    expect(store.projects.map((p) => p.id)).toEqual([1]);
+    expect(store.getProjectById(2)?.name).toBe("other");
+  });
+
+  it("CLI 同步接管在途列表请求后释放 loading,旧响应不覆盖列表", async () => {
+    const store = useProjectsStore();
+    let finish!: (list: Project[]) => void;
+    cmdMock
+      .mockReturnValueOnce(
+        new Promise<Project[]>((resolve) => {
+          finish = resolve;
+        }),
+      )
+      .mockResolvedValueOnce([project()])
+      .mockResolvedValueOnce([]);
+    const initial = store.fetchProjects({ withGit: false });
+    await store.refreshFromExternal();
+    expect(store.loading).toBe(false);
+    finish([]);
+    await initial;
+    expect(store.projects).toHaveLength(1);
+  });
+
   it("搜索筛选裁剪列表后,getProjectById 仍能查到不在结果内的项目", async () => {
     const store = useProjectsStore();
     // 首次全量拉取

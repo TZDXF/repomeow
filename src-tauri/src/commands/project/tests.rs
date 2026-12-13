@@ -566,3 +566,21 @@ fn move_and_relocate_preserve_wiki_and_roll_back_on_conflict_or_db_failure() {
     check(&relocated.path);
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn list_snapshot_resolves_paths_after_releasing_connection() {
+    let conn = test_conn();
+    let path = std::env::temp_dir().join(format!("repomeow-snapshot-{}", std::process::id()));
+    std::fs::create_dir(&path).unwrap();
+    let p = add(&conn, &path.to_string_lossy(), "snapshot", "").unwrap();
+    let active = repository::list_snapshot(&conn, None, None).unwrap();
+    archive(&conn, p.id).unwrap();
+    let archived = repository::archived_snapshot(&conn).unwrap();
+    drop(conn);
+    std::fs::remove_dir(&path).unwrap();
+    let active = active.resolve();
+    let archived = archived.resolve();
+    assert!(active[0].archived_at.is_none());
+    assert!(archived[0].archived_at.is_some());
+    assert!(!active[0].path_exists && !archived[0].path_exists);
+}
