@@ -91,8 +91,14 @@ export async function run(router: Router) {
         (call) => call.name === "check_git_status" && !call.failed && call.durationMs !== undefined,
       ),
     );
+    step = "soak";
+    const { soak } = await import("./desktop-soak");
+    const stability = await soak(router, () =>
+      painted(() => cards().length === count && !!card(a)),
+    );
     await emit("bench:stage", {
       stage: "done",
+      stability,
       count,
       timings,
       calls,

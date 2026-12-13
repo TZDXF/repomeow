@@ -1,6 +1,9 @@
 import { spawn, execFileSync } from "node:child_process";
 import {
   cpSync,
+  appendFileSync,
+  copyFileSync,
+  statSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -41,10 +44,13 @@ if (action === "build") {
   );
   process.exit(0);
 }
-const size = Number(sizeArg),
-  runs = Number(runsArg);
+const stability = ["soak", "idle", "residency"].includes(action),
+  size = Number(sizeArg),
+  runs = stability ? 1 : Number(runsArg),
+  seconds = stability ? Number(runsArg) : 0;
 if (
-  action !== "run" ||
+  (!stability && action !== "run") ||
+  (stability && (!Number.isInteger(seconds) || seconds < 5 || seconds > 86400)) ||
   ![10, 100, 500].includes(size) ||
   !Number.isInteger(runs) ||
   runs < 1 ||
@@ -52,13 +58,15 @@ if (
   extra.length
 ) {
   console.error(
-    "node scripts/bench-desktop.mjs build | run [10|100|500] [1..100] [new-output-dir]",
+    "node scripts/bench-desktop.mjs build | run [10|100|500] [1..100] [new-output-dir] | soak|idle|residency <size> <seconds> [new-output-dir]",
   );
   process.exit(2);
 }
 const exe = bin("repomeow"),
   cli = bin("repomeow-cli");
 const meta = {
+  action,
+  seconds,
   size,
   runs,
   platform: platform(),
@@ -80,6 +88,8 @@ const env = {
   // A parent Git hook can export GIT_DIR / GIT_INDEX_FILE pointing at the user's checkout.
   ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/i.test(key))),
   REPOMEOW_DATA_DIR: data,
+  REPOMEOW_BENCH_SECONDS: String(seconds),
+  REPOMEOW_BENCH_MODE: action,
   GIT_CONFIG_NOSYSTEM: "1",
   GIT_CONFIG_GLOBAL: join(temp, "gitconfig"),
   GIT_AUTHOR_DATE: "2025-01-01T00:00:00Z",
@@ -119,6 +129,42 @@ function seed() {
     if (!existsSync(join(data, "projects.db"))) throw new Error("missing isolated database");
   }
 }
+// Sample only the process launched by this driver. WebKit helper RSS is not attributable by PPID on macOS.
+function sampleResources(pid, start) {
+  let metrics;
+  try {
+    if (platform() === "win32") {
+      metrics = JSON.parse(
+        exec(
+          "powershell.exe",
+          [
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            `$p=Get-Process -Id ${pid} -ErrorAction Stop; @{rssKiB=$p.WorkingSet64/1024;cpuSeconds=$p.CPU;handles=$p.HandleCount;threads=$p.Threads.Count}|ConvertTo-Json -Compress`,
+          ],
+          { timeout: 5000, stdio: ["ignore", "pipe", "ignore"] },
+        ),
+      );
+    } else {
+      const [rss, cpu, cpuTime] = exec("ps", ["-p", String(pid), "-o", "rss=,%cpu=,time="], {
+        timeout: 3000,
+        stdio: ["ignore", "pipe", "ignore"],
+        env: { ...process.env, LC_ALL: "C" },
+      })
+        .trim()
+        .split(/\s+/);
+      metrics = { rssKiB: Number(rss), cpuPercent: Number(cpu), cpuTime };
+    }
+    metrics.databaseBytes = statSync(join(data, "projects.db")).size;
+  } catch {
+    metrics = { unavailable: true };
+  }
+  appendFileSync(
+    join(output, "resources.jsonl"),
+    JSON.stringify({ elapsedMs: performance.now() - start, ...metrics }) + "\n",
+  );
+}
 async function sample() {
   const marks = ["shown", "cards", "ready"];
   for (const file of [...marks, "result.json"]) rmSync(join(data, file), { force: true });
@@ -138,10 +184,16 @@ async function sample() {
   const start = performance.now();
   const child = spawn(exe, [], { cwd: temp, env, stdio: "ignore" });
   let timeout = false;
-  const timer = setTimeout(() => {
-    timeout = true;
-    child.kill("SIGKILL");
-  }, 60000);
+  const timer = setTimeout(
+    () => {
+      timeout = true;
+      child.kill("SIGKILL");
+    },
+    60000 + seconds * 1000,
+  );
+  const sampling = stability
+    ? setInterval(() => sampleResources(child.pid, start), seconds < 60 ? 1000 : 15000)
+    : undefined;
   try {
     const [exit] = await once(child, "exit");
     const file = join(data, "result.json");
@@ -153,9 +205,15 @@ async function sample() {
       externalMs.shown <= externalMs.cards &&
       externalMs.ready > externalMs.cards &&
       result.webview?.stage === "done" &&
-      result.webview.count === size;
+      result.webview.count === size &&
+      (!stability ||
+        (result.webview.stability?.mode === action &&
+          result.webview.stability.elapsedMs >= seconds * 1000));
     return { ok, timeout, exit, externalMs, ...result };
   } finally {
+    clearInterval(sampling);
+    const checkpoints = join(data, "checkpoints.jsonl");
+    if (existsSync(checkpoints)) copyFileSync(checkpoints, join(output, "checkpoints.jsonl"));
     clearTimeout(timer);
     clearInterval(watcher);
   }
@@ -181,32 +239,65 @@ function stats(rows) {
 }
 try {
   seed();
-  const rows = [];
-  for (let i = 0; i <= runs; i++) {
+  if (stability) {
     const result = await sample();
-    save(i ? `run-${i}` : "warmup", result);
+    save("stability", result);
     if (!result.ok)
       throw new Error(
-        `sample ${i} failed at ${result.webview?.step ?? "launch/exit"}; see ${output}`,
+        `stability run failed at ${result.webview?.step ?? "launch/exit"}; see ${output}`,
       );
-    if (i) rows.push(result);
-    console.log(`${size} projects, ${i}/${runs}: ${result.externalMs.ready.toFixed(1)} ms`);
-  }
-  const summary = stats(rows);
-  save("summary", summary);
-  const ipc = new Map();
-  for (const { webview } of rows) {
-    for (const call of webview.calls) {
-      const bucket = ipc.get(call.name) ?? { count: 0, failed: 0, pending: 0, totalMs: 0 };
-      bucket.count++;
-      if (call.failed) bucket.failed++;
-      if (call.durationMs === undefined) bucket.pending++;
-      else bucket.totalMs += call.durationMs;
-      ipc.set(call.name, bucket);
+    const checkpoints = read(join(output, "checkpoints.jsonl"))
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    const { cycles, rests } = result.webview.stability;
+    const finish = checkpoints.at(-1)?.webview;
+    const report = {
+      ...result.webview.stability,
+      errors: checkpoints.reduce((sum, row) => sum + row.webview.errors, 0),
+      pending: finish?.pending,
+      gitQueue: checkpoints.reduce((sum, row) => sum + (row.backendUs.gitQueue?.length ?? 0), 0),
+      gitStatus: checkpoints.reduce((sum, row) => sum + (row.backendUs.gitStatus?.length ?? 0), 0),
+      openTabs: finish?.openTabs,
+    };
+    save("summary", report);
+    if (
+      finish?.phase !== "finish" ||
+      report.openTabs !== 0 ||
+      (action !== "idle" && !cycles) ||
+      (action !== "soak" && !rests)
+    ) {
+      throw new Error(`incomplete stability scenario; see ${output}`);
     }
+    console.log(output, report);
+  } else {
+    const rows = [];
+    for (let i = 0; i <= runs; i++) {
+      const result = await sample();
+      save(i ? `run-${i}` : "warmup", result);
+      if (!result.ok)
+        throw new Error(
+          `sample ${i} failed at ${result.webview?.step ?? "launch/exit"}; see ${output}`,
+        );
+      if (i) rows.push(result);
+      console.log(`${size} projects, ${i}/${runs}: ${result.externalMs.ready.toFixed(1)} ms`);
+    }
+    const summary = stats(rows);
+    save("summary", summary);
+    const ipc = new Map();
+    for (const { webview } of rows) {
+      for (const call of webview.calls) {
+        const bucket = ipc.get(call.name) ?? { count: 0, failed: 0, pending: 0, totalMs: 0 };
+        bucket.count++;
+        if (call.failed) bucket.failed++;
+        if (call.durationMs === undefined) bucket.pending++;
+        else bucket.totalMs += call.durationMs;
+        ipc.set(call.name, bucket);
+      }
+    }
+    save("ipc", Object.fromEntries(ipc));
+    console.table(summary);
   }
-  save("ipc", Object.fromEntries(ipc));
-  console.table(summary);
 } finally {
   rmSync(temp, { recursive: true, force: true, maxRetries: 3 });
 }
