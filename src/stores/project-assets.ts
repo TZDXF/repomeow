@@ -1,5 +1,6 @@
 import { shallowRef, triggerRef } from "vue";
 import { defineStore } from "pinia";
+import { cleanPath, toForwardSlash } from "@/lib/path";
 import { cmd } from "@/lib/tauri";
 import type { Project, ProjectAssets } from "@/types";
 
@@ -33,7 +34,7 @@ export const useProjectAssetsStore = defineStore("project-assets", () => {
     inflight = new Map<string, Promise<void>>(),
     /** 缓存条目上限:卡片同时只展示一个项目,积攒的多项目旧数据定期修剪 */
     MAX_ENTRIES = 16,
-    keyOf = (project: Project) => `${project.id}\n${project.path}`;
+    keyOf = (project: Project) => `${project.id}\n${toForwardSlash(cleanPath(project.path))}`;
 
   /** 写入并维持 LRU 上限(同 key 先删后插刷新热度);数据变化经 triggerRef 通知订阅者 */
   function setCapped(key: string, assets: ProjectAssets) {
@@ -51,7 +52,7 @@ export const useProjectAssetsStore = defineStore("project-assets", () => {
   function touch(key: string): ProjectAssets | undefined {
     const map = byProject.value,
       hit = map.get(key);
-    if (hit !== undefined && map.keys().next().value !== key) {
+    if (hit !== undefined) {
       map.delete(key);
       map.set(key, hit);
     }

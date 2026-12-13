@@ -16,6 +16,11 @@ import type { HiddenKind, ProjectOverview } from "@/types";
  * 缓存是 Map 实现的真 LRU(同 project-assets store)。
  */
 export const useProjectOverviewStore = defineStore("project-overview", () => {
+  interface HiddenEdit {
+    kind: HiddenKind;
+    targetKey: string;
+    hidden: boolean;
+  }
   let epoch = 0;
   function invalidate() {
     epoch++;
@@ -24,7 +29,7 @@ export const useProjectOverviewStore = defineStore("project-overview", () => {
     triggerRef(byId);
   }
   /** 进行中的请求,key 为项目 id:三个卡片同时挂载只发一次 IPC */
-  const inflight = new Map<number, Promise<ProjectOverview>>(),
+  const inflight = new Map<number, { promise: Promise<ProjectOverview>; edits: HiddenEdit[] }>(),
     /**
      * 最近一次聚合结果,按项目 id 存放,作为下次进入时的 stale 数据。
      * shallowRef:读取路径只挪 LRU 顺序不触发订阅者(与 project-assets store 同因——
@@ -50,7 +55,7 @@ export const useProjectOverviewStore = defineStore("project-overview", () => {
   function cached(projectId: number): ProjectOverview | undefined {
     const map = byId.value,
       hit = map.get(projectId);
-    if (hit !== undefined && map.keys().next().value !== projectId) {
+    if (hit !== undefined) {
       map.delete(projectId);
       map.set(projectId, hit);
     }
@@ -61,45 +66,58 @@ export const useProjectOverviewStore = defineStore("project-overview", () => {
   function refresh(projectId: number): Promise<ProjectOverview> {
     const pending = inflight.get(projectId);
     if (pending) {
-      return pending;
+      return pending.promise;
     }
     const requestEpoch = epoch,
-      p = cmd<ProjectOverview>("get_project_overview", { projectId })
-        .then((data) => {
-          if (requestEpoch !== epoch) {
-            return refresh(projectId);
-          }
-          setCapped(projectId, data);
-          return data;
-        })
-        .catch(
-          () =>
-            byId.value.get(projectId) ??
-            ({ hidden_items: [], custom_commands: [] } as ProjectOverview),
-        )
-        .finally(() => {
-          if (inflight.get(projectId) === p) {
-            inflight.delete(projectId);
-          }
-        });
-    inflight.set(projectId, p);
-    return p;
+      edits: HiddenEdit[] = [],
+      promise = (async (): Promise<ProjectOverview> => {
+        const data = await cmd<ProjectOverview>("get_project_overview", { projectId }).catch(
+          () => undefined,
+        );
+        if (requestEpoch !== epoch) {
+          // 失效前的调用方也需要新结果。优先等新请求，已完成则直接复用，避免再发一次 IPC。
+          return inflight.get(projectId)?.promise ?? cached(projectId) ?? refresh(projectId);
+        }
+        if (!data) {
+          return cached(projectId) ?? { hidden_items: [], custom_commands: [] };
+        }
+        const merged = edits.reduce(applyHidden, data);
+        setCapped(projectId, merged);
+        return merged;
+      })().finally(() => {
+        if (inflight.get(projectId)?.promise === promise) {
+          inflight.delete(projectId);
+        }
+      });
+    inflight.set(projectId, { promise, edits });
+    return promise;
   }
 
-  /** 卡片内隐藏/恢复隐藏成功后同步缓存,让下次进入的 stale 首屏与本次操作一致 */
-  function setHiddenLocal(projectId: number, kind: HiddenKind, targetKey: string, hidden: boolean) {
-    const cur = byId.value.get(projectId);
-    if (!cur) {
-      return;
-    }
+  function applyHidden(
+    cur: ProjectOverview,
+    { kind, targetKey, hidden }: HiddenEdit,
+  ): ProjectOverview {
     const exists = cur.hidden_items.some((i) => i.kind === kind && i.targetKey === targetKey);
     if (hidden === exists) {
-      return;
+      return cur;
     }
     const items = hidden
       ? [...cur.hidden_items, { kind, targetKey }]
       : cur.hidden_items.filter((i) => !(i.kind === kind && i.targetKey === targetKey));
-    setCapped(projectId, { ...cur, hidden_items: items });
+    return { ...cur, hidden_items: items };
+  }
+
+  function setHiddenLocal(projectId: number, kind: HiddenKind, targetKey: string, hidden: boolean) {
+    // 即使首屏尚无缓存或旧缓存看似无需改动，也要在本次查询结果上重放已成功的写入。
+    const edit = { kind, targetKey, hidden },
+      cur = byId.value.get(projectId);
+    inflight.get(projectId)?.edits.push(edit);
+    if (cur) {
+      const next = applyHidden(cur, edit);
+      if (next !== cur) {
+        setCapped(projectId, next);
+      }
+    }
   }
 
   return { cached, refresh, setHiddenLocal, invalidate };

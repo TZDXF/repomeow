@@ -59,4 +59,47 @@ describe("缓存项目卡片的数据校验", () => {
     await store.refresh(project);
     expect(store.assetsOf(project)?.package_scripts[0].scripts[0].name).toBe("existing");
   });
+
+  it("等价路径共享扫描，同一项目的不同工作树独立缓存", async () => {
+    const store = useProjectAssetsStore(),
+      alias = { ...project, path: "C:\\repos\\project\\" },
+      other = { ...project, path: "C:/repos/other" };
+    vi.mocked(cmd).mockResolvedValueOnce(assets("main")).mockResolvedValueOnce(assets("other"));
+    await Promise.all([project, alias, other].map((p) => store.refresh(p)));
+    expect(cmd).toHaveBeenCalledTimes(2);
+    expect(store.assetsOf(alias)).toEqual(assets("main"));
+    expect(store.assetsOf(other)).toEqual(assets("other"));
+  });
+
+  it("失效前的迟到扫描不能覆盖新缓存", async () => {
+    let finish!: (data: ProjectAssets) => void;
+    vi.mocked(cmd)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(assets("fresh"));
+    const store = useProjectAssetsStore(),
+      old = store.refresh(project);
+    store.invalidate();
+    await store.refresh(project);
+    finish(assets("old"));
+    await old;
+    expect(store.assetsOf(project)).toEqual(assets("fresh"));
+    expect(cmd).toHaveBeenCalledTimes(2);
+  });
+
+  it("读取最旧资产后应淘汰次旧资产", async () => {
+    const store = useProjectAssetsStore();
+    vi.mocked(cmd).mockResolvedValue(assets("main"));
+    for (let id = 1; id <= 16; id++) {
+      await store.refresh({ ...project, id });
+    }
+    store.assetsOf(project);
+    await store.refresh({ ...project, id: 17 });
+    expect(store.assetsOf(project)).toBeDefined();
+    expect(store.assetsOf({ ...project, id: 2 })).toBeUndefined();
+  });
 });
