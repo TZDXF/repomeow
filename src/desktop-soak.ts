@@ -5,7 +5,7 @@ import { calls } from "./lib/bench-ipc";
 
 interface Plan {
   seconds: number;
-  mode: "soak" | "idle" | "residency";
+  mode: "run" | "warmup" | "soak" | "idle" | "residency";
 }
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 async function request<T>(event: string, stage: string, ms = 0) {
@@ -24,6 +24,22 @@ async function request<T>(event: string, stage: string, ms = 0) {
 
 export async function soak(router: Router, checkHome: () => Promise<void>) {
   const { seconds, mode } = await request<Plan>("bench:plan", "plan");
+  // 探测已改为异步。预热轮若随最后一帧立即退出，会反复打断缓存写入，使每次重启都变成冷探测。
+  if (mode === "warmup") {
+    const probes = calls.filter(
+      ({ name }) => name === "detect_editors" || name === "get_editor_icons",
+    );
+    const limit = performance.now() + 15000;
+    while (probes.some((call) => call.durationMs === undefined)) {
+      if (performance.now() >= limit) {
+        throw new Error("editor warmup timeout");
+      }
+      await wait(50);
+    }
+    if (probes.some((call) => call.failed)) {
+      throw new Error("editor warmup failed");
+    }
+  }
   if (!seconds) {
     return undefined;
   }

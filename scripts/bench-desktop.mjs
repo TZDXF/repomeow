@@ -165,7 +165,7 @@ function sampleResources(pid, start) {
     JSON.stringify({ elapsedMs: performance.now() - start, ...metrics }) + "\n",
   );
 }
-async function sample() {
+async function sample(warmup = false) {
   const marks = ["shown", "cards", "ready"];
   for (const file of [...marks, "result.json"]) rmSync(join(data, file), { force: true });
   const externalMs = {};
@@ -182,7 +182,11 @@ async function sample() {
     if (!pending.size) clearInterval(watcher);
   }, 4);
   const start = performance.now();
-  const child = spawn(exe, [], { cwd: temp, env, stdio: "ignore" });
+  const child = spawn(exe, [], {
+    cwd: temp,
+    env: warmup ? { ...env, REPOMEOW_BENCH_MODE: "warmup" } : env,
+    stdio: "ignore",
+  });
   let timeout = false;
   const timer = setTimeout(
     () => {
@@ -273,7 +277,7 @@ try {
   } else {
     const rows = [];
     for (let i = 0; i <= runs; i++) {
-      const result = await sample();
+      const result = await sample(i === 0);
       save(i ? `run-${i}` : "warmup", result);
       if (!result.ok)
         throw new Error(
