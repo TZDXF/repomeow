@@ -2,7 +2,7 @@
 //!
 //! 与终端 Tab 的分工:
 //! - 长驻服务/需要多个聊天会话共享的启动命令走 `ensure_project_service`;
-//!   runner 独立于聊天会话与桌面窗口,同项目同 name 只起一份,id/日志/历史持久化;
+//!   runner 独立于聊天会话与桌面窗口,同项目同 name 只起一份,id 和运行历史持久化，输出仅保留在内存;
 //! - 一次性命令仍用 `bash` 或 `create_terminal_tab`。
 
 use serde_json::json;
@@ -43,7 +43,7 @@ pub(super) fn list_project_services_tool(app: &AppHandle, ctx: &ChatToolContext)
     tool(
         "list_project_services",
         "项目服务清单",
-        "列出当前项目由 RepoMeow 管理的长驻服务(id/name/命令/状态/重启次数/最近退出码/日志路径)。启动、读取日志、重启或停止服务前先调用;无参数。",
+        "列出当前项目由 RepoMeow 管理的长驻服务(id/name/命令/状态/重启次数/最近退出码)。启动、读取日志、重启或停止服务前先调用;无参数。",
         json!({
             "type": "object",
             "properties": {},
@@ -76,7 +76,7 @@ pub(super) fn ensure_project_service_tool(app: &AppHandle, ctx: &ChatToolContext
     tool(
         "ensure_project_service",
         "启动/复用项目服务",
-        "确保项目服务在运行:同项目同 name 若已在运行则直接复用(不会重复启动);已退出/停止则沿用原 id 重启;不存在则创建。返回 id、状态、restarts、日志路径;id 跨会话/重启保持稳定。服务由 PTY 托管,用户可在桌面终端面板的「服务」页签直接输入。用于 dev server、watch、本地后端等长驻命令。参数:name(共享名,npm/custom 可缺省)、script / custom_id / command 三选一、cwd、label、shell、replace。",
+        "确保项目服务在运行:同项目同 name 若已在运行则直接复用(不会重复启动);已退出/停止则沿用原 id 重启;不存在则创建。返回 id、状态、restarts;id 跨会话/重启保持稳定。服务由 PTY 托管,用户可在桌面终端面板直接输入。用于 dev server、watch、本地后端等长驻命令。参数:name(共享名,npm/custom 可缺省)、script / custom_id / command 三选一、cwd、label、shell、replace。",
         json!({
             "type": "object",
             "properties": {
@@ -161,6 +161,7 @@ pub(super) fn ensure_project_service_tool(app: &AppHandle, ctx: &ChatToolContext
                             "script / custom_id / command 必须且只能提供一个",
                         )));
                     }
+                    let kind = if script_name.is_some() { "npm" } else if custom_id.is_some() { "custom" } else { "" };
                     let (default_name, resolved) = if let Some(script_name) = script_name {
                         let dir = package.as_deref().unwrap_or(".");
                         let groups = script::package_scripts(&project_path)
@@ -208,17 +209,21 @@ pub(super) fn ensure_project_service_tool(app: &AppHandle, ctx: &ChatToolContext
                             command.unwrap_or_default().trim().to_string(),
                         )
                     };
+                    let work_dir = non_empty_opt(&args, "cwd")?.or(if kind == "npm" { package } else { None });
+                    let cwd = resolve_ai_cwd(&project_path, work_dir.as_deref())?;
                     let name = name
                         .filter(|value| !value.is_empty())
-                        .unwrap_or(default_name);
+                        .unwrap_or_else(|| crate::service::command_name(&project_path, &cwd, &default_name));
                     if name.is_empty() {
                         return Err(tool_err(invalid_arg(
                             "command 需要同时提供 name(用于跨会话共享与稳定 id)",
                         )));
                     }
-                    let cwd = resolve_ai_cwd(&project_path, non_empty_opt(&args, "cwd")?.as_deref())?;
+
                     let root = service_root(&app)?;
                     let spec = ServiceSpec {
+                        kind: kind.into(),
+                        java_home: None,
                         project_id,
                         project_path: project_path.clone(),
                         project_name,
@@ -262,7 +267,7 @@ pub(super) fn read_project_service_logs_tool(app: &AppHandle, ctx: &ChatToolCont
     tool(
         "read_project_service_logs",
         "读项目服务日志",
-        "读取指定项目服务的持久化日志(含每次启动/重启/停止标记,旧日志不会因重启丢失)。参数:id(必填,来自 list_project_services)、tail(最近 N 行,默认 400)、offset(从字节偏移续读,与 tail 二选一)。",
+        "读取指定项目服务的本轮内存输出(最多 2 MiB，重启清空，若要完整日志请启动前使用 Shell 重定向)。参数:id(必填,来自 list_project_services)、tail(最近 N 行,默认 400)、offset(从字节偏移续读,与 tail 二选一)。",
         json!({
             "type": "object",
             "properties": {
@@ -334,7 +339,7 @@ pub(super) fn restart_project_service_tool(app: &AppHandle, ctx: &ChatToolContex
     tool(
         "restart_project_service",
         "重启项目服务",
-        "按原命令/工作目录重启项目服务;id 不变,generation+1,日志追加 restart 标记且旧日志保留。参数:id(必填)。",
+        "按原命令/工作目录重启项目服务;id 不变,generation+1,清空本轮输出。参数:id(必填)。",
         json!({
             "type": "object",
             "properties": {
@@ -372,7 +377,7 @@ pub(super) fn restart_project_service_tool(app: &AppHandle, ctx: &ChatToolContex
                     })?
                     .map_err(tool_err)?;
                     text_result(format!(
-                        "已重启服务(id 不变,旧日志保留):\n{}",
+                        "已重启服务(id 不变,输出已重置):\n{}",
                         metadata_text(&entry)
                     ))
                 })
@@ -385,7 +390,7 @@ pub(super) fn stop_project_service_tool(app: &AppHandle, ctx: &ChatToolContext) 
     tool(
         "stop_project_service",
         "停止项目服务",
-        "停止项目服务整棵进程树;id/日志/历史保留,之后 ensure 会沿用原 id 重启。参数:id(必填)。",
+        "停止项目服务整棵进程树;id/历史保留,之后 ensure 会沿用原 id 重启。参数:id(必填)。",
         json!({
             "type": "object",
             "properties": {
@@ -422,7 +427,7 @@ pub(super) fn stop_project_service_tool(app: &AppHandle, ctx: &ChatToolContext) 
                             })?
                             .map_err(tool_err)?;
                     text_result(format!(
-                        "已停止服务(id/日志/历史保留):\n{}",
+                        "已停止服务(id/历史保留):\n{}",
                         metadata_text(&entry)
                     ))
                 })

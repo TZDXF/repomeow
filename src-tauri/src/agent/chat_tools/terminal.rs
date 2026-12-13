@@ -220,7 +220,7 @@ pub(super) fn create_terminal_tab_tool(app: &AppHandle, ctx: &ChatToolContext) -
                     let label = non_empty_opt(&args, "label")?;
                     let cwd = resolve_ai_cwd(&project_path, cwd_input.as_deref())?;
                     let session = run_command_session_impl(
-                        &app,
+                        &app,"tool",
                         &manager(&app).inner().clone(),
                         project_id,
                         &project_name,

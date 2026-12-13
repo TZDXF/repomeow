@@ -18,6 +18,8 @@ fn temp_dir(label: &str) -> (PathBuf, PathBuf) {
 
 fn spec_for(project: &Path, name: &str, command: &str) -> ServiceSpec {
     ServiceSpec {
+        kind: String::new(),
+        java_home: None,
         project_id: 7,
         project_path: project.to_string_lossy().into_owned(),
         project_name: "demo".into(),
@@ -133,14 +135,17 @@ fn validate_spec_rejects_cwd_outside_project() {
 #[test]
 fn runner_records_output_exit_code_and_history() {
     let (root, project) = temp_dir("runner");
-    let spec = spec_for(&project, "dev", "echo REPOMEOW_SERVICE_OK");
+    let mut spec = spec_for(&project, "dev", "echo REPOMEOW_SERVICE_OK");
+    spec.kind = "custom".into();
     let id = insert_entry(&root, &spec, ServiceStatus::Starting, None);
     // 让注册表条目处于可被 runner 认领的 Starting + generation 1 状态,
     // 并补一条与本 generation 对应的历史记录(start_locked 在真实链路里会写入)
     registry::with_registry(&root, |registry| {
         let entry = registry.find_by_id_mut(id).unwrap();
         entry.generation = 1;
+        entry.log_path.clear();
         entry.status = ServiceStatus::Starting;
+        entry.runner_pid = Some(std::process::id());
         entry.history.push(ServiceHistoryRecord {
             generation: 1,
             command: "echo REPOMEOW_SERVICE_OK".into(),
@@ -183,8 +188,7 @@ fn runner_records_output_exit_code_and_history() {
         "{}",
         logs.content
     );
-    assert!(logs.content.contains("service started"), "{}", logs.content);
-    assert!(logs.content.contains("service exited"), "{}", logs.content);
+    assert!(!registry::log_file_path(&root, id).exists());
     let _ = fs::remove_dir_all(root);
 }
 
@@ -346,4 +350,78 @@ fn relocate_refuses_active_service_or_occupied_key_and_restart_rejects_reused_pa
         .is_code(ErrorCode::ProjectPathConflict));
     assert_eq!(get(&root, id).unwrap().generation, 1);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn default_name_is_workspace_relative_and_distinguishes_packages() {
+    assert_eq!(command_name("/repo", "/repo", "dev"), "dev");
+    assert_eq!(command_name("/repo", "/repo/apps/ui", "dev"), "apps/ui:dev");
+    assert_ne!(
+        command_name("/repo", "/repo/apps/ui", "dev"),
+        command_name("/repo", "/repo/apps/api", "dev")
+    );
+}
+#[test]
+fn desktop_reuses_named_cli_service_and_old_quit_request_cannot_stop_new_run() {
+    let (root, project) = temp_dir("desktop-alias");
+    let mut spec = spec_for(&project, "web", "pnpm run dev");
+    spec.kind = "npm".into();
+    let id = insert_entry(
+        &root,
+        &spec,
+        ServiceStatus::Running,
+        Some(std::process::id()),
+    );
+    spec.name = "dev".into();
+    spec.source = "gui".into();
+    let outcome = ensure(&root, spec).unwrap();
+    assert!(outcome.reused);
+    assert_eq!(outcome.session.id, id);
+    assert!(stop_generation(&root, id, Some(0))
+        .unwrap_err()
+        .is_code(ErrorCode::ServiceConflict));
+    assert_eq!(get(&root, id).unwrap().status, ServiceStatus::Running);
+    let _ = fs::remove_dir_all(root);
+}
+#[test]
+fn current_runner_uses_memory_for_output_input_and_resize() {
+    let (root, project) = temp_dir("ipc");
+    let spec = spec_for(&project, "dev", "demo");
+    let id = insert_entry(
+        &root,
+        &spec,
+        ServiceStatus::Running,
+        Some(std::process::id()),
+    );
+    registry::with_registry(&root, |reg| {
+        let entry = reg.find_by_id_mut(id).unwrap();
+        entry.pty = true;
+        entry.log_path.clear();
+        Ok(())
+    })
+    .unwrap();
+    fs::create_dir_all(registry::runs_dir(&root)).unwrap();
+    let (tx, rx) = std::sync::mpsc::sync_channel(2);
+    let ring = output::serve(&root, id, 1, tx).unwrap();
+    ring.lock().unwrap().push(b"first\r\nsecond\r\n");
+    let tail = logs(&root, id, Some(1), None, 4096).unwrap();
+    assert_eq!(tail.content, "second\n");
+    ring.lock().unwrap().push(b"more");
+    assert_eq!(
+        logs(&root, id, None, Some(tail.next_offset), 4096)
+            .unwrap()
+            .content,
+        "more"
+    );
+    input(&root, id, "key").unwrap();
+    resize(&root, id, 100, 40).unwrap();
+    assert!(matches!(rx.try_recv(),Ok(output::Control::Input(bytes)) if bytes==b"key"));
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(output::Control::Resize(100, 40))
+    ));
+    assert!(!registry::input_file_path(&root, id, 1).exists());
+    assert!(!registry::size_file_path(&root, id, 1).exists());
+    assert!(!registry::log_file_path(&root, id).exists());
+    let _ = fs::remove_dir_all(root);
 }

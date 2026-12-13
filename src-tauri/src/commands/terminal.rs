@@ -1,34 +1,13 @@
-//! 项目内嵌终端:在项目目录内直接执行命令(npm scripts / docker compose / 自定义命令),
-//! 输出经 `terminal://output` 事件流式推送前端(xterm 渲染),
-//! 支持实时输出查看、stdin 写入、停止(Windows 整棵树 taskkill)与重启。
-//! npm scripts / docker compose / 自定义命令等统一在应用内终端执行。
-//!
-//! 两种会话形态:
-//! - 命令会话:在 PTY 内执行命令,结束后退出,支持 CLI 快捷键与交互提示;
-//! - 常驻 Shell:在 PTY 内持续接收命令,提示符/回显/行编辑由 shell 自绘。
-//!
-//! 会话仅存内存:应用退出即清空,不做持久化。
-
-use std::collections::{HashMap, VecDeque};
-use std::io::{Read, Write};
-#[cfg(target_os = "macos")]
-use std::path::PathBuf;
-use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
-use std::sync::{Arc, Mutex, MutexGuard};
-
-use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
-
-use tauri::{AppHandle, Emitter, State};
-
-#[cfg(windows)]
-use crate::commands::open::hidden;
+//! Compatibility facade: GUI, terminal IPC and chat use the same ids and lifecycle as service.
 use crate::commands::open::{resolve_shell, resolve_shell_choice, ShellKind};
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{TerminalSessionInfo, TerminalSessionStatus};
-use crate::time_util::now_ts;
-
+use crate::service::{self, ServiceEntry, ServiceSpec, ServiceStatus};
+use portable_pty::CommandBuilder;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tauri::{AppHandle, State};
 /// 命令会话哨兵:登录 Shell 的 rc 常带 `set -x` / 插件提示 / motd 回显,
 /// 只有哨兵之后才是命令自身输出。哨兵带上本次会话的唯一 token,
 /// 避免命令自己把同样文字打进输出时被误截。
@@ -79,16 +58,6 @@ fn macos_command_script() -> String {
     format!("set +x; printf '%s\\n' \"${{{CMD_SENTINEL_ENV}}}\"; eval \"${{{CMD_ENV_NAME}}}\"")
 }
 
-/// 会话元数据变更(启动/退出/停止/重启),payload 为 TerminalSessionInfo
-pub const SESSION_CHANGED_EVENT: &str = "terminal://session-changed";
-/// 会话输出增量,payload 为 { id, data }
-pub const OUTPUT_EVENT: &str = "terminal://output";
-
-/// 单会话输出回放缓冲上限(字符数):超出丢弃最旧部分
-const MAX_OUTPUT_CHARS: usize = 400_000;
-/// 会话总数上限:超出时淘汰最旧的已结束会话(运行中的不淘汰)
-const MAX_SESSIONS: usize = 64;
-
 /// 一次执行的可变参数(重启时从既有会话还原)
 struct SessionSpec {
     command: String,
@@ -96,90 +65,7 @@ struct SessionSpec {
     java_home: Option<String>,
     /// 是否为手动新建的常驻 Shell;命令会话同样使用 PTY。
     interactive: bool,
-    /// 手动新建终端时前端显式选择的 shell;None 表示按设置项解析(命令会话)
-    shell: Option<ShellKind>,
 }
-
-struct SessionEntry {
-    info: TerminalSessionInfo,
-    /// 递增代数:重启后旧 reader/waiter 线程的迟到回调按代数不符丢弃,
-    /// 避免旧进程退出事件把新会话误标为 stopped
-    generation: u64,
-    pid: u32,
-    /// PTY 输入端(命令与常驻 Shell 共用)
-    writer: Option<Arc<Mutex<Box<dyn Write + Send>>>>,
-    /// PTY 主端(resize 用);进程退出后关闭以释放 ConPTY 句柄
-    master: Option<Box<dyn MasterPty + Send>>,
-    /// 重启所需的完整参数(java_home 不入 info,只在后端留存)
-    spec: SessionSpec,
-    /// 用户主动停止标记:waiter 据此把退出归类为 stopped 而非 exited
-    stop_requested: bool,
-    output: VecDeque<String>,
-    output_chars: usize,
-}
-
-/// 内嵌终端会话注册表(lib.rs setup 中 manage,命令经 State<Arc<TerminalManager>> 取)
-#[derive(Default)]
-pub struct TerminalManager {
-    sessions: Mutex<HashMap<u64, SessionEntry>>,
-    /// 串行化命令创建、复用与重启,避免并发 IPC 新建重复 Tab 或交错替换同一进程
-    run_lock: Mutex<()>,
-    next_id: AtomicU64,
-}
-
-impl TerminalManager {
-    fn lock(&self) -> MutexGuard<'_, HashMap<u64, SessionEntry>> {
-        self.sessions.lock().unwrap()
-    }
-
-    /// 淘汰最旧的已结束会话,控制内存占用;运行中的会话永不淘汰
-    fn prune(&self) {
-        let mut sessions = self.lock();
-        if sessions.len() <= MAX_SESSIONS {
-            return;
-        }
-        let mut finished: Vec<(u64, i64)> = sessions
-            .iter()
-            .filter(|(_, e)| e.info.status != TerminalSessionStatus::Running)
-            .map(|(id, e)| (*id, e.info.started_at))
-            .collect();
-        finished.sort_by_key(|(_, started)| *started);
-        let excess = sessions.len() - MAX_SESSIONS;
-        for (id, _) in finished.into_iter().take(excess) {
-            sessions.remove(&id);
-        }
-    }
-}
-
-/// 命令与常驻 Shell 均使用 PTY 子进程,共用等待退出与进程树管理逻辑。
-type SessionChild = Box<dyn portable_pty::Child + Send + Sync>;
-
-/// 一次拉起的全部句柄:子进程 + PTY 输出流 + 输入端 + PTY 主端
-struct Launched {
-    child: SessionChild,
-    readers: Vec<Box<dyn Read + Send>>,
-    writer: Option<Arc<Mutex<Box<dyn Write + Send>>>>,
-    master: Option<Box<dyn MasterPty + Send>>,
-}
-
-fn session_not_found(id: u64) -> AppError {
-    AppError::coded(ErrorCode::TerminalSessionNotFound, id.to_string())
-}
-
-fn push_output(entry: &mut SessionEntry, chunk: String) {
-    entry.output_chars += chunk.len();
-    entry.output.push_back(chunk);
-    while entry.output_chars > MAX_OUTPUT_CHARS {
-        match entry.output.pop_front() {
-            Some(front) => entry.output_chars -= front.len(),
-            None => {
-                entry.output_chars = 0;
-                break;
-            }
-        }
-    }
-}
-
 /// GBK 首/次字节范围(中文 Windows 下 cmd 内建命令与部分工具的原生输出编码)
 fn is_gbk_lead(b: u8) -> bool {
     (0x81..=0xFE).contains(&b)
@@ -380,17 +266,6 @@ fn build_interactive_pty_command(shell: ShellKind, cwd: &str) -> CommandBuilder 
     cmd
 }
 
-fn spawn_err(e: impl std::fmt::Display) -> AppError {
-    AppError::coded(ErrorCode::TerminalSpawnFailed, e.to_string())
-}
-
-/// 所有会话均通过 PTY 拉起,保证子进程检测到 TTY 并启用交互能力。
-fn launch_session(app: &AppHandle, spec: &SessionSpec) -> AppResult<Launched> {
-    let shell = spec.shell.unwrap_or_else(|| resolve_shell(app));
-    let (cmd, sentinel) = build_session_pty_command(shell, spec);
-    launch_pty_with_sentinel(cmd, sentinel)
-}
-
 /// 命令会话的哨兵剥离读取器(macOS 登录 Shell 专用)。
 ///
 /// 问题是真实的:改用 `-ilc` 之后,用户的 `.zshrc` 会先执行自己那一套
@@ -553,314 +428,79 @@ fn build_session_pty_command(
     (cmd, sentinel)
 }
 
-/// 独立于 AppHandle 的 PTY 启动路径,便于对真实子进程交互做回归验证。
-/// PTY 启动入口:`sentinel` 为 Some 时在读取链路前插一层哨兵剥离。
-fn launch_pty_with_sentinel(cmd: CommandBuilder, sentinel: Option<String>) -> AppResult<Launched> {
-    let pair = native_pty_system()
-        .openpty(PtySize {
-            rows: 30,
-            cols: 120,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .map_err(spawn_err)?;
-    let writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(spawn_err)?));
-    // 输出经查询拦截器转发:ESC[6n 即答应答并剥离,防止前端迟到应答被显示
-    let reader = PtyQueryReader {
-        inner: pair.master.try_clone_reader().map_err(spawn_err)?,
-        answers: spawn_answer_writer(writer.clone()),
-        seq: Vec::new(),
-        ready: VecDeque::new(),
-    };
-    let reader: Box<dyn Read + Send> = match sentinel {
-        Some(sentinel) => Box::new(CommandSentinelReader::new(Box::new(reader), sentinel)),
-        None => Box::new(reader),
-    };
-    let child = pair.slave.spawn_command(cmd).map_err(spawn_err)?;
-    // 从端句柄在 spawn 后立即释放,避免句柄占用影响子进程退出检测
-    drop(pair.slave);
-    Ok(Launched {
-        child,
-        readers: vec![reader],
-        writer: Some(writer),
-        master: Some(pair.master),
-    })
+pub(crate) fn runner_command(entry: &ServiceEntry) -> (CommandBuilder, Option<String>) {
+    let shell = resolve_shell_choice(entry.shell.clone());
+    build_session_pty_command(
+        shell,
+        &SessionSpec {
+            command: entry.command.clone(),
+            cwd: entry.cwd.clone(),
+            java_home: entry.java_home.clone(),
+            interactive: entry.kind == "shell",
+        },
+    )
 }
-
-/// 结束进程树:Windows 用 taskkill /T 连带子进程(npm 脚本常派生 node 子进程,
-/// 只杀 shell 会留下孤儿);其他平台退回 kill 主进程
-fn kill_tree(pid: u32) {
+pub(crate) fn strip_banner(
+    reader: Box<dyn Read + Send>,
+    sentinel: Option<String>,
+) -> Box<dyn Read + Send> {
+    match sentinel {
+        Some(token) => Box::new(CommandSentinelReader::new(reader, token)),
+        None => reader,
+    }
+}
+pub(crate) fn decode(bytes: &[u8]) -> String {
+    let mut decoder = StreamDecoder::default();
+    let mut text = decoder.push(bytes);
+    text.push_str(&decoder.flush());
+    text
+}
+pub struct TerminalManager(pub PathBuf);
+fn tab(e: ServiceEntry) -> TerminalSessionInfo {
+    let status = match e.status {
+        ServiceStatus::Running | ServiceStatus::Starting => TerminalSessionStatus::Running,
+        ServiceStatus::Stopped => TerminalSessionStatus::Stopped,
+        ServiceStatus::Exited => TerminalSessionStatus::Exited,
+        ServiceStatus::SpawnFailed => TerminalSessionStatus::SpawnFailed,
+    };
+    TerminalSessionInfo {
+        id: e.id,
+        generation: e.generation,
+        project_id: e.project_id,
+        project_name: e.project_name,
+        label: e.label,
+        interactive: e.kind == "shell",
+        kind: e.kind,
+        command: e.command,
+        cwd: e.cwd,
+        status,
+        exit_code: e.exit_code,
+        started_at: e.started_at,
+        finished_at: e.finished_at,
+    }
+}
+fn shell_name(shell: ShellKind) -> Option<String> {
     #[cfg(windows)]
     {
-        let _ = hidden(Command::new("taskkill"))
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .output();
+        Some(
+            match shell {
+                ShellKind::Cmd => "cmd",
+                ShellKind::PowerShell => "powershell",
+                ShellKind::GitBash => "gitbash",
+            }
+            .into(),
+        )
     }
     #[cfg(not(windows))]
     {
-        let _ = Command::new("kill").arg("-9").arg(pid.to_string()).output();
+        let _ = shell;
+        None
     }
 }
-
-/// 光标查询应答写入线程主体:从队列取应答写入 PTY 输入端,写失败(会话已结束)静默忽略。
-/// 队列由读取线程持有发送端,读取线程结束(EOF)后发送端 drop、队列关闭,本线程排空后退出
-fn answer_writer_loop(rx: mpsc::Receiver<Vec<u8>>, writer: Arc<Mutex<Box<dyn Write + Send>>>) {
-    for answer in rx {
-        if let Ok(mut guard) = writer.lock() {
-            let _ = guard.write_all(&answer);
-            let _ = guard.flush();
-        }
-    }
-}
-
-/// 启动应答写入专职线程,返回发送端(交给 PtyQueryReader 持有)。
-/// 应答不能在输出读取线程里同步写:输入管道写满时写入会阻塞,读取线程一旦停摆,
-/// ConPTY 输出失去排水 → conhost/子进程输出背压 → 子进程更不会读输入,三方互锁;
-/// 专职线程被拖住只影响应答时延,不传导回输出排水
-fn spawn_answer_writer(writer: Arc<Mutex<Box<dyn Write + Send>>>) -> mpsc::Sender<Vec<u8>> {
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
-    std::thread::spawn(move || answer_writer_loop(rx, writer));
-    tx
-}
-
-/// PTY 输出查询拦截:shell(PSReadLine 等)会向终端发光标位置查询 `ESC[6n` 并
-/// 短超时等待应答。若交由前端 xterm 应答,一个 IPC 往返的延迟即超过等待窗口,
-/// 迟到的应答会被 shell 当作键入文本显示出来(表现为提示符后出现 `[1;1R`)。
-/// 因此在后端即刻应答(经专职线程写入输入端,读取线程不做任何输入写),
-/// 并把查询本体从转发流剥离(xterm 看不到就不会重复应答)。
-/// 同理拦截焦点上报开关 `ESC[?1004h/l`:ConPTY 不识别 xterm 回传的焦点事件
-/// (`ESC[I`/`ESC[O`),会当作键入文本显示在提示符后。
-struct PtyQueryReader {
-    inner: Box<dyn Read + Send>,
-    /// 光标查询应答队列的发送端,由专职线程取出写入 PTY 输入端
-    answers: mpsc::Sender<Vec<u8>>,
-    /// ESC 序列累积缓冲(空 = 普通转发态);查询可能被 read 切开,需跨块拼接
-    seq: Vec<u8>,
-    /// 已决待转发字节
-    ready: VecDeque<u8>,
-}
-
-impl PtyQueryReader {
-    /// DEC 私有模式开关(ESC[?params h/l)是否包含焦点上报(1004)
-    fn is_focus_report_toggle(seq: &[u8]) -> bool {
-        let Some(rest) = seq.strip_prefix(b"\x1b[?") else {
-            return false;
-        };
-        let params = rest.strip_suffix(b"h").or_else(|| rest.strip_suffix(b"l"));
-        let Some(params) = params else {
-            return false;
-        };
-        std::str::from_utf8(params)
-            .map(|s| s.split(';').any(|p| p == "1004"))
-            .unwrap_or(false)
-    }
-
-    /// seq 已完整(或放弃匹配):查询即答应答、焦点上报开关丢弃,其余原样放行
-    fn resolve_seq(&mut self) {
-        if self.seq == b"\x1b[6n" {
-            // 应答内容仅用于能力探测,shell 不依赖真实光标坐标;入队即返回,
-            // 实际写入见 answer_writer_loop
-            let _ = self.answers.send(b"\x1b[1;1R".to_vec());
-        } else if Self::is_focus_report_toggle(&self.seq) {
-            // 丢弃开关本身即可阻止 xterm 发送焦点事件
-        } else {
-            let seq = std::mem::take(&mut self.seq);
-            self.ready.extend(&seq);
-            return;
-        }
-        self.seq.clear();
-    }
-
-    fn push(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            if self.seq.is_empty() && b != 0x1b {
-                self.ready.push_back(b);
-                continue;
-            }
-            self.seq.push(b);
-            match self.seq.len() {
-                // ESC 单独出现:等下一字节判断是否 CSI
-                1 => {}
-                // ESC + '[':CSI 头,继续累积参数(注意 '[' 本身在终止字节范围内)
-                2 if b == b'[' => {}
-                // CSI 终止字节(0x40~0x7e)到达,序列完整
-                _ if (0x40..=0x7e).contains(&b) => self.resolve_seq(),
-                // ESC + 其他单字符(如 ESC 7):到达终止范围或长度兜底时放行
-                // 异常长序列兜底放行,避免缓冲无限增长
-                _ if self.seq.len() >= 32 => self.resolve_seq(),
-                _ => {}
-            }
-        }
-    }
-}
-
-impl Read for PtyQueryReader {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        loop {
-            if self.ready.is_empty() {
-                let mut buf = [0u8; 4096];
-                match self.inner.read(&mut buf)? {
-                    // 流结束:未决的暂存字节原样交出
-                    0 => {
-                        if !self.seq.is_empty() {
-                            let seq = std::mem::take(&mut self.seq);
-                            self.ready.extend(&seq);
-                        }
-                        if self.ready.is_empty() {
-                            return Ok(0);
-                        }
-                    }
-                    n => self.push(&buf[..n]),
-                }
-                continue;
-            }
-            let n = self.ready.len().min(out.len());
-            let taken: Vec<u8> = self.ready.drain(..n).collect();
-            out[..n].copy_from_slice(&taken);
-            return Ok(n);
-        }
-    }
-}
-
-fn spawn_reader(
-    app: AppHandle,
-    mgr: Arc<TerminalManager>,
-    id: u64,
-    generation: u64,
-    mut reader: impl Read + Send + 'static,
-) {
-    std::thread::spawn(move || {
-        let mut decoder = StreamDecoder::default();
-        let mut buf = [0u8; 8192];
-        let push_chunk = |chunk: String| -> bool {
-            if chunk.is_empty() {
-                return true;
-            }
-            {
-                let mut sessions = mgr.lock();
-                let Some(entry) = sessions.get_mut(&id) else {
-                    return false;
-                };
-                // 重启后的旧线程迟到输出:丢弃,避免污染新会话缓冲
-                if entry.generation != generation {
-                    return false;
-                }
-                push_output(entry, chunk.clone());
-            }
-            let _ = app.emit(OUTPUT_EVENT, serde_json::json!({ "id": id, "data": chunk }));
-            true
-        };
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if !push_chunk(decoder.push(&buf[..n])) {
-                        return;
-                    }
-                }
-                Err(_) => break,
-            }
-        }
-        push_chunk(decoder.flush());
-    });
-}
-
-fn spawn_waiter(
-    app: AppHandle,
-    mgr: Arc<TerminalManager>,
-    id: u64,
-    generation: u64,
-    mut child: SessionChild,
-) {
-    std::thread::spawn(move || {
-        let exit_code = child.wait().ok().map(|status| {
-            if status.success() {
-                0
-            } else {
-                status.exit_code() as i32
-            }
-        });
-        finish_session(&mgr, id, generation, exit_code, |info| {
-            let _ = app.emit(SESSION_CHANGED_EVENT, info);
-        });
-    });
-}
-
-/// 退出状态与事件在同一把锁内提交,避免旧退出事件在新一轮启动之后才广播。
-fn finish_session(
-    mgr: &TerminalManager,
-    id: u64,
-    generation: u64,
-    exit_code: Option<i32>,
-    emit: impl FnOnce(&TerminalSessionInfo),
-) {
-    let mut sessions = mgr.lock();
-    let Some(entry) = sessions.get_mut(&id) else {
-        return;
-    };
-    if entry.generation != generation {
-        return; // 旧进程退出(restart 后),状态已由新代数接管
-    }
-    entry.writer = None;
-    entry.master = None; // 关闭 PTY 主端,释放 ConPTY 句柄
-    entry.info.finished_at = Some(now_ts());
-    if entry.stop_requested {
-        entry.info.status = TerminalSessionStatus::Stopped;
-    } else {
-        entry.info.exit_code = exit_code;
-        entry.info.status = TerminalSessionStatus::Exited;
-    }
-    emit(&entry.info);
-}
-
-/// 登记新会话并接管子进程句柄(reader/waiter 线程 + 事件广播)
-fn register_launch(
-    app: &AppHandle,
-    mgr: &Arc<TerminalManager>,
-    generation: u64,
-    info: TerminalSessionInfo,
-    spec: SessionSpec,
-    launched: Launched,
-) -> TerminalSessionInfo {
-    let id = info.id;
-    let Launched {
-        child,
-        readers,
-        writer,
-        master,
-    } = launched;
-    let pid = child.process_id().unwrap_or(0);
-    {
-        let mut sessions = mgr.lock();
-        sessions.insert(
-            id,
-            SessionEntry {
-                info: info.clone(),
-                generation,
-                pid,
-                writer,
-                master,
-                spec,
-                stop_requested: false,
-                output: VecDeque::new(),
-                output_chars: 0,
-            },
-        );
-        // 先广播启动,再启动 waiter,避免短命令的退出事件先于 running 到达。
-        let _ = app.emit(SESSION_CHANGED_EVENT, &info);
-    }
-    for reader in readers {
-        spawn_reader(app.clone(), mgr.clone(), id, generation, reader);
-    }
-    spawn_waiter(app.clone(), mgr.clone(), id, generation, child);
-    info
-}
-
 /// 在项目内置终端执行命令。
 /// cwd 缺省为项目根 path(monorepo 子包内执行 npm run 时传子目录);
 /// java_home 非空时以进程环境注入 JAVA_HOME;kind/label 仅用于前端分组展示。
-#[cfg_attr(target_os = "macos", tauri::command(async))]
-#[cfg_attr(not(target_os = "macos"), tauri::command)]
+#[tauri::command(async)]
 // #[tauri::command] 参数名即前端 IPC 契约(项目/命令/工作目录/JAVA_HOME/分组),
 // 前端「运行脚本」与「自定义命令」两条入口共用,合并成结构体会破坏调用方。
 #[allow(clippy::too_many_arguments)]
@@ -878,6 +518,7 @@ pub fn run_command_session(
 ) -> AppResult<TerminalSessionInfo> {
     run_command_session_impl(
         &app,
+        "gui",
         manager.inner(),
         project_id,
         &project_name,
@@ -890,54 +531,11 @@ pub fn run_command_session(
     )
 }
 
-/// 同一工作目录的路径写法归一后比较;Windows 路径额外忽略 ASCII 大小写。
-fn same_work_dir(a: &str, b: &str) -> bool {
-    let a = crate::path_util::clean_str(a);
-    let b = crate::path_util::clean_str(b);
-    if cfg!(windows) {
-        a.eq_ignore_ascii_case(&b)
-    } else {
-        a == b
-    }
-}
-
-/// npm/docker/自定义命令重复执行时复用原 Tab;若曾有多个,优先重启仍在运行的最新会话。
-/// AI 的 create_terminal_tab 与 Java 命令保留显式新建语义,不参与复用。
-fn reusable_command_session_id(
-    manager: &Arc<TerminalManager>,
-    project_id: i64,
-    command: &str,
-    cwd: &str,
-    kind: Option<&str>,
-) -> Option<u64> {
-    let kind = kind?;
-    if !matches!(kind, "npm" | "docker" | "custom") {
-        return None;
-    }
-    manager
-        .lock()
-        .values()
-        .filter(|entry| {
-            !entry.info.interactive
-                && entry.info.project_id == project_id
-                && entry.info.kind == kind
-                && entry.info.command == command
-                && same_work_dir(&entry.info.cwd, cwd)
-        })
-        .max_by_key(|entry| {
-            (
-                entry.info.status == TerminalSessionStatus::Running,
-                entry.info.started_at,
-                entry.info.id,
-            )
-        })
-        .map(|entry| entry.info.id)
-}
-
 /// 内嵌命令会话的创建入口:前端 IPC、CLI 与项目问答工具共用。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_command_session_impl(
     app: &AppHandle,
+    source: &str,
     manager: &Arc<TerminalManager>,
     project_id: i64,
     project_name: &str,
@@ -949,49 +547,42 @@ pub(crate) fn run_command_session_impl(
     label: Option<&str>,
 ) -> AppResult<TerminalSessionInfo> {
     let work_dir = cwd.unwrap_or(path);
-    if !std::path::Path::new(&work_dir).is_dir() {
-        return Err(AppError::coded(ErrorCode::ScriptDirNotFound, work_dir));
-    }
-    let _run_guard = manager.run_lock.lock().unwrap();
-    if let Some(id) = reusable_command_session_id(manager, project_id, command, work_dir, kind) {
-        return restart_command_session_locked(app, manager, id);
-    }
-    let mgr = manager.clone();
-    let id = mgr.next_id.fetch_add(1, Ordering::Relaxed) + 1;
-    let spec = SessionSpec {
-        command: command.to_string(),
-        cwd: work_dir.to_string(),
-        java_home: java_home.map(str::to_string),
-        interactive: false,
-        shell: None,
+    let kind = kind
+        .filter(|k| matches!(*k, "npm" | "custom" | "java" | "docker" | "ai"))
+        .unwrap_or("command");
+    let label = label.unwrap_or(command).trim();
+    let name = if kind == "npm" || kind == "custom" {
+        label.to_string()
+    } else {
+        format!("{kind}:{command}")
     };
-    let launched = launch_session(app, &spec)?;
-    let info = TerminalSessionInfo {
-        id,
+    let name = service::command_name(path, work_dir, &name);
+    let spec = ServiceSpec {
         project_id,
-        project_name: project_name.to_string(),
-        label: label
-            .map(|l| l.trim().to_string())
-            .filter(|l| !l.is_empty())
-            .unwrap_or_else(|| spec.command.clone()),
-        kind: kind.unwrap_or("shell").to_string(),
-        command: spec.command.clone(),
-        interactive: false,
-        cwd: spec.cwd.clone(),
-        status: TerminalSessionStatus::Running,
-        exit_code: None,
-        started_at: now_ts(),
-        finished_at: None,
+        project_name: project_name.into(),
+        project_path: path.into(),
+        name,
+        command: command.into(),
+        cwd: work_dir.into(),
+        kind: kind.into(),
+        label: label.into(),
+        java_home: java_home.map(str::to_owned),
+        shell: shell_name(resolve_shell(app)),
+        source: source.into(),
+        replace: false,
     };
-    let info = register_launch(app, &mgr, 0, info, spec, launched);
-    mgr.prune();
-    Ok(info)
+    let entry = service::ensure(&manager.0, spec)?.session;
+    if entry.status == ServiceStatus::SpawnFailed {
+        return Err(AppError::coded(
+            ErrorCode::TerminalSpawnFailed,
+            &entry.label,
+        ));
+    }
+    Ok(tab(entry))
 }
-
 /// 在当前项目(或选中的 worktree)目录手动打开可输入命令的 shell 会话。
 /// shell 为前端显式选择的类型(cmd/powershell/gitbash),缺省按设置项;不可用时回退 cmd。
-#[cfg_attr(target_os = "macos", tauri::command(async))]
-#[cfg_attr(not(target_os = "macos"), tauri::command)]
+#[tauri::command(async)]
 pub fn create_shell_session(
     app: AppHandle,
     manager: State<'_, Arc<TerminalManager>>,
@@ -1003,8 +594,6 @@ pub fn create_shell_session(
     if !std::path::Path::new(&path).is_dir() {
         return Err(AppError::coded(ErrorCode::ScriptDirNotFound, path));
     }
-    let mgr = manager.inner().clone();
-    let id = mgr.next_id.fetch_add(1, Ordering::Relaxed) + 1;
     let shell_kind = match shell {
         Some(choice) => resolve_shell_choice(Some(choice)),
         None => resolve_shell(&app),
@@ -1013,53 +602,52 @@ pub fn create_shell_session(
     let label = shell_kind.label().to_string();
     #[cfg(not(windows))]
     let label = "Shell".to_string();
-    let spec = SessionSpec {
-        command: String::new(),
-        cwd: path,
-        java_home: None,
-        interactive: true,
-        shell: Some(shell_kind),
-    };
-    let launched = launch_session(&app, &spec)?;
-    let info = TerminalSessionInfo {
-        id,
+
+    let name = format!("shell-{}", crate::time_util::now_ts_nanos());
+    let spec = ServiceSpec {
         project_id,
         project_name,
-        label: label.clone(),
+        project_path: path.clone(),
+        name,
+        command: label.clone(),
+        cwd: path,
         kind: "shell".into(),
-        command: label,
-        interactive: true,
-        cwd: spec.cwd.clone(),
-        status: TerminalSessionStatus::Running,
-        exit_code: None,
-        started_at: now_ts(),
-        finished_at: None,
+        label,
+        java_home: None,
+        shell: shell_name(shell_kind),
+        source: "gui".into(),
+        replace: false,
     };
-    let info = register_launch(&app, &mgr, 0, info, spec, launched);
-    mgr.prune();
-    Ok(info)
+    let entry = service::ensure(&manager.0, spec)?.session;
+    if entry.status == ServiceStatus::SpawnFailed {
+        return Err(AppError::coded(
+            ErrorCode::TerminalSpawnFailed,
+            &entry.label,
+        ));
+    }
+    Ok(tab(entry))
 }
-
 /// 全部会话:运行中优先,其余按启动时间倒序
 #[tauri::command]
-pub fn list_command_sessions(manager: State<'_, Arc<TerminalManager>>) -> Vec<TerminalSessionInfo> {
-    list_command_sessions_impl(manager.inner())
+pub fn list_command_sessions(
+    manager: State<'_, Arc<TerminalManager>>,
+) -> AppResult<Vec<TerminalSessionInfo>> {
+    Ok(service::list(&manager.0, None)?
+        .into_iter()
+        .map(tab)
+        .collect())
 }
 
 /// 全部会话:运行中优先,其余按启动时间倒序。
 pub(crate) fn list_command_sessions_impl(
     manager: &Arc<TerminalManager>,
 ) -> Vec<TerminalSessionInfo> {
-    let sessions = manager.lock();
-    let mut list: Vec<TerminalSessionInfo> = sessions.values().map(|e| e.info.clone()).collect();
-    list.sort_by(|a, b| {
-        (b.status == TerminalSessionStatus::Running)
-            .cmp(&(a.status == TerminalSessionStatus::Running))
-            .then(b.started_at.cmp(&a.started_at))
-    });
-    list
+    service::list(&manager.0, None)
+        .unwrap_or_default()
+        .into_iter()
+        .map(tab)
+        .collect()
 }
-
 /// 回放会话输出缓冲(前端打开详情页时一次性拉取,此后走事件增量)
 #[tauri::command]
 pub fn get_command_session_output(
@@ -1074,32 +662,28 @@ pub(crate) fn get_command_session_output_impl(
     manager: &Arc<TerminalManager>,
     id: u64,
 ) -> AppResult<String> {
-    let sessions = manager.lock();
-    let entry = sessions.get(&id).ok_or_else(|| session_not_found(id))?;
-    Ok(entry.output.iter().map(String::as_str).collect())
+    Ok(service::logs(
+        &manager.0,
+        id,
+        Some(5000),
+        None,
+        service::LOG_READ_MAX_BYTES,
+    )?
+    .content)
 }
-
 /// 停止会话(整棵树);进程退出后 waiter 把状态归为 stopped
-#[tauri::command]
+#[tauri::command(async)]
 pub fn stop_command_session(manager: State<'_, Arc<TerminalManager>>, id: u64) -> AppResult<()> {
     stop_command_session_impl(manager.inner(), id)
 }
 
 /// 停止会话(整棵树);进程退出后 waiter 把状态归为 stopped。
 pub(crate) fn stop_command_session_impl(manager: &Arc<TerminalManager>, id: u64) -> AppResult<()> {
-    let mut sessions = manager.lock();
-    let entry = sessions.get_mut(&id).ok_or_else(|| session_not_found(id))?;
-    if entry.info.status == TerminalSessionStatus::Running {
-        entry.stop_requested = true;
-        kill_tree(entry.pid);
-    }
-    Ok(())
+    service::stop(&manager.0, id).map(|_| ())
 }
-
 /// 重启会话:运行中先整棵树停止,再以原参数重新拉起;会话 id 不变,
 /// 输出缓冲清空,代数递增使旧线程迟到事件失效
-#[cfg_attr(target_os = "macos", tauri::command(async))]
-#[cfg_attr(not(target_os = "macos"), tauri::command)]
+#[tauri::command(async)]
 pub fn restart_command_session(
     app: AppHandle,
     manager: State<'_, Arc<TerminalManager>>,
@@ -1115,79 +699,9 @@ pub(crate) fn restart_command_session_impl(
     manager: &Arc<TerminalManager>,
     id: u64,
 ) -> AppResult<TerminalSessionInfo> {
-    let _run_guard = manager.run_lock.lock().unwrap();
-    restart_command_session_locked(app, manager, id)
+    let _ = app;
+    service::restart(&manager.0, id, "gui").map(tab)
 }
-
-/// 调用方持有 run_lock,整个停止与重新拉起过程不会与其他重启交错。
-fn restart_command_session_locked(
-    app: &AppHandle,
-    manager: &Arc<TerminalManager>,
-    id: u64,
-) -> AppResult<TerminalSessionInfo> {
-    let mgr = manager.clone();
-    let spec = {
-        let mut sessions = mgr.lock();
-        let entry = sessions.get_mut(&id).ok_or_else(|| session_not_found(id))?;
-        // 必须在停止旧进程之前失效旧 reader/waiter;新 PTY 拉起期间也不能发布旧停止状态。
-        entry.generation += 1;
-        if entry.info.status == TerminalSessionStatus::Running {
-            entry.stop_requested = true;
-            kill_tree(entry.pid);
-        }
-        entry.writer = None;
-        entry.master = None;
-        SessionSpec {
-            command: entry.spec.command.clone(),
-            cwd: entry.spec.cwd.clone(),
-            java_home: entry.spec.java_home.clone(),
-            interactive: entry.spec.interactive,
-            shell: entry.spec.shell,
-        }
-    };
-    let launched = match launch_session(app, &spec) {
-        Ok(l) => l,
-        Err(e) => {
-            // 重启拉起失败:会话标记为启动失败,保留在列表里供用户查看/重试
-            {
-                let mut sessions = mgr.lock();
-                let entry = sessions.get_mut(&id).ok_or_else(|| session_not_found(id))?;
-                entry.info.status = TerminalSessionStatus::SpawnFailed;
-                entry.info.finished_at = Some(now_ts());
-                let _ = app.emit(SESSION_CHANGED_EVENT, &entry.info);
-            }
-            return Err(e);
-        }
-    };
-    let Launched {
-        child,
-        readers,
-        writer,
-        master,
-    } = launched;
-    let (info, generation) = {
-        let mut sessions = mgr.lock();
-        let entry = sessions.get_mut(&id).ok_or_else(|| session_not_found(id))?;
-        entry.pid = child.process_id().unwrap_or(0);
-        entry.writer = writer;
-        entry.master = master;
-        entry.stop_requested = false;
-        entry.output.clear();
-        entry.output_chars = 0;
-        entry.info.status = TerminalSessionStatus::Running;
-        entry.info.exit_code = None;
-        entry.info.started_at = now_ts();
-        entry.info.finished_at = None;
-        let _ = app.emit(SESSION_CHANGED_EVENT, &entry.info);
-        (entry.info.clone(), entry.generation)
-    };
-    for reader in readers {
-        spawn_reader(app.clone(), mgr.clone(), id, generation, reader);
-    }
-    spawn_waiter(app.clone(), mgr.clone(), id, generation, child);
-    Ok(info)
-}
-
 /// PTY 输入统一换行:Enter、LF/CRLF 多行粘贴均映射为单个 CR。
 /// 焦点上报不是键盘输入,不应写进 ConPTY 被显示成字面字符。
 fn normalize_pty_input(data: &str) -> Option<String> {
@@ -1213,20 +727,11 @@ pub(crate) fn write_command_session_impl(
     id: u64,
     data: &str,
 ) -> AppResult<()> {
-    let writer = {
-        let sessions = manager.lock();
-        let entry = sessions.get(&id).ok_or_else(|| session_not_found(id))?;
-        entry.writer.clone()
-    };
-    if let (Some(writer), Some(input)) = (writer, normalize_pty_input(data)) {
-        let mut guard = writer.lock().unwrap();
-        // 子进程已退出但 waiter 尚未清理句柄时写入会 EPIPE,按静默处理。
-        let _ = guard.write_all(input.as_bytes());
-        let _ = guard.flush();
+    if let Some(data) = normalize_pty_input(data) {
+        service::input(&manager.0, id, &data)?;
     }
     Ok(())
 }
-
 /// 同步会话的 PTY 尺寸(前端 xterm fit 后调用)。
 #[tauri::command]
 pub fn resize_command_session(
@@ -1235,208 +740,89 @@ pub fn resize_command_session(
     rows: u16,
     cols: u16,
 ) -> AppResult<()> {
-    let sessions = manager.lock();
-    let entry = sessions.get(&id).ok_or_else(|| session_not_found(id))?;
-    if let Some(master) = &entry.master {
-        let _ = master.resize(PtySize {
-            rows,
-            cols,
-            pixel_width: 0,
-            pixel_height: 0,
-        });
-    }
-    Ok(())
+    service::resize(&manager.0, id, cols, rows)
 }
-
 /// 从注册表移除会话(运行中的先停止);前端「清除已结束」逐条调用
-#[tauri::command]
+#[tauri::command(async)]
 pub fn remove_command_session(manager: State<'_, Arc<TerminalManager>>, id: u64) -> AppResult<()> {
-    let mut sessions = manager.lock();
-    let Some(entry) = sessions.get_mut(&id) else {
-        return Err(session_not_found(id));
-    };
-    if entry.info.status == TerminalSessionStatus::Running {
-        entry.stop_requested = true;
-        kill_tree(entry.pid);
-    }
-    sessions.remove(&id);
-    Ok(())
+    service::remove(&manager.0, id)
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn command_entry(
-        id: u64,
-        kind: &str,
-        status: TerminalSessionStatus,
-        started_at: i64,
-    ) -> SessionEntry {
-        SessionEntry {
-            info: TerminalSessionInfo {
-                id,
-                project_id: 1,
-                project_name: "demo".into(),
-                label: kind.into(),
-                kind: kind.into(),
-                command: "run demo".into(),
-                interactive: false,
-                cwd: "D:/repo".into(),
-                status,
-                exit_code: None,
-                started_at,
-                finished_at: None,
-            },
-            generation: 0,
-            pid: 0,
-            writer: None,
-            master: None,
-            spec: SessionSpec {
-                command: "run demo".into(),
-                cwd: "D:/repo".into(),
-                java_home: None,
-                interactive: false,
-                shell: None,
-            },
-            stop_requested: false,
-            output: VecDeque::new(),
-            output_chars: 0,
-        }
-    }
-
-    #[test]
-    fn repeated_project_commands_reuse_matching_session() {
-        let manager = Arc::new(TerminalManager::default());
-        for (id, kind, status) in [
-            (1, "npm", TerminalSessionStatus::Running),
-            (2, "docker", TerminalSessionStatus::Exited),
-            (3, "custom", TerminalSessionStatus::Stopped),
-        ] {
-            manager
-                .lock()
-                .insert(id, command_entry(id, kind, status, id as i64));
-            assert_eq!(
-                reusable_command_session_id(&manager, 1, "run demo", "D:/repo/", Some(kind)),
-                Some(id),
-                "{kind} 运行中与已结束会话都应复用"
-            );
-        }
-
-        assert_eq!(
-            reusable_command_session_id(&manager, 2, "run demo", "D:/repo", Some("npm")),
-            None,
-            "其他项目不复用"
-        );
-        assert_eq!(
-            reusable_command_session_id(&manager, 1, "other", "D:/repo", Some("npm")),
-            None,
-            "其他命令不复用"
-        );
-        assert_eq!(
-            reusable_command_session_id(&manager, 1, "run demo", "D:/elsewhere", Some("npm")),
-            None,
-            "其他工作目录不复用"
-        );
-        assert_eq!(
-            reusable_command_session_id(&manager, 1, "run demo", "D:/repo", Some("java")),
-            None,
-            "Java 保留新建语义"
-        );
-        assert_eq!(
-            reusable_command_session_id(&manager, 1, "run demo", "D:/repo", Some("ai")),
-            None,
-            "AI 保留新建语义"
-        );
-    }
-
-    #[test]
-    fn old_waiter_cannot_publish_stopped_during_restart_or_after_spawn_failure() {
-        let manager = TerminalManager::default();
-        let mut entry = command_entry(1, "npm", TerminalSessionStatus::Running, 1);
-        // 旧进程已请求停止,新一代正在拉起,尚未重置 stop_requested。
-        entry.stop_requested = true;
-        entry.generation = 1;
-        manager.lock().insert(1, entry);
-
-        for status in [
-            TerminalSessionStatus::Running,
-            TerminalSessionStatus::SpawnFailed,
-        ] {
-            manager.lock().get_mut(&1).unwrap().info.status = status;
-            finish_session(&manager, 1, 0, Some(1), |_| {
-                panic!("旧进程不得广播停止事件");
-            });
-            let sessions = manager.lock();
-            assert_eq!(sessions[&1].info.status, status);
-            assert_eq!(sessions[&1].info.finished_at, None);
-        }
-    }
-
-    #[test]
-    fn current_waiter_commits_status_and_event_before_unlocking() {
-        let manager = TerminalManager::default();
-        manager.lock().insert(
-            1,
-            command_entry(1, "npm", TerminalSessionStatus::Running, 1),
-        );
-        let mut emitted = false;
-        finish_session(&manager, 1, 0, Some(7), |info| {
-            assert!(
-                manager.sessions.try_lock().is_err(),
-                "广播必须与状态更新保持原子顺序"
-            );
-            assert_eq!(info.status, TerminalSessionStatus::Exited);
-            assert_eq!(info.exit_code, Some(7));
-            assert!(info.finished_at.is_some());
-            emitted = true;
-        });
-        assert!(emitted);
-
-        manager.lock().get_mut(&1).unwrap().stop_requested = true;
-        finish_session(&manager, 1, 0, Some(1), |info| {
-            assert_eq!(info.status, TerminalSessionStatus::Stopped);
-        });
-    }
-
-    #[test]
-    fn reuse_prefers_latest_running_session() {
-        let manager = Arc::new(TerminalManager::default());
-        manager.lock().insert(
-            1,
-            command_entry(1, "npm", TerminalSessionStatus::Running, 10),
-        );
-        manager.lock().insert(
-            2,
-            command_entry(2, "npm", TerminalSessionStatus::Exited, 20),
-        );
-        // 运行中优先于启动时间
-        assert_eq!(
-            reusable_command_session_id(&manager, 1, "run demo", "D:/repo", Some("npm")),
-            Some(1)
-        );
-        manager.lock().insert(
-            3,
-            command_entry(3, "npm", TerminalSessionStatus::Running, 30),
-        );
-        assert_eq!(
-            reusable_command_session_id(&manager, 1, "run demo", "D:/repo", Some("npm")),
-            Some(3)
-        );
-    }
-
     #[cfg(windows)]
-    #[test]
-    fn reuse_normalizes_windows_work_dir() {
-        let manager = Arc::new(TerminalManager::default());
-        manager.lock().insert(
-            1,
-            command_entry(1, "npm", TerminalSessionStatus::Running, 1),
+    use crate::commands::open::hidden;
+    use portable_pty::{native_pty_system, MasterPty, PtySize};
+    #[cfg(not(windows))]
+    use std::process::Command;
+    use std::{
+        io::Write,
+        sync::{mpsc, Mutex},
+    };
+    /// 命令与常驻 Shell 均使用 PTY 子进程,共用等待退出与进程树管理逻辑。
+    type SessionChild = Box<dyn portable_pty::Child + Send + Sync>;
+
+    /// 一次拉起的全部句柄:子进程 + PTY 输出流 + 输入端 + PTY 主端
+    struct Launched {
+        child: SessionChild,
+        readers: Vec<Box<dyn Read + Send>>,
+        writer: Option<Arc<Mutex<Box<dyn Write + Send>>>>,
+        master: Option<Box<dyn MasterPty + Send>>,
+    }
+
+    fn spawn_err(e: impl std::fmt::Display) -> AppError {
+        AppError::coded(ErrorCode::TerminalSpawnFailed, e.to_string())
+    }
+
+    /// 独立于 AppHandle 的 PTY 启动路径,便于对真实子进程交互做回归验证。
+    /// PTY 启动入口:`sentinel` 为 Some 时在读取链路前插一层哨兵剥离。
+    fn launch_pty_with_sentinel(
+        cmd: CommandBuilder,
+        sentinel: Option<String>,
+    ) -> AppResult<Launched> {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 30,
+                cols: 120,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(spawn_err)?;
+        let writer = Arc::new(Mutex::new(pair.master.take_writer().map_err(spawn_err)?));
+        // 输出经查询拦截器转发:ESC[6n 即答应答并剥离,防止前端迟到应答被显示
+        let reader = crate::service::QueryReader::new(
+            pair.master.try_clone_reader().map_err(spawn_err)?,
+            writer.clone(),
         );
-        assert_eq!(
-            reusable_command_session_id(&manager, 1, "run demo", "d:\\repo\\", Some("npm")),
-            Some(1)
-        );
+        let reader: Box<dyn Read + Send> = match sentinel {
+            Some(sentinel) => Box::new(CommandSentinelReader::new(Box::new(reader), sentinel)),
+            None => Box::new(reader),
+        };
+        let child = pair.slave.spawn_command(cmd).map_err(spawn_err)?;
+        // 从端句柄在 spawn 后立即释放,避免句柄占用影响子进程退出检测
+        drop(pair.slave);
+        Ok(Launched {
+            child,
+            readers: vec![reader],
+            writer: Some(writer),
+            master: Some(pair.master),
+        })
+    }
+
+    /// 结束进程树:Windows 用 taskkill /T 连带子进程(npm 脚本常派生 node 子进程,
+    /// 只杀 shell 会留下孤儿);其他平台退回 kill 主进程
+    fn kill_tree(pid: u32) {
+        #[cfg(windows)]
+        {
+            let _ = hidden(std::process::Command::new("taskkill"))
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .output();
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = Command::new("kill").arg("-9").arg(pid.to_string()).output();
+        }
     }
 
     #[test]
@@ -1840,7 +1226,6 @@ mod tests {
                 cwd: ".".into(),
                 java_home: None,
                 interactive,
-                shell: None,
             };
             let (mut cmd, sentinel) = build_session_pty_command(ShellKind::Cmd, &spec);
             cmd.env_remove("ENV");
@@ -1981,45 +1366,6 @@ mod tests {
         assert_eq!(d.push(s.as_bytes()), s);
     }
 
-    #[test]
-    fn output_buffer_capped() {
-        let mut entry = SessionEntry {
-            info: TerminalSessionInfo {
-                id: 1,
-                project_id: 1,
-                project_name: "p".into(),
-                label: "l".into(),
-                kind: "shell".into(),
-                command: "c".into(),
-                interactive: false,
-                cwd: ".".into(),
-                status: TerminalSessionStatus::Running,
-                exit_code: None,
-                started_at: 0,
-                finished_at: None,
-            },
-            generation: 0,
-            pid: 0,
-            writer: None,
-            master: None,
-            spec: SessionSpec {
-                command: "c".into(),
-                cwd: ".".into(),
-                java_home: None,
-                interactive: false,
-                shell: None,
-            },
-            stop_requested: false,
-            output: VecDeque::new(),
-            output_chars: 0,
-        };
-        for _ in 0..300 {
-            push_output(&mut entry, "x".repeat(2000));
-        }
-        assert!(entry.output_chars <= MAX_OUTPUT_CHARS);
-        assert!(!entry.output.is_empty());
-    }
-
     /// 渲染行为诊断(手动):`cargo test -- --ignored pty_resize_diag --nocapture`。
     /// 模拟前端时序(spawn 后立刻 resize 到面板行数 → 执行真实命令),
     /// 转储原始输出流,用于核对 ConPTY 的重绘/清屏序列。
@@ -2045,12 +1391,10 @@ mod tests {
             })
             .unwrap();
         let writer = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));
-        let mut reader = PtyQueryReader {
-            inner: pair.master.try_clone_reader().unwrap(),
-            answers: spawn_answer_writer(writer.clone()),
-            seq: Vec::new(),
-            ready: VecDeque::new(),
-        };
+        let mut reader = crate::service::QueryReader::new(
+            pair.master.try_clone_reader().unwrap(),
+            writer.clone(),
+        );
         let mut child = pair
             .slave
             .spawn_command(build_interactive_pty_command(
@@ -2115,12 +1459,10 @@ mod tests {
             })
             .unwrap();
         let writer = Arc::new(Mutex::new(pair.master.take_writer().unwrap()));
-        let mut reader = PtyQueryReader {
-            inner: pair.master.try_clone_reader().unwrap(),
-            answers: spawn_answer_writer(writer.clone()),
-            seq: Vec::new(),
-            ready: VecDeque::new(),
-        };
+        let mut reader = crate::service::QueryReader::new(
+            pair.master.try_clone_reader().unwrap(),
+            writer.clone(),
+        );
         let mut child = pair
             .slave
             .spawn_command(build_interactive_pty_command(ShellKind::PowerShell, "."))
@@ -2164,109 +1506,5 @@ mod tests {
         assert!(!text.contains("[6n"), "光标查询未被剥离: {text:?}");
         assert!(!text.contains("[1;1R"), "应答泄露到转发流: {text:?}");
         assert!(!text.contains("1004"), "焦点上报开关未被剥离: {text:?}");
-    }
-
-    /// 拦截器核心行为:光标查询即答应答(入队)、焦点上报开关丢弃,其余序列原样透传
-    /// 记录型 mock writer:应答线程写入内容进共享缓冲供断言
-    struct RecordingWriter(Arc<Mutex<Vec<u8>>>);
-    impl Write for RecordingWriter {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    /// 记录型 writer 与其收到的字节。
-    type RecordingWriterPair = (Arc<Mutex<Box<dyn Write + Send>>>, Arc<Mutex<Vec<u8>>>);
-
-    fn recording_writer() -> RecordingWriterPair {
-        let recorded = Arc::new(Mutex::new(Vec::<u8>::new()));
-        let writer: Arc<Mutex<Box<dyn Write + Send>>> =
-            Arc::new(Mutex::new(Box::new(RecordingWriter(recorded.clone()))));
-        (writer, recorded)
-    }
-
-    /// 拦截器核心行为:光标查询即答应答、焦点上报开关丢弃,其余序列原样透传
-    #[test]
-    fn pty_query_filter_answers_and_strips() {
-        let (answers, answer_rx) = mpsc::channel();
-        let mut filter = PtyQueryReader {
-            inner: Box::new(std::io::Cursor::new(
-                b"hi\x1b[6nthere\x1b[?1004h\x1b[?9001h!".to_vec(),
-            )),
-            answers,
-            seq: Vec::new(),
-            ready: VecDeque::new(),
-        };
-        let mut out = Vec::new();
-        filter.read_to_end(&mut out).unwrap();
-        assert_eq!(out, b"hithere\x1b[?9001h!");
-        assert_eq!(answer_rx.try_recv(), Ok(b"\x1b[1;1R".to_vec()));
-        // 查询之后只有焦点开关被丢弃,不应再产生任何应答
-        assert_eq!(
-            answer_rx.try_recv(),
-            Err(mpsc::TryRecvError::Empty),
-            "焦点上报开关不应触发应答"
-        );
-    }
-
-    /// 查询序列被 read 切开时仍要能拼出并拦截(逐字节喂入)
-    #[test]
-    fn pty_query_filter_handles_split_sequences() {
-        struct OneByteReader {
-            data: Vec<u8>,
-            pos: usize,
-        }
-        impl Read for OneByteReader {
-            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-                if self.pos < self.data.len() {
-                    out[0] = self.data[self.pos];
-                    self.pos += 1;
-                    Ok(1)
-                } else {
-                    Ok(0)
-                }
-            }
-        }
-        let (answers, answer_rx) = mpsc::channel();
-        let mut filter = PtyQueryReader {
-            inner: Box::new(OneByteReader {
-                data: b"a\x1b[6nb\x1b[?1004hc".to_vec(),
-                pos: 0,
-            }),
-            answers,
-            seq: Vec::new(),
-            ready: VecDeque::new(),
-        };
-        let mut out = Vec::new();
-        filter.read_to_end(&mut out).unwrap();
-        assert_eq!(out, b"abc");
-        assert_eq!(answer_rx.try_recv(), Ok(b"\x1b[1;1R".to_vec()));
-    }
-
-    /// 应答写入线程:排空队列逐条写入输入端,队列关闭后退出
-    #[test]
-    fn answer_writer_loop_drains_then_exits() {
-        let (writer, recorded) = recording_writer();
-        let (tx, rx) = mpsc::channel::<Vec<u8>>();
-        let handle = std::thread::spawn(move || answer_writer_loop(rx, writer));
-        tx.send(b"\x1b[1;1R".to_vec()).unwrap();
-        drop(tx);
-        handle.join().unwrap();
-        assert_eq!(*recorded.lock().unwrap(), b"\x1b[1;1R");
-    }
-
-    /// 焦点上报开关识别:单参数/组合参数拦截,其余模式放行
-    #[test]
-    fn filter_focus_report_toggle() {
-        assert!(PtyQueryReader::is_focus_report_toggle(b"\x1b[?1004h"));
-        assert!(PtyQueryReader::is_focus_report_toggle(b"\x1b[?1004l"));
-        assert!(PtyQueryReader::is_focus_report_toggle(b"\x1b[?2004;1004h"));
-        assert!(!PtyQueryReader::is_focus_report_toggle(b"\x1b[?9001h"));
-        assert!(!PtyQueryReader::is_focus_report_toggle(b"\x1b[?25h"));
-        assert!(!PtyQueryReader::is_focus_report_toggle(b"\x1b[6n"));
     }
 }

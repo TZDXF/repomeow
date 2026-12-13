@@ -3,10 +3,11 @@ export type TerminalSessionStatus = "running" | "exited" | "stopped" | "spawn_fa
 
 /**
  * 内嵌终端会话元数据(与 Rust TerminalSessionInfo 字段一致,snake_case)。
- * 输出走 terminal://output 事件与 get_command_session_output 回放,不随元数据传输。
+ * 输出走 get_service_pty_output 读取,不随元数据传输。
  */
 export interface TerminalSessionInfo {
   id: number;
+  generation?: number;
   project_id: number;
   project_name: string;
   /** 展示名(npm script 名 / 自定义命令名 / docker 操作),缺省回退 command */

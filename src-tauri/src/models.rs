@@ -373,10 +373,11 @@ pub enum TerminalSessionStatus {
     SpawnFailed,
 }
 
-/// 内嵌终端会话元数据。输出走 `terminal://output` 事件与
+/// 内嵌终端会话元数据。输出通过独立 Runner 读取或经
 /// get_command_session_output 回放,不随元数据重复传输。
 #[derive(Debug, Clone, Serialize)]
 pub struct TerminalSessionInfo {
+    pub generation: u64,
     pub id: u64,
     pub project_id: i64,
     pub project_name: String,

@@ -45,7 +45,7 @@ pub fn get_service_session_logs(
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_service_pty_output(
     app: AppHandle,
     id: u64,

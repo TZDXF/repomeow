@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { useProjectPageActive } from "@/composables/useProjectPageState";
-import { onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { activateTerminalLink } from "@/lib/terminal-links";
 import "@xterm/xterm/css/xterm.css";
 import { resizeCommandSession, writeCommandSession } from "@/lib/terminal";
+import { getServicePtyOutput } from "@/lib/service";
 import { useTerminalStore } from "@/stores/terminal";
 import {
   terminalAnsiColors,
@@ -15,8 +16,8 @@ import {
 } from "@/lib/terminal-theme";
 
 /**
- * 单会话 xterm 视图:挂载时回放 store 输出缓存,此后经 onOutput 增量写入。
- * 会话重启(started_at 变化)时重新渲染;由父组件 :key 控制会话切换时的重建。
+ * 单会话 xterm 视图:挂载时回放 store 输出缓存,此后按 Runner 字节偏移续读。
+ * 会话重启(generation 变化)时重新渲染;由父组件 :key 控制会话切换时的重建。
  */
 const pageActive = useProjectPageActive(),
   props = defineProps<{ sessionId: number }>(),
@@ -116,11 +117,49 @@ onMounted(() => {
     term.focus();
   }
 
-  detachOutput = store.onOutput((id, chunk) => {
-    if (id === props.sessionId) {
-      term?.write(chunk);
+  let offset: number | undefined,
+    disposed = false,
+    timer: number | undefined;
+  const decoder = new TextDecoder(),
+    generation = sessionOf(props.sessionId)?.generation;
+  async function pump() {
+    try {
+      if (!pageActive.value) {
+        return;
+      }
+      const chunk = await getServicePtyOutput(props.sessionId, offset);
+      if (disposed || chunk.generation !== generation) {
+        return;
+      }
+      if (chunk.content) {
+        if (offset === undefined || offset !== chunk.offset) {
+          term?.reset();
+          store.resetOutput(props.sessionId);
+          decoder.decode();
+        }
+        const bytes = Uint8Array.from(atob(chunk.content), (c) => c.charCodeAt(0));
+        const text = decoder.decode(bytes, { stream: chunk.running || chunk.truncated });
+        store.appendOutput(props.sessionId, text);
+        term?.write(text);
+      }
+      offset = chunk.next_offset;
+      if (!chunk.running && !chunk.truncated) {
+        finished = true;
+      }
+    } catch {
+      /* a runner may still be starting */
+    } finally {
+      if (!disposed && !finished) {
+        timer = window.setTimeout(() => void pump(), pageActive.value ? 80 : 500);
+      }
     }
-  });
+  }
+  let finished = false;
+  void pump();
+  detachOutput = () => {
+    disposed = true;
+    window.clearTimeout(timer);
+  };
 
   /** 键盘输入与剪贴板粘贴共用的写入逻辑 */
   function handleInput(data: string) {
@@ -185,18 +224,6 @@ onMounted(() => {
     attributeFilter: ["class", "data-theme"],
   });
 });
-
-// 会话重启:store 已按 started_at 变化清空缓存,这里整屏重渲染,
-// 并把尺寸重发给重新拉起的 PTY(归零去重标记强制重发)
-watch(
-  () => sessionOf(props.sessionId)?.started_at,
-  () => {
-    syncedCols = 0;
-    syncedRows = 0;
-    syncPtySize();
-    renderBuffer();
-  },
-);
 
 onBeforeUnmount(() => {
   detachOutput?.();

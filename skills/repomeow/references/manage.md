@@ -76,7 +76,25 @@ repomeow-cli service stop --id 1
 repomeow-cli service remove --id 1
 ```
 
-长驻命令(dev server、watch、本地后端)用 `service` 而不是 `terminal create`。服务 key 为「项目路径 + name」,同项目同 name 跨 CLI/AI/桌面会话只运行一份;`up` 已运行直接复用,已退出/停止沿用原 id 重启,不存在才分配新 id。运行中命令或目录不同返回 `service_conflict`,需要替换时加 `--replace`;`--command` 必须配合 `--name`。id 重启后不变,`restarts` / `generation` / `history` 记录每轮启动;日志 append-only,重启/停止只追加标记,旧日志不丢,`logs --offset` 可续读。服务由独立隐藏 runner 以 PTY 托管,CLI/桌面退出不影响;用户在桌面「项目详情 → 终端面板 → 服务」可直接输入、看全屏 TUI、调整尺寸,也可重启/停止/删除;纯 CLI 场景用 `service input --text ... [--enter]` 写入按键。需要“桌面进程内存里的临时 Tab”时仍用 `terminal`。
+桌面、CLI 和 Agent 共用同一组服务。`up` 复用运行中的同名服务，命令或目录冲突时返回 `service_conflict`，不要自动 `--replace`。停止后重新启动沿用 ID，`generation` 加一。`logs --offset` 仅用于本轮输出；若返回的 `offset` 大于请求值，较早内容已淘汰。`history` 记录运行元数据，不是日志归档。
+
+### 保存命令输出
+
+使用实际 Shell 的语法。以下示例假定目标文件可安全覆盖，路径相对于命令的工作目录。
+
+```sh
+# macOS / Linux：只保存到文件，保留构建退出码
+repomeow-cli service up -p . --name build --command 'pnpm build > build.log 2>&1'
+# 需同时显示时，显式使用 Bash 的 pipefail，避免 tee 成功掩盖构建失败
+repomeow-cli service up -p . --name build --command "bash -o pipefail -c 'pnpm build 2>&1 | tee build.log'"
+```
+
+```powershell
+# Windows：外层 PowerShell 使用单引号，让子 Shell 获取退出码
+repomeow-cli service up -p . --name build --shell powershell --command 'pnpm build 2>&1 | Tee-Object -FilePath build.log; exit $LASTEXITCODE'
+```
+
+仅重定向 `repomeow-cli service up` 的标准输出保存的是 CLI JSON，不是项目进程输出。管道可能影响颜色和交互。
 
 ## 桌面终端 Tab
 
@@ -98,4 +116,4 @@ repomeow-cli terminal stop --id 1 [-p <项目目录>]
 repomeow-cli terminal restart --id 1 [-p <项目目录>]
 ```
 
-`output` 可读取当前输出缓冲;`input` 写入运行中 Tab,已结束时返回 `written=false`。输入、停止和重启前确认目标 Tab ID 与项目,必要时用 `-p` 限定,避免操作用户正在使用的其他终端。这些命令会启动或唤醒桌面应用,任务显示在应用内终端中,方便用户手动接管,不会在 CLI 后台隐藏运行。`create` 不接受任意命令文本,也不提供 Docker 操作;重复创建同一 npm/custom 命令会复用并重启原 Tab。`input/start/restart` 仅允许 npm/custom 类型 Tab,不能操作 Shell/Agent/Docker Tab 绕过限制。`start` 不会重复启动已运行 Tab;`restart` 总是按原命令和目录重启。终端会话仅存内存,桌面应用退出后清空。
+`output` 可读取当前输出缓冲;`input` 写入运行中 Tab,已结束时返回 `written=false`。输入、停止和重启前确认目标 Tab ID 与项目,必要时用 `-p` 限定,避免操作用户正在使用的其他终端。这些命令会启动或唤醒桌面应用,任务显示在应用内终端中,方便用户手动接管,由独立 Runner 托管。`create` 不接受任意命令文本,也不提供 Docker 操作;重复创建同一 npm/custom 命令会复用运行中的 Tab。`input/start/restart` 仅允许 npm/custom 类型 Tab,不能操作 Shell/Agent/Docker Tab 绕过限制。`start` 不会重复启动已运行 Tab;`restart` 总是按原命令和目录重启。退出桌面时可选择保留运行。

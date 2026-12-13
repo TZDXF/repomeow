@@ -371,11 +371,12 @@ fn create_registered_session(
             });
             run_command_session_impl(
                 app,
+                "cli",
                 manager,
                 project_id,
                 &project_name,
                 &project_path,
-                &format!("npm run {}", script.name),
+                &format!("{} run {}", group.package_manager, script.name),
                 cwd.as_deref(),
                 None,
                 Some("npm"),
@@ -393,6 +394,7 @@ fn create_registered_session(
             .ok_or_else(|| command_not_found(format!("custom command {id}")))?;
             run_command_session_impl(
                 app,
+                "cli",
                 manager,
                 project_id,
                 &project_name,

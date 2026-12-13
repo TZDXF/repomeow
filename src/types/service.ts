@@ -15,7 +15,7 @@ export interface ServiceHistoryRecord {
 
 /**
  * 由 RepoMeow 管理的项目服务(跨会话共享的长驻命令)。
- * 与 TerminalSessionInfo 不同:服务运行在独立隐藏 runner 中,id/日志/历史持久化,
+ * 与 TerminalSessionInfo 不同:服务运行在独立隐藏 runner 中,id 和运行历史持久化，输出仅保留在内存,
  * 桌面或聊天会话退出不影响运行。
  */
 export interface ServiceSessionInfo {
@@ -44,7 +44,7 @@ export interface ServiceSessionInfo {
   started_at: number;
   finished_at: number | null;
   last_restart_at: number | null;
-  /** 日志绝对路径(append-only,重启不清空) */
+  /** 旧版日志路径，新会话为空串 */
   log_path: string;
   history: ServiceHistoryRecord[];
 }
@@ -61,6 +61,7 @@ export interface ServiceLogs {
 
 /** PTY 附件读取结果(content 是原始字节的 base64,前端解码后写 xterm) */
 export interface ServicePtyOutput {
+  generation: number;
   id: number;
   /** 原始 PTY 字节(含 ANSI)的 base64 */
   content: string;

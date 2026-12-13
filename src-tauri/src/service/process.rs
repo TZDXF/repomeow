@@ -63,6 +63,8 @@ pub(super) fn kill_service_tree(runner_pid: Option<u32>, child_pid: Option<u32>)
         }
         if let Some(pid) = child_pid.filter(|pid| pid_alive(*pid)) {
             unsafe {
+                // portable-pty starts a new session; the shell and its jobs may not share the runner group.
+                libc::kill(-(pid as i32), libc::SIGKILL);
                 libc::kill(pid as i32, libc::SIGKILL);
             }
         }

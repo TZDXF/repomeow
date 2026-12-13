@@ -11,6 +11,7 @@ mod models;
 mod path_util;
 mod scheduler;
 mod service;
+mod service_exit;
 mod terminal_ipc;
 mod time_util;
 mod tray;
@@ -161,8 +162,8 @@ pub fn run() {
             let git_monitor_notify = Arc::new(Notify::new());
             app.manage(commands::git::GitMonitorNotify(git_monitor_notify));
 
-            // 内嵌终端会话注册表(纯内存,应用退出即清空)
-            app.manage(Arc::new(commands::terminal::TerminalManager::default()));
+            // 终端与服务共用数据根
+            app.manage(Arc::new(commands::terminal::TerminalManager(dir.clone())));
 
             // 系统托盘(图标 + 迷你项目列表弹窗)
             tray::setup(app)?;
@@ -213,6 +214,7 @@ pub fn run() {
                     if action == "exit" {
                         // 迷你弹窗(隐藏)也属于窗口,会阻止"全部窗口关闭即退出"的默认行为,
                         // 因此直接退出整个应用
+                        api.prevent_close();
                         window.app_handle().exit(0);
                     } else {
                         api.prevent_close();
@@ -519,6 +521,9 @@ fn handle_run_event(app_handle: &tauri::AppHandle, event: tauri::RunEvent) {
             has_visible_windows,
             ..
         } => tray::handle_macos_reopen(app_handle, has_visible_windows),
+        tauri::RunEvent::ExitRequested { code, api, .. } if code.is_none() || code == Some(0) => {
+            service_exit::request(app_handle, api)
+        }
         // 事件循环退出前(正常关闭 / 退出到托盘 / 系统关机销毁窗口):
         // 杀掉所有仍在运行的 git/agent 子进程,避免其成为孤儿
         tauri::RunEvent::Exit => {

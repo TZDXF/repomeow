@@ -5,7 +5,6 @@ import type { Project, TerminalSessionInfo } from "@/types";
 import { useTerminalStore } from "./terminal";
 
 const mocks = vi.hoisted(() => ({
-  onListen: vi.fn(),
   listCommandSessions: vi.fn(),
   runCommandSession: vi.fn(),
   createShellSession: vi.fn(),
@@ -15,18 +14,14 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/tauri", () => ({
-  onListen: mocks.onListen,
   runInTerminal: mocks.runInTerminal,
 }));
 
 vi.mock("@/stores/settings", () => ({ useSettingsStore: mocks.useSettingsStore }));
 
 vi.mock("@/lib/terminal", () => ({
-  TERMINAL_OUTPUT_EVENT: "terminal://output",
-  TERMINAL_SESSION_CHANGED_EVENT: "terminal://session-changed",
-  appendCapped: vi.fn(),
+  appendCapped: (prev: string, chunk: string) => prev + chunk,
   createShellSession: mocks.createShellSession,
-  getCommandSessionOutput: vi.fn().mockResolvedValue(""),
   listCommandSessions: mocks.listCommandSessions,
   removeCommandSession: vi.fn(),
   restartCommandSession: mocks.restartCommandSession,
@@ -69,7 +64,6 @@ const project: Project = {
 beforeEach(() => {
   vi.clearAllMocks();
   setActivePinia(createPinia());
-  mocks.onListen.mockResolvedValue(() => {});
   mocks.listCommandSessions.mockResolvedValue([]);
   mocks.runCommandSession.mockResolvedValue(session);
   mocks.createShellSession.mockResolvedValue({ ...session, id: 43, interactive: true });
@@ -93,10 +87,9 @@ describe("内置终端统一执行", () => {
     expect(mocks.useSettingsStore).not.toHaveBeenCalled();
     expect(store.activeId).toBe(session.id);
     expect(store.open).toBe(true);
-    expect(mocks.onListen).toHaveBeenCalledTimes(2);
   });
 
-  it("未传选项时使用默认参数，连续运行只初始化一次事件订阅", async () => {
+  it("未传选项时使用默认参数，连续运行只初始化一次注册表", async () => {
     const store = useTerminalStore();
 
     await store.run(project, "echo first");
@@ -105,7 +98,6 @@ describe("内置终端统一执行", () => {
     expect(mocks.runCommandSession).toHaveBeenNthCalledWith(1, project, "echo first", {});
     expect(mocks.runCommandSession).toHaveBeenNthCalledWith(2, project, "echo second", {});
     expect(mocks.listCommandSessions).toHaveBeenCalledTimes(1);
-    expect(mocks.onListen).toHaveBeenCalledTimes(2);
   });
 
   it("再次运行已有 npm 命令时复用 Tab 并立即同步运行状态", async () => {
@@ -121,16 +113,15 @@ describe("内置终端统一执行", () => {
   });
 
   it.each(["run", "restart", "create"] as const)(
-    "%s 响应返回前已收到退出事件时保留退出状态",
+    "%s 响应返回前已刷新到退出状态时保留退出状态",
     async (action) => {
       mocks.listCommandSessions.mockResolvedValueOnce([{ ...session, status: "stopped" }]);
       const store = useTerminalStore();
       await store.init();
-      const onChanged = mocks.onListen.mock.calls[0]![1],
-        finished = { ...session, status: "exited" as const, exit_code: 0, finished_at: 2 },
+      const finished = { ...session, status: "exited" as const, exit_code: 0, finished_at: 2 },
         respondAfterExit = async () => {
-          onChanged(session);
-          onChanged(finished);
+          mocks.listCommandSessions.mockResolvedValueOnce([finished]);
+          await store.refresh();
           return session;
         },
         commandMock = {
@@ -176,7 +167,7 @@ describe("内置终端统一执行", () => {
 });
 
 describe("终端会话顺序", () => {
-  it("重启和后续状态事件不会改变已有会话顺序", async () => {
+  it("重启和后续注册表刷新不会改变已有会话顺序", async () => {
     const first = { ...session, id: 1, started_at: 3 },
       second = { ...session, id: 2, status: "exited" as const, started_at: 2 },
       third = { ...session, id: 3, status: "exited" as const, started_at: 1 };
@@ -187,11 +178,27 @@ describe("终端会话顺序", () => {
     await store.init();
 
     await store.restart(second.id);
-    const onChanged = mocks.onListen.mock.calls[0]![1];
-    onChanged(restarted);
-    onChanged({ ...restarted, status: "exited" });
+    mocks.listCommandSessions.mockResolvedValueOnce([
+      { ...restarted, status: "exited" },
+      first,
+      third,
+    ]);
+    await store.refresh();
 
     expect(store.sessions.map((s) => s.id)).toEqual([1, 2, 3]);
     expect(store.sessions[1]?.status).toBe("exited");
   });
+});
+
+it("同秒重启清空旧输出，跨端删除同步移除页签", async () => {
+  mocks.listCommandSessions.mockResolvedValueOnce([{ ...session, generation: 1 }]);
+  const store = useTerminalStore();
+  await store.init();
+  store.appendOutput(session.id, "first");
+  expect(store.outputOf(session.id)).toBe("first");
+  mocks.listCommandSessions.mockResolvedValueOnce([{ ...session, generation: 2 }]);
+  await store.refresh();
+  expect(store.outputOf(session.id)).toBe("");
+  await store.refresh();
+  expect(store.sessions).toEqual([]);
 });

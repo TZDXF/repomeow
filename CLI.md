@@ -219,11 +219,11 @@ repomeow-cli terminal stop --id 1 [-p <项目目录>]
 repomeow-cli terminal restart --id 1 [-p <项目目录>]
 ```
 
-终端命令通过桌面应用内的真实 TerminalManager 执行;桌面未运行时会自动启动,已运行时会唤醒并显示主窗口。`output` 读取当前输出缓冲;`input` 向运行中 Tab 写入 PTY 输入,`--enter` 追加回车,已结束 Tab 返回 `written=false`;`create` 只能引用已发现的 npm script 或已登记自定义命令,由桌面端校验并生成命令,不接受任意命令文本;重复创建同一 npm/custom 命令会复用并重启原 Tab(运行中也会先停止整棵进程树);`start` 仅恢复已停止/退出的 Tab,运行中不会重复启动;`restart` 总是重启;`input/start/restart` 仅允许 npm/custom 类型 Tab,不能操作 Shell/Agent/Docker Tab 绕过限制;`stop` 停止整棵进程树。Tab ID、原命令和工作目录在启停后保留。会话仅保存在桌面进程内存中,应用退出后清空。
+终端命令通过桌面应用内的真实 TerminalManager 执行;桌面未运行时会自动启动,已运行时会唤醒并显示主窗口。`output` 读取当前输出缓冲;`input` 向运行中 Tab 写入 PTY 输入,`--enter` 追加回车,已结束 Tab 返回 `written=false`;`create` 只能引用已发现的 npm script 或已登记自定义命令,由桌面端校验并生成命令,不接受任意命令文本;重复创建同一 npm/custom 命令会复用运行中的 Tab，已结束时沿用 ID 重新启动;`start` 仅恢复已停止/退出的 Tab,运行中不会重复启动;`restart` 总是重启;`input/start/restart` 仅允许 npm/custom 类型 Tab,不能操作 Shell/Agent/Docker Tab 绕过限制;`stop` 停止整棵进程树。Tab ID、原命令和工作目录在启停后保留。与 `service` 共用 Runner、ID 和运行状态；桌面退出时可选择停止全部或保留运行，收起到托盘不会询问。
 
 ### `service`
 
-项目服务:跨会话共享、无头运行、日志持久的长驻命令(dev server / watch / 本地后端),由独立隐藏 runner 持有,不需要打开桌面窗口。
+项目服务:跨会话共享、无头运行的项目命令(dev server / watch / 本地后端),由独立隐藏 runner 持有,不需要打开桌面窗口。
 
 ```powershell
 repomeow-cli service up -p <项目目录> --name dev --npm dev
@@ -241,11 +241,9 @@ repomeow-cli service remove --id 1
 
 服务 key 为「项目路径 + name」:同项目同 name 只运行一份,多个会话(CLI / AI / 桌面)共享同一进程。运行中若命令或目录不同返回 `service_conflict`,需要替换时加 `--replace`;未运行则允许直接更新命令。`up` 是幂等 ensure:已运行直接复用(不会重复启动);已退出/停止会沿用原 id 重启;不存在才分配新 id。`--npm` / `--custom` / `--command` 三选一,`--command` 必须同时提供 `--name`。
 
-id 稳定,重启后不变;每次启动/重启 `generation + 1`,`restarts` 累加,`last_restart_at` 与 `history` 记录每轮命令、目录、来源与退出码。日志 append-only:重启/停止只追加标记,不截断旧日志;`logs` 默认按行 tail,`--offset` 可用上次返回的 `next_offset` 续读。服务运行在独立隐藏 runner 中,CLI/桌面退出不影响;桌面「项目详情 → 终端面板」的「服务」分组会以可交互 xterm 附加该服务,可直接键盘输入、调整窗口大小,也可重启、停止和删除。
+ID 稳定，每次重启 `generation` 加一。`history` 保存命令、来源、工作目录和退出码，不存控制台输出。每轮保留最近 2 MiB 原始 PTY 输出，运行时可从桌面重新附加；自然退出后 Runner 额外保留约 30 秒供读取尾部，停止或重启后不保证可读。`logs --offset` 使用本轮绝对字节偏移，返回的 `offset` 比请求值大表示已有输出被淘汰。切换代数时从头读取。旧版磁盘日志仅读取兼容。需要保存完整输出时使用 [Shell 重定向](skills/repomeow/references/manage.md#保存命令输出)，不提供日志模式参数。
 
-服务由 PTY 托管:程序认为自己连接真实终端,支持 `Read-Host`/`y/n` 确认/REPL 以及全屏 TUI。桌面端自动附加;纯 CLI 场景用 `service input` 写入文本(可加 `--enter` 提交)。输入队列和 PTY 输出都按 generation 隔离,重启不会把旧输入喂给新进程。
-
-与 `terminal` 的区别:`terminal` 是桌面进程内存里的 PTY Tab(桌面退出即清空、不能跨会话共享);`service` 是独立 runner 持有的 PTY 长驻服务(任意命令、id/日志/历史持久化、跨 CLI/AI/GUI 共享,不依赖主窗口)。一次性命令用 `bash`/`terminal`,长驻启动命令用 `service`;需要在多个会话/桌面重启后继续交互时用 `service`。
+`terminal` 保留桌面握手与已登记命令限制；`service` 不唤醒桌面。桌面终端面板直接展示同一组命令，支持输入、调整窗口大小、停止及重启。`--npm` 指定 `--package` 时默认在该子包执行，未指定服务名时使用相对目录区分同名脚本。
 
 ## 开发
 

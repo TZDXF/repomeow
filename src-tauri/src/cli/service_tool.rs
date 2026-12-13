@@ -3,7 +3,7 @@
 //! 与 `terminal` 分组的区别:
 //! - service 由独立隐藏 runner 执行,CLI 退出后继续运行;
 //! - 同项目同 name 只起一份,多个 agent 会话/CLI 调用共享;
-//! - id / 日志 / 命令历史落盘,重启后 id 不变、旧日志保留。
+//! - id / 命令历史落盘，重启后 id 不变，输出重新计数。
 
 use std::path::Path;
 
@@ -87,6 +87,14 @@ pub(super) fn up_impl(
     let db = open_db(&root)?;
     let conn = db.0.lock().unwrap();
     let (project_id, project_name, project_path) = resolve_project(&conn, project_directory)?;
+    let kind = if npm.is_some() {
+        "npm"
+    } else if custom.is_some() {
+        "custom"
+    } else {
+        ""
+    };
+
     let (default_name, resolved_command) = if let Some(script_name) = npm {
         let (name, command) = npm_script_command(&project_path, &script_name, package.as_deref())?;
         (name, command)
@@ -105,16 +113,8 @@ pub(super) fn up_impl(
     };
     drop(conn);
     drop(db);
-    let name = name
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty())
-        .unwrap_or(default_name);
-    if name.is_empty() {
-        return Err(invalid(
-            "--command 需要同时指定 --name(用于跨会话共享与稳定 id)",
-        ));
-    }
     let cwd = match cwd
+        .or(if kind == "npm" { package } else { None })
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
     {
@@ -125,7 +125,18 @@ pub(super) fn up_impl(
             .to_string_lossy()
             .into_owned(),
     };
+    let name = name
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| crate::service::command_name(&project_path, &cwd, &default_name));
+    if name.is_empty() {
+        return Err(invalid(
+            "--command 需要同时指定 --name(用于跨会话共享与稳定 id)",
+        ));
+    }
     let spec = ServiceSpec {
+        kind: kind.into(),
+        java_home: None,
         project_id,
         project_path,
         project_name,

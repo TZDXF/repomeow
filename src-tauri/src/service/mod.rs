@@ -1,16 +1,17 @@
 //! 项目服务(service):跨会话共享、可持久化、由 PTY 托管的长驻命令。
 //!
-//! 与内嵌终端 Tab 的区别:
+//! 与内嵌终端 Tab 共用同一注册表:
 //! - 身份稳定:key = 项目路径 + name,id 落盘,重启/桌面退出/id 都不变;
 //! - 跨会话共享:harness 工具、CLI、GUI 都走同一注册表,同 name 只起一份;
 //! - 无头运行:runner 以隐藏/独立进程组启动,CLI 不依赖桌面进程与主窗口;
 //! - PTY 交互:runner 用 portable-pty 托管命令,GUI 附加 xterm 直接输入,CLI 经
-//!   输入队列写入;PTY 输出同时 append 到日志,离屏期间也保留;
-//! - 日志持久:append-only 文件,重启/停止只追加标记,旧输出不丢;
+//!   输入队列写入;PTY 输出由 runner 内存持有;
+//! - 输出限额:每代独立的 2 MiB 环形缓冲区;
 //! - 重启可见:generation / restarts / last_restart_at / exit_code + 历史命令记录。
 //!
 //! 本模块不依赖 Tauri;桌面命令、CLI、chat 工具共用。
 
+mod output;
 mod process;
 mod registry;
 mod runner;
@@ -32,6 +33,8 @@ pub use registry::{
     ServiceEntry, ServiceHistoryRecord, ServiceLogs, ServicePtyOutput, ServiceStatus,
     LOG_READ_MAX_BYTES,
 };
+#[cfg(test)]
+pub(crate) use runner::QueryReader;
 pub use runner::RUNNER_ARG;
 
 /// 一次 ensure/restart 的完整参数。命令文本允许任意 shell 文本(项目必须已登记)。
@@ -48,6 +51,8 @@ pub struct ServiceSpec {
     pub label: String,
     /// 显式 shell(cmd/powershell/gitbash/sh);None 按默认
     pub shell: Option<String>,
+    pub kind: String,
+    pub java_home: Option<String>,
     /// 触发来源:cli / tool / gui / restart
     pub source: String,
     /// 同名服务运行中且命令/目录不同时,是否允许替换(默认返回 service_conflict)
@@ -68,7 +73,7 @@ fn not_found(id: u64) -> AppError {
     AppError::coded(ErrorCode::ServiceNotFound, id.to_string())
 }
 
-fn is_active(entry: &ServiceEntry) -> bool {
+pub(crate) fn is_active(entry: &ServiceEntry) -> bool {
     matches!(
         entry.status,
         ServiceStatus::Starting | ServiceStatus::Running
@@ -85,8 +90,27 @@ fn same_path(left: &str, right: &str) -> bool {
     }
 }
 
+/// Derive subpackage identities relative to the workspace, not the installation path.
+pub(crate) fn command_name(project: &str, cwd: &str, name: &str) -> String {
+    if name.is_empty() {
+        return String::new();
+    }
+    let root = Path::new(project);
+    let dir = Path::new(cwd);
+    let relative = dir.strip_prefix(root).unwrap_or(dir);
+    let key = crate::path_util::repo_relative_str(&relative.to_string_lossy());
+    if key.is_empty() || key == "." {
+        name.into()
+    } else {
+        format!("{key}:{name}")
+    }
+}
+
 fn same_spec(entry: &ServiceEntry, spec: &ServiceSpec) -> bool {
-    entry.command == spec.command.trim() && same_path(&entry.cwd, &spec.cwd)
+    entry.command == spec.command.trim()
+        && same_path(&entry.cwd, &spec.cwd)
+        && entry.java_home == spec.java_home
+        && (entry.kind == "shell") == (spec.kind == "shell")
 }
 
 fn spec_from_entry(entry: &ServiceEntry, source: &str) -> ServiceSpec {
@@ -99,6 +123,8 @@ fn spec_from_entry(entry: &ServiceEntry, source: &str) -> ServiceSpec {
         cwd: entry.cwd.clone(),
         label: entry.label.clone(),
         shell: entry.shell.clone(),
+        kind: entry.kind.clone(),
+        java_home: entry.java_home.clone(),
         source: source.to_string(),
         replace: true,
     }
@@ -201,19 +227,38 @@ fn verify_project(root: &Path, spec: &ServiceSpec) -> AppResult<()> {
 /// 同项目同 name 的服务:运行中则复用,退出/停止则沿用原 id 重启,不存在则创建。
 pub fn ensure(data_root: &Path, spec: ServiceSpec) -> AppResult<ServiceEnsureResult> {
     let spec = validate_spec(spec)?;
-    let key = Registry::key(&spec.project_path, &spec.name);
+    let requested_key = Registry::key(&spec.project_path, &spec.name);
     let (entry, created, reused, restarted, generation) =
         registry::with_registry(data_root, |registry| {
             verify_project(data_root, &spec)?;
             registry.reconcile_all();
+            // A desktop card may target an already named CLI service. Never alias
+            // interactive shells or replace a different command under an explicit name.
+            let key = if (spec.source == "gui" || matches!(spec.kind.as_str(), "npm" | "custom"))
+                && spec.kind != "shell"
+                && !registry.services.get(&requested_key).is_some_and(is_active)
+            {
+                registry
+                    .services
+                    .iter()
+                    .find(|(_, e)| {
+                        e.project_id == spec.project_id
+                            && same_path(&e.project_path, &spec.project_path)
+                            && is_active(e)
+                            && (spec.source == "gui" || e.kind == spec.kind)
+                            && same_spec(e, &spec)
+                    })
+                    .map(|(key, _)| key.clone())
+                    .unwrap_or(requested_key)
+            } else {
+                requested_key
+            };
             let mut created = false;
             let mut reused = false;
             let mut restarted = false;
             if !registry.services.contains_key(&key) {
                 let id = registry.allocate_id();
-                let log_path = registry::log_file_path(data_root, id)
-                    .to_string_lossy()
-                    .into_owned();
+                let log_path = String::new();
                 registry
                     .services
                     .insert(key.clone(), ServiceEntry::new(id, &spec, log_path));
@@ -298,7 +343,7 @@ pub fn get(data_root: &Path, id: u64) -> AppResult<ServiceEntry> {
         .ok_or_else(|| not_found(id))
 }
 
-/// 按原命令/目录重启,id 不变;generation+1,日志追加 restart 标记,历史追加一条记录。
+/// 按原命令/目录重启,id 不变;generation+1,输出重新计数,历史追加一条记录。
 pub fn restart(data_root: &Path, id: u64, source: &str) -> AppResult<ServiceEntry> {
     let (_, generation) = registry::with_registry(data_root, |registry| {
         registry.reconcile_all();
@@ -320,37 +365,55 @@ pub fn restart(data_root: &Path, id: u64, source: &str) -> AppResult<ServiceEntr
     ))
 }
 
-/// 停止服务(整棵进程树);id/日志/历史保留,再次 ensure 会沿用原 id 重启。
+/// 停止服务(整棵进程树);id/历史保留,再次 ensure 会沿用原 id 重启。
 pub fn stop(data_root: &Path, id: u64) -> AppResult<ServiceEntry> {
+    stop_generation(data_root, id, None)
+}
+pub(crate) fn stop_generation(
+    data_root: &Path,
+    id: u64,
+    generation: Option<u64>,
+) -> AppResult<ServiceEntry> {
     registry::with_registry(data_root, |registry| {
         registry.reconcile_all();
         let key = registry.find_key_by_id(id).ok_or_else(|| not_found(id))?;
         let active = registry.services.get(&key).map(is_active).unwrap_or(false);
+        if generation.is_some_and(|g| registry.services[&key].generation != g) {
+            return Err(AppError::coded(ErrorCode::ServiceConflict, id.to_string()));
+        }
         if !active {
             return Ok(registry.services.get(&key).expect("key exists").clone());
         }
         {
             let entry = registry.services.get(&key).expect("key exists");
             process::kill_service_tree(entry.runner_pid, entry.pid);
+            // Never report a successful stop (especially on quit) after a failed OS kill.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while [entry.runner_pid, entry.pid]
+                .into_iter()
+                .flatten()
+                .any(process::pid_alive)
+            {
+                if Instant::now() >= deadline {
+                    return Err(AppError::coded(
+                        ErrorCode::IoError,
+                        format!("Failed to stop service {id}"),
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         let now = now_ts();
         let entry = registry.services.get_mut(&key).expect("key exists");
         // 不推进 generation:它只统计启动/重启次数;Stopped 状态本身即可让
         // 旧 runner 的回调失效(见 mark_running / mark_finished 的 Stopped 判断)。
+        output::cleanup(data_root, id, entry.generation);
         entry.status = ServiceStatus::Stopped;
         entry.exit_code = None;
         entry.finished_at = Some(now);
         entry.pid = None;
         entry.runner_pid = None;
         registry::finish_history(entry, now, None);
-        registry::append_log(
-            data_root,
-            id,
-            &format!(
-                "\n[repomeow] ---- service stopped at {} ----\n",
-                registry::log_marker_at(now)
-            ),
-        );
         Ok(entry.clone())
     })
 }
@@ -364,7 +427,40 @@ pub fn logs(
     max_bytes: usize,
 ) -> AppResult<ServiceLogs> {
     let entry = get(data_root, id)?;
-    registry::read_logs(data_root, id, &entry.log_path, tail, offset, max_bytes)
+    if !entry.log_path.is_empty() {
+        return registry::read_logs(data_root, id, &entry.log_path, tail, offset, max_bytes);
+    }
+    let limit = max_bytes.clamp(1024, LOG_READ_MAX_BYTES);
+    let (total_bytes, mut start, bytes) = output::read(
+        data_root,
+        &entry,
+        if tail.is_some() {
+            None
+        } else {
+            Some(offset.unwrap_or(0))
+        },
+        limit,
+    )?;
+    let mut slice = bytes.as_slice();
+    if let Some(lines) = tail {
+        let skip = slice
+            .split_inclusive(|b| *b == b'\n')
+            .rev()
+            .take(lines.clamp(1, 5000))
+            .map(<[u8]>::len)
+            .sum::<usize>();
+        start += (slice.len() - skip) as u64;
+        slice = &slice[slice.len() - skip..];
+    }
+    let next_offset = start + slice.len() as u64;
+    Ok(ServiceLogs {
+        id,
+        content: registry::clean_log_text(&crate::commands::terminal::decode(slice)),
+        offset: start,
+        next_offset,
+        total_bytes,
+        truncated: start > offset.unwrap_or(0) || next_offset < total_bytes,
+    })
 }
 
 pub fn history(data_root: &Path, id: u64) -> AppResult<Vec<ServiceHistoryRecord>> {
@@ -386,6 +482,13 @@ pub fn input(data_root: &Path, id: u64, data: &str) -> AppResult<()> {
             format!("服务 {id} 未运行"),
         ));
     }
+    if entry.log_path.is_empty() {
+        return Ok(output::control(
+            data_root,
+            &entry,
+            output::Control::Input(data.as_bytes().to_vec()),
+        )?);
+    }
     let path = registry::input_file_path(data_root, id, entry.generation);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -405,6 +508,13 @@ pub fn resize(data_root: &Path, id: u64, cols: u16, rows: u16) -> AppResult<()> 
     if !entry.pty || !is_active(&entry) {
         return Ok(());
     }
+    if entry.log_path.is_empty() {
+        return Ok(output::control(
+            data_root,
+            &entry,
+            output::Control::Resize(cols, rows),
+        )?);
+    }
     let path = registry::size_file_path(data_root, id, entry.generation);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -421,7 +531,34 @@ pub fn pty_output(
     max_bytes: usize,
 ) -> AppResult<ServicePtyOutput> {
     let entry = get(data_root, id)?;
-    registry::read_pty_output(id, &entry.log_path, offset, max_bytes, is_active(&entry))
+    if !entry.log_path.is_empty() {
+        return registry::read_pty_output(
+            id,
+            entry.generation,
+            &entry.log_path,
+            offset,
+            max_bytes,
+            is_active(&entry),
+        );
+    }
+    use base64::Engine as _;
+    let (total_bytes, start, bytes) = output::read(
+        data_root,
+        &entry,
+        offset,
+        max_bytes.clamp(1024, LOG_READ_MAX_BYTES),
+    )?;
+    let next_offset = start + bytes.len() as u64;
+    Ok(ServicePtyOutput {
+        id,
+        generation: entry.generation,
+        content: base64::engine::general_purpose::STANDARD.encode(bytes),
+        offset: start,
+        next_offset,
+        total_bytes,
+        truncated: next_offset < total_bytes,
+        running: is_active(&entry),
+    })
 }
 
 /// 停止并移除某项目的全部服务(项目删除时调用);日志文件保留。
@@ -442,21 +579,15 @@ pub fn remove_for_project(data_root: &Path, project_id: i64) -> AppResult<()> {
                 let entry = registry.services.get(&key).expect("key exists");
                 process::kill_service_tree(entry.runner_pid, entry.pid);
             }
-            registry.services.remove(&key);
-            registry::append_log(
-                data_root,
-                id,
-                &format!(
-                    "\n[repomeow] ---- service removed (project deleted) at {} ----\n",
-                    registry::log_marker_at(now_ts())
-                ),
-            );
+            if let Some(entry) = registry.services.remove(&key) {
+                output::cleanup(data_root, entry.id, entry.generation);
+            }
         }
         Ok(())
     })
 }
 
-/// 移除服务条目(运行中先停止);日志文件保留在磁盘上,便于事后排查。
+/// 移除服务条目(运行中先停止);移除内存输出端点。
 pub fn remove(data_root: &Path, id: u64) -> AppResult<()> {
     registry::with_registry(data_root, |registry| {
         registry.reconcile_all();
@@ -465,15 +596,9 @@ pub fn remove(data_root: &Path, id: u64) -> AppResult<()> {
             let entry = registry.services.get(&key).expect("key exists");
             process::kill_service_tree(entry.runner_pid, entry.pid);
         }
-        registry.services.remove(&key);
-        registry::append_log(
-            data_root,
-            id,
-            &format!(
-                "\n[repomeow] ---- service removed at {} ----\n",
-                registry::log_marker_at(now_ts())
-            ),
-        );
+        if let Some(entry) = registry.services.remove(&key) {
+            output::cleanup(data_root, entry.id, entry.generation);
+        }
         Ok(())
     })
 }
@@ -494,6 +619,10 @@ fn start_locked(
         entry.restarts += 1;
         entry.last_restart_at = Some(now);
     }
+    output::cleanup(data_root, entry.id, entry.generation);
+    entry.log_path.clear();
+    entry.kind = spec.kind.clone();
+    entry.java_home = spec.java_home.clone();
     entry.generation += 1;
     entry.project_id = spec.project_id;
     entry.project_path = spec.project_path.clone();
@@ -522,17 +651,6 @@ fn start_locked(
     if entry.history.len() > registry::MAX_HISTORY {
         entry.history.remove(0);
     }
-    registry::append_log(
-        data_root,
-        entry.id,
-        &format!(
-            "\n[repomeow] ---- service {} at {} (id {}, generation {}) ----\n",
-            if first { "start" } else { "restart" },
-            registry::log_marker_at(now),
-            entry.id,
-            entry.generation
-        ),
-    );
     let (id, generation, command, cwd, shell) = (
         entry.id,
         entry.generation,
@@ -554,14 +672,6 @@ fn start_locked(
             entry.pid = None;
             entry.runner_pid = None;
             registry::finish_history(entry, now, None);
-            registry::append_log(
-                data_root,
-                id,
-                &format!(
-                    "\n[repomeow] ---- service spawn failed at {} ----\n",
-                    registry::log_marker_at(now)
-                ),
-            );
             Err(error)
         }
     }
@@ -574,7 +684,10 @@ fn wait_started(data_root: &Path, id: u64, generation: u64, timeout: Duration) -
             let settled = entry.generation != generation
                 || matches!(
                     entry.status,
-                    ServiceStatus::Running | ServiceStatus::SpawnFailed
+                    ServiceStatus::Running
+                        | ServiceStatus::SpawnFailed
+                        | ServiceStatus::Exited
+                        | ServiceStatus::Stopped
                 )
                 || entry.pid.is_some();
             if settled || Instant::now() >= deadline {
@@ -595,6 +708,8 @@ fn wait_started(data_root: &Path, id: u64, generation: u64, timeout: Duration) -
         cwd: String::new(),
         label: String::new(),
         shell: None,
+        kind: String::new(),
+        java_home: None,
         pty: false,
         status: ServiceStatus::SpawnFailed,
         pid: None,

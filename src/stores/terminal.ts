@@ -1,12 +1,9 @@
 import { defineStore } from "pinia";
-import { ref } from "vue";
-import { onListen } from "@/lib/tauri";
+import { ref, onScopeDispose } from "vue";
+
 import {
-  TERMINAL_OUTPUT_EVENT,
-  TERMINAL_SESSION_CHANGED_EVENT,
   appendCapped,
   createShellSession,
-  getCommandSessionOutput,
   listCommandSessions,
   removeCommandSession,
   restartCommandSession,
@@ -17,12 +14,9 @@ import {
 import type { TerminalKind } from "@/stores/settings";
 import type { Project, TerminalSessionInfo } from "@/types";
 
-/** 输出增量回调(TerminalView 注册,按会话 id 过滤后写入 xterm) */
-type OutputListener = (id: number, chunk: string) => void;
-
 /**
- * 内嵌终端会话状态:订阅后端 `terminal://` 事件维护会话列表与输出缓存。
- * 会话仅存后端内存(应用退出即清空),前端缓存同生命周期;
+ * 内嵌终端会话状态:统一同步 Runner 注册表。
+ * 服务元数据跨进程共享，输出仅在内存中保留;
  * open / activeId 是每个 webview 窗口自己的 UI 状态,不跨窗口同步。
  */
 export const useTerminalStore = defineStore("terminal", () => {
@@ -36,46 +30,89 @@ export const useTerminalStore = defineStore("terminal", () => {
     panelHeight = ref(288),
     /** 每个项目的页签手工排序(会话 id 列表);未列入的会话按默认排序附后 */
     tabOrders = ref(new Map<number, number[]>()),
-    /** 每会话输出缓存:事件流自订阅起完整;订阅前已存在的会话在 init 时回填 */
+    /** 保存用户查看过的最近一屏；不落盘 */
     buffers = new Map<number, string>(),
-    /** 各会话最近一次 started_at:restart 后该值变化,据此清空前端缓存 */
-    startedAts = new Map<number, number>(),
-    outputListeners = new Set<OutputListener>();
+    /** 同秒内重启也要按代数清空前端缓存 */
+    generations = new Map<number, number>();
 
   let initPromise: Promise<void> | null = null;
 
-  /** 订阅事件并回填存量会话;与 settings.init 同模式,并发触发共享同一 Promise */
+  /** 回填存量会话;与 settings.init 同模式,并发触发共享同一 Promise */
   function init(): Promise<void> {
     initPromise ??= doInit();
     return initPromise;
   }
 
   async function doInit() {
-    await onListen<TerminalSessionInfo>(TERMINAL_SESSION_CHANGED_EVENT, onSessionChanged);
-    await onListen<{ id: number; data: string }>(TERMINAL_OUTPUT_EVENT, (p) =>
-      appendOutput(p.id, p.data),
-    );
-    // 订阅前已存在的会话(如托盘弹窗先行启动):回填元数据与输出缓存
     const existing = await listCommandSessions();
     sessions.value = existing;
-    await Promise.all(
-      existing.map(async (s) => {
-        startedAts.set(s.id, s.started_at);
-        // 输出事件可能先于回填到达(append 已建缓存),仅补缺,不覆盖
-        if (!buffers.has(s.id)) {
-          buffers.set(s.id, await getCommandSessionOutput(s.id).catch(() => ""));
+    for (const session of existing) {
+      generations.set(session.id, session.generation ?? session.started_at);
+    }
+    if (typeof window !== "undefined") {
+      timer = window.setInterval(() => void refresh(), 1000);
+    }
+  }
+  let timer: number | undefined,
+    refreshing = false,
+    revision = 0;
+  onScopeDispose(() => {
+    if (timer !== undefined) {
+      window.clearInterval(timer);
+    }
+  });
+  // One registry refresh per webview, not per project or per tab.
+  async function refresh() {
+    if (refreshing) {
+      return;
+    }
+    refreshing = true;
+    const before = revision;
+    try {
+      const next = await listCommandSessions();
+      if (before !== revision) {
+        return;
+      }
+      const ids = new Set(next.map((s) => s.id));
+      for (const s of sessions.value) {
+        if (!ids.has(s.id)) {
+          buffers.delete(s.id);
+          generations.delete(s.id);
         }
-      }),
-    );
+      }
+      if (sessions.value.some((s) => !ids.has(s.id))) {
+        sessions.value = sessions.value.filter((s) => ids.has(s.id));
+      }
+      for (const info of [...next].reverse()) {
+        const old = sessions.value.find((s) => s.id === info.id);
+        if (
+          !old ||
+          old.generation !== info.generation ||
+          old.status !== info.status ||
+          old.exit_code !== info.exit_code ||
+          old.cwd !== info.cwd ||
+          old.label !== info.label ||
+          old.started_at !== info.started_at
+        ) {
+          onSessionChanged(info);
+        }
+      }
+    } catch {
+      /* retain the last good snapshot on transient IPC failure */
+    } finally {
+      refreshing = false;
+    }
   }
 
   function onSessionChanged(info: TerminalSessionInfo) {
-    const knownStarted = startedAts.get(info.id);
+    revision++;
+    const knownStarted = generations.get(info.id),
+      generation = info.generation ?? info.started_at;
     // 重启:后端缓冲已清空且 started_at 更新,前端缓存同步清空
-    if (knownStarted !== undefined && info.started_at > knownStarted) {
+    if (knownStarted !== undefined && generation !== knownStarted) {
       buffers.set(info.id, "");
     }
-    startedAts.set(info.id, info.started_at);
+    generations.set(info.id, generation);
     const idx = sessions.value.findIndex((s) => s.id === info.id);
     if (idx >= 0) {
       sessions.value.splice(idx, 1, info);
@@ -89,12 +126,9 @@ export const useTerminalStore = defineStore("terminal", () => {
       return;
     }
     buffers.set(id, appendCapped(buffers.get(id) ?? "", chunk));
-    for (const l of outputListeners) {
-      l(id, chunk);
-    }
   }
 
-  /** 用命令结果补齐状态;请求期间已收到事件时保留事件状态,避免快速退出被旧的 running 响应覆盖。 */
+  /** 用命令结果补齐状态;请求期间已刷新到新状态时保留事件状态,避免快速退出被旧的 running 响应覆盖。 */
   async function syncSessionCommand(command: () => Promise<TerminalSessionInfo>) {
     const previous = new Map(sessions.value.map((s) => [s.id, s])),
       info = await command();
@@ -104,7 +138,7 @@ export const useTerminalStore = defineStore("terminal", () => {
     return info;
   }
 
-  /** 统一执行入口:npm/docker/custom 重复执行复用并重启原会话,随后展开面板选中该会话。 */
+  /** 统一执行入口:npm/docker/custom 重复执行复用运行中的会话,随后展开面板选中该会话。 */
   async function run(
     project: Project,
     command: string,
@@ -124,12 +158,13 @@ export const useTerminalStore = defineStore("terminal", () => {
     open.value = true;
   }
 
-  /** 停止会话(整棵树);状态翻转由 waiter 的 session-changed 事件带回 */
+  /** 停止会话(整棵树);停止后刷新注册表 */
   async function stop(id: number) {
     await stopCommandSession(id);
+    await refresh();
   }
 
-  /** 重启会话:后端会再广播 session-changed,这里同步一次让 UI 立即翻转 */
+  /** 重启会话:同步返回的新代数 */
   async function restart(id: number) {
     await syncSessionCommand(() => restartCommandSession(id));
   }
@@ -137,9 +172,10 @@ export const useTerminalStore = defineStore("terminal", () => {
   /** 移除会话(运行中的后端先停止);选中态顺延到剩余首个 */
   async function remove(id: number) {
     await removeCommandSession(id);
+    revision++;
     sessions.value = sessions.value.filter((s) => s.id !== id);
     buffers.delete(id);
-    startedAts.delete(id);
+    generations.delete(id);
     if (activeId.value === id) {
       activeId.value = sessions.value[0]?.id ?? null;
     }
@@ -158,15 +194,9 @@ export const useTerminalStore = defineStore("terminal", () => {
     }
   }
 
-  /** 会话输出缓存(面板打开/切换会话时一次性渲染,此后走 onOutput 增量) */
+  /** 会话输出缓存(面板打开/切换会话时一次性渲染,此后按偏移读取增量) */
   function outputOf(id: number): string {
     return buffers.get(id) ?? "";
-  }
-
-  /** 注册输出增量回调,返回注销函数 */
-  function onOutput(listener: OutputListener): () => void {
-    outputListeners.add(listener);
-    return () => outputListeners.delete(listener);
   }
 
   /** 记录项目页签的手工排序(拖拽调整后调用) */
@@ -190,7 +220,9 @@ export const useTerminalStore = defineStore("terminal", () => {
     remove,
     clearFinished,
     outputOf,
-    onOutput,
+    appendOutput,
+    resetOutput: (id: number) => buffers.delete(id),
+    refresh,
     setTabOrder,
   };
 });

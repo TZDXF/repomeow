@@ -31,12 +31,7 @@ export function getTerminalCapabilities(): Promise<TerminalCapabilities | null> 
 
 // ── 内嵌终端会话(run_command_session 系列) ──────────────────────────
 
-/** 会话元数据变更事件,payload 为 TerminalSessionInfo */
-export const TERMINAL_SESSION_CHANGED_EVENT = "terminal://session-changed";
-/** 会话输出增量事件,payload 为 { id, data } */
-export const TERMINAL_OUTPUT_EVENT = "terminal://output";
-
-/** 前端输出缓存上限(与后端 MAX_OUTPUT_CHARS 一致,超出丢弃最旧部分) */
+/** 前端输出缓存上限(超出丢弃最旧部分) */
 export const TERMINAL_MAX_OUTPUT_CHARS = 400_000;
 
 /** 追加输出并封顶(超出丢弃最旧部分),返回新的缓冲内容 */
@@ -73,7 +68,7 @@ export interface RunCommandOptions {
   label?: string;
 }
 
-/** 在内嵌终端执行命令;npm/docker/custom 的同项目同命令同目录会话会复用并重启 */
+/** 在内嵌终端执行命令;npm/docker/custom 的同项目同命令同目录会话会复用运行中的 */
 export function runCommandSession(
   project: Project,
   command: string,

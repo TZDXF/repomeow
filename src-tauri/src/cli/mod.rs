@@ -90,7 +90,7 @@ enum Commands {
     /// 桌面应用内终端 Tab 查询与启停控制(桌面未运行时自动启动)
     #[command(subcommand)]
     Terminal(TerminalCommands),
-    /// 项目服务:跨会话共享、无头运行、日志持久的长驻命令
+    /// 项目服务:跨会话共享、无头运行、输出仅保留在内存的项目命令
     #[command(subcommand)]
     Service(ServiceCommands),
 }
@@ -764,13 +764,13 @@ enum ServiceCommands {
         #[arg(long)]
         enter: bool,
     },
-    /// 按原命令/目录重启:id 不变,日志追加 restart 标记
+    /// 按原命令/目录重启:id 不变,输出重新计数
     Restart {
         /// 服务 id
         #[arg(long)]
         id: u64,
     },
-    /// 停止服务(整棵进程树);id/日志/历史保留
+    /// 停止服务(整棵进程树);id/历史保留
     Stop {
         /// 服务 id
         #[arg(long)]
@@ -785,7 +785,7 @@ enum ServiceCommands {
         #[arg(long)]
         limit: Option<usize>,
     },
-    /// 删除服务条目(运行中先停止;日志文件保留)
+    /// 删除服务条目(运行中先停止)
     Remove {
         /// 服务 id
         #[arg(long)]

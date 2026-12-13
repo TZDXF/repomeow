@@ -1,9 +1,9 @@
 //! 服务 runner:一个被隐藏拉起的短生命周期父进程。
 //!
 //! CLI/桌面进程只负责 ensure(注册表 + 拉起 runner)后退出;runner 负责:
-//! 1. 打开 append-only 日志并写开始标记;
-//! 2. 用 PTY 拉起用户命令,读取端把原始输出持续追加到日志(GUI 用 xterm 附加);
-//! 3. 轮询输入队列文件,把 GUI/CLI 的按键写入 PTY 主端;
+//! 1. 创建本机 PTY 通信端点;
+//! 2. 用 PTY 拉起用户命令,读取端把原始输出追加到环形缓冲区(GUI 用 xterm 附加);
+//! 3. 接收本机 IPC 消息,把 GUI/CLI 的按键写入 PTY 主端;
 //! 4. 把子进程 pid / 退出码写回注册表(按 generation 校验,旧 runner 不覆盖新状态);
 //! 5. 子进程退出后自身退出。
 //!
@@ -12,7 +12,7 @@
 
 use std::collections::VecDeque;
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 #[cfg(not(windows))]
 use std::process::{Command, Stdio};
@@ -30,7 +30,7 @@ pub const RUNNER_ARG: &str = "__service-runner";
 
 const PTY_ROWS: u16 = 30;
 const PTY_COLS: u16 = 120;
-/// 输入/尺寸轮询间隔;30ms 对键盘回显足够快,又不会频繁读文件。
+/// 等待控制消息时定期检查命令退出状态。
 const POLL_INTERVAL: Duration = Duration::from_millis(30);
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -152,18 +152,13 @@ fn spawn_detached_process(exe: &Path, spec_path: &Path) -> std::io::Result<u32> 
         .stderr(Stdio::null());
     // 独立进程组:CLI 退出/终端关闭不会给 runner 发 SIGHUP,便于整组 kill
     command.process_group(0);
-    Ok(command.spawn()?.id())
-}
-
-fn log_marker(data_root: &Path, id: u64, text: &str) {
-    registry::append_log(
-        data_root,
-        id,
-        &format!(
-            "\n[repomeow] ---- {text} at {} ----\n",
-            registry::log_marker_at(crate::time_util::now_ts())
-        ),
-    );
+    let mut child = command.spawn()?;
+    let pid = child.id();
+    // A long-lived GUI must reap detached runners. Dropping Child alone leaves zombies.
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(pid)
 }
 
 /// 构造 PTY 子命令。PTY 下 shell 会按 TTY 语义自行回显/行编辑,
@@ -219,7 +214,7 @@ fn build_shell_command(shell: Option<&str>, command: &str, cwd: &str) -> Command
 /// 延迟就可能超过等待窗口;因此在 runner 内即刻应答,并把查询本体从转发流剥离。
 /// 同理拦截焦点上报开关 `ESC[?1004h/l`:ConPTY 不识别 xterm 回传的焦点事件,
 /// 会当作键入文本显示。
-struct QueryReader {
+pub(crate) struct QueryReader {
     inner: Box<dyn Read + Send>,
     /// 光标查询应答队列的发送端,由专职线程写入 PTY 输入端
     answers: mpsc::Sender<Vec<u8>>,
@@ -230,7 +225,10 @@ struct QueryReader {
 }
 
 impl QueryReader {
-    fn new(inner: Box<dyn Read + Send>, writer: Arc<Mutex<Box<dyn Write + Send>>>) -> Self {
+    pub(crate) fn new(
+        inner: Box<dyn Read + Send>,
+        writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    ) -> Self {
         Self {
             inner,
             answers: spawn_answer_writer(writer),
@@ -342,72 +340,10 @@ fn wait_current(data_root: &Path, id: u64, generation: u64) -> bool {
 }
 
 fn spawn_failed(data_root: &Path, id: u64, generation: u64, message: &str) -> i32 {
-    log_marker(data_root, id, &format!("spawn failed: {message}"));
+    eprintln!("{message}");
+    super::output::cleanup(data_root, id, generation);
     let _ = super::mark_spawn_failed(data_root, id, generation);
     1
-}
-
-/// 读取新增的输入字节并写入 PTY 主端。
-fn pump_input(input_path: &Path, offset: &mut u64, writer: &Arc<Mutex<Box<dyn Write + Send>>>) {
-    let Ok(mut file) = fs::File::open(input_path) else {
-        return;
-    };
-    if file.seek(SeekFrom::Start(*offset)).is_err() {
-        return;
-    }
-    let mut writer = match writer.lock() {
-        Ok(writer) => writer,
-        Err(_) => return,
-    };
-    let mut buf = [0u8; 4096];
-    loop {
-        match file.read(&mut buf) {
-            Ok(0) => break,
-            Ok(read) => {
-                if writer.write_all(&buf[..read]).is_err() {
-                    break;
-                }
-                *offset += read as u64;
-            }
-            Err(_) => break,
-        }
-    }
-    let _ = writer.flush();
-}
-
-fn apply_size(
-    size_path: &Path,
-    last: &mut (u16, u16),
-    master: &mut Option<Box<dyn MasterPty + Send>>,
-) {
-    let Ok(text) = fs::read_to_string(size_path) else {
-        return;
-    };
-    let mut parts = text.split_whitespace();
-    let (Some(cols), Some(rows)) = (parts.next(), parts.next()) else {
-        return;
-    };
-    let (Ok(cols), Ok(rows)) = (cols.parse::<u16>(), rows.parse::<u16>()) else {
-        return;
-    };
-    let cols = cols.clamp(20, 500);
-    let rows = rows.clamp(5, 200);
-    if (*last) == (cols, rows) {
-        return;
-    }
-    if let Some(master) = master.as_ref() {
-        if master
-            .resize(PtySize {
-                rows,
-                cols,
-                pixel_width: 0,
-                pixel_height: 0,
-            })
-            .is_ok()
-        {
-            *last = (cols, rows);
-        }
-    }
 }
 
 /// 隐藏 runner 入口(由 CLI 最前面按 `__service-runner` 分发)。
@@ -428,47 +364,30 @@ pub(crate) fn run(spec_path: &str) -> i32 {
     if !wait_current(&data_root, spec.id, spec.generation) {
         return 1;
     }
-    let log_path = registry::log_file_path(&data_root, spec.id);
-    if let Some(parent) = log_path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let log = match fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
+    let (tx, rx) = mpsc::sync_channel(128);
+    let reader_log = match super::output::serve(&data_root, spec.id, spec.generation, tx) {
+        Ok(r) => r,
+        Err(e) => return spawn_failed(&data_root, spec.id, spec.generation, &e.to_string()),
+    };
+    let Ok(entry) = super::get(&data_root, spec.id) else {
+        super::output::cleanup(&data_root, spec.id, spec.generation);
+        return 1;
+    };
+    if entry.generation != spec.generation
+        || entry.status != super::ServiceStatus::Starting
+        || entry.runner_pid != Some(std::process::id())
     {
-        Ok(file) => file,
-        Err(_) => return 1,
-    };
-    let reader_log = match log.try_clone() {
-        Ok(file) => file,
-        Err(error) => {
-            return spawn_failed(
-                &data_root,
-                spec.id,
-                spec.generation,
-                &format!("clone log handle: {error}"),
-            )
-        }
-    };
-    drop(log);
-    log_marker(
-        &data_root,
-        spec.id,
-        &format!(
-            "service started (id {}, generation {})",
-            spec.id, spec.generation
-        ),
-    );
-    // 输入队列先建好,确保 GUI 看到 Running 后写入不会丢。
-    let input_path = registry::input_file_path(&data_root, spec.id, spec.generation);
-    if let Some(parent) = input_path.parent() {
-        fs::create_dir_all(parent).ok();
+        super::output::cleanup(&data_root, spec.id, spec.generation);
+        return 1;
     }
-    fs::write(&input_path, b"").ok();
-    let size_path = registry::size_file_path(&data_root, spec.id, spec.generation);
-
-    let command = build_shell_command(spec.shell.as_deref(), &spec.command, &spec.cwd);
+    let (command, sentinel) = if entry.kind.is_empty() {
+        (
+            build_shell_command(spec.shell.as_deref(), &spec.command, &spec.cwd),
+            None,
+        )
+    } else {
+        crate::commands::terminal::runner_command(&entry)
+    };
     let pair = match native_pty_system().openpty(PtySize {
         rows: PTY_ROWS,
         cols: PTY_COLS,
@@ -497,7 +416,10 @@ pub(crate) fn run(spec_path: &str) -> i32 {
         }
     };
     let mut reader = match pair.master.try_clone_reader() {
-        Ok(reader) => QueryReader::new(reader, writer.clone()),
+        Ok(reader) => crate::commands::terminal::strip_banner(
+            Box::new(QueryReader::new(reader, writer.clone())),
+            sentinel,
+        ),
         Err(error) => {
             return spawn_failed(
                 &data_root,
@@ -533,16 +455,12 @@ pub(crate) fn run(spec_path: &str) -> i32 {
 
     let (done_tx, done_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut log = reader_log;
         let mut buf = [0u8; 8192];
         loop {
             match reader.read(&mut buf) {
                 Ok(0) => break,
                 Ok(read) => {
-                    if log.write_all(&buf[..read]).is_err() {
-                        break;
-                    }
-                    let _ = log.flush();
+                    reader_log.lock().unwrap().push(&buf[..read]);
                 }
                 Err(_) => break,
             }
@@ -550,32 +468,152 @@ pub(crate) fn run(spec_path: &str) -> i32 {
         let _ = done_tx.send(());
     });
 
-    let mut input_offset = 0u64;
-    let mut last_size = (0u16, 0u16);
     let exit_code = loop {
-        pump_input(&input_path, &mut input_offset, &writer);
-        apply_size(&size_path, &mut last_size, &mut master);
+        match rx.recv_timeout(POLL_INTERVAL) {
+            Ok(super::output::Control::Input(data)) => {
+                if let Ok(mut writer) = writer.lock() {
+                    let _ = writer.write_all(&data);
+                    let _ = writer.flush();
+                }
+            }
+            Ok(super::output::Control::Resize(cols, rows)) => {
+                if let Some(master) = master.as_ref() {
+                    let _ = master.resize(PtySize {
+                        cols: cols.clamp(20, 500),
+                        rows: rows.clamp(5, 200),
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    });
+                }
+            }
+            Err(_) => {}
+        }
         match child.try_wait() {
             Ok(Some(status)) => break Some(status.exit_code() as i32),
             Ok(None) => {}
             Err(_) => break None,
         }
-        std::thread::sleep(POLL_INTERVAL);
     };
     // 关闭主端让 ConPTY 排空最后一屏,reader 读到 EOF 后退出。
     master.take();
     let _ = done_rx.recv_timeout(Duration::from_secs(2));
     let _ = super::mark_finished(&data_root, spec.id, spec.generation, exit_code);
-    let code_text = exit_code
-        .map(|code| code.to_string())
-        .unwrap_or_else(|| "signal".to_string());
-    log_marker(
-        &data_root,
-        spec.id,
-        &format!(
-            "service exited with code {code_text} (id {}, generation {})",
-            spec.id, spec.generation
-        ),
-    );
+    drop(rx);
+    drop(writer);
+    drop(child);
+    // Give a just-finished build time to deliver its last screen to late subscribers.
+    #[cfg(not(test))]
+    {
+        std::thread::sleep(Duration::from_secs(30));
+        super::output::cleanup(&data_root, spec.id, spec.generation);
+    }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// 拦截器核心行为:光标查询即答应答(入队)、焦点上报开关丢弃,其余序列原样透传
+    /// 记录型 mock writer:应答线程写入内容进共享缓冲供断言
+    struct RecordingWriter(Arc<Mutex<Vec<u8>>>);
+    impl Write for RecordingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// 记录型 writer 与其收到的字节。
+    type RecordingWriterPair = (Arc<Mutex<Box<dyn Write + Send>>>, Arc<Mutex<Vec<u8>>>);
+
+    fn recording_writer() -> RecordingWriterPair {
+        let recorded = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let writer: Arc<Mutex<Box<dyn Write + Send>>> =
+            Arc::new(Mutex::new(Box::new(RecordingWriter(recorded.clone()))));
+        (writer, recorded)
+    }
+
+    /// 拦截器核心行为:光标查询即答应答、焦点上报开关丢弃,其余序列原样透传
+    #[test]
+    fn pty_query_filter_answers_and_strips() {
+        let (answers, answer_rx) = mpsc::channel();
+        let mut filter = QueryReader {
+            inner: Box::new(std::io::Cursor::new(
+                b"hi\x1b[6nthere\x1b[?1004h\x1b[?9001h!".to_vec(),
+            )),
+            answers,
+            seq: Vec::new(),
+            ready: VecDeque::new(),
+        };
+        let mut out = Vec::new();
+        filter.read_to_end(&mut out).unwrap();
+        assert_eq!(out, b"hithere\x1b[?9001h!");
+        assert_eq!(answer_rx.try_recv(), Ok(b"\x1b[1;1R".to_vec()));
+        // 查询之后只有焦点开关被丢弃,不应再产生任何应答
+        assert_eq!(
+            answer_rx.try_recv(),
+            Err(mpsc::TryRecvError::Empty),
+            "焦点上报开关不应触发应答"
+        );
+    }
+
+    /// 查询序列被 read 切开时仍要能拼出并拦截(逐字节喂入)
+    #[test]
+    fn pty_query_filter_handles_split_sequences() {
+        struct OneByteReader {
+            data: Vec<u8>,
+            pos: usize,
+        }
+        impl Read for OneByteReader {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                if self.pos < self.data.len() {
+                    out[0] = self.data[self.pos];
+                    self.pos += 1;
+                    Ok(1)
+                } else {
+                    Ok(0)
+                }
+            }
+        }
+        let (answers, answer_rx) = mpsc::channel();
+        let mut filter = QueryReader {
+            inner: Box::new(OneByteReader {
+                data: b"a\x1b[6nb\x1b[?1004hc".to_vec(),
+                pos: 0,
+            }),
+            answers,
+            seq: Vec::new(),
+            ready: VecDeque::new(),
+        };
+        let mut out = Vec::new();
+        filter.read_to_end(&mut out).unwrap();
+        assert_eq!(out, b"abc");
+        assert_eq!(answer_rx.try_recv(), Ok(b"\x1b[1;1R".to_vec()));
+    }
+
+    /// 应答写入线程:排空队列逐条写入输入端,队列关闭后退出
+    #[test]
+    fn answer_writer_loop_drains_then_exits() {
+        let (writer, recorded) = recording_writer();
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let handle = std::thread::spawn(move || answer_writer_loop(rx, writer));
+        tx.send(b"\x1b[1;1R".to_vec()).unwrap();
+        drop(tx);
+        handle.join().unwrap();
+        assert_eq!(*recorded.lock().unwrap(), b"\x1b[1;1R");
+    }
+
+    /// 焦点上报开关识别:单参数/组合参数拦截,其余模式放行
+    #[test]
+    fn filter_focus_report_toggle() {
+        assert!(QueryReader::is_focus_report_toggle(b"\x1b[?1004h"));
+        assert!(QueryReader::is_focus_report_toggle(b"\x1b[?1004l"));
+        assert!(QueryReader::is_focus_report_toggle(b"\x1b[?2004;1004h"));
+        assert!(!QueryReader::is_focus_report_toggle(b"\x1b[?9001h"));
+        assert!(!QueryReader::is_focus_report_toggle(b"\x1b[?25h"));
+        assert!(!QueryReader::is_focus_report_toggle(b"\x1b[6n"));
+    }
 }

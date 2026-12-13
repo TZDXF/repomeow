@@ -4,16 +4,16 @@
 //! - 服务以 `项目路径 + name` 为 key,id 一次性分配并持久化,重启/退出后不变;
 //! - 状态机 Starting / Running / Exited / Stopped / SpawnFailed,每次启动 generation+1,
 //!   旧 runner 的迟到写入按 generation 丢弃;
-//! - 每个服务一份 append-only 日志,重启/停止只追加分隔标记,不删除旧输出;
+//! - 旧版日志只读兼容,新输出由 runner 内存持有;
 //! - 跨进程读改写由 `service/registry.lock` 串行化,写入用原子替换。
 
 use std::collections::BTreeMap;
-use std::fs::{self, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
-use chrono::TimeZone;
+
 use serde::{Deserialize, Serialize};
 
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -25,6 +25,7 @@ const REGISTRY_VERSION: u32 = 1;
 pub(super) const MAX_HISTORY: usize = 50;
 const REGISTRY_FILE: &str = "registry.json";
 const LOCK_FILE: &str = "registry.lock";
+#[cfg(test)]
 const LOGS_DIR: &str = "logs";
 const RUNS_DIR: &str = "runs";
 /// 读取日志时单次最多返回的字节数(避免把整份日志拉进 IPC/上下文)
@@ -69,6 +70,10 @@ pub struct ServiceEntry {
     pub label: String,
     #[serde(default)]
     pub shell: Option<String>,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub java_home: Option<String>,
     /// 是否由 PTY runner 启动(新服务为 true;旧版本服务为 false,前端退化为只读日志)
     #[serde(default)]
     pub pty: bool,
@@ -119,6 +124,8 @@ impl ServiceEntry {
             started_at: now_ts(),
             finished_at: None,
             last_restart_at: None,
+            kind: spec.kind.clone(),
+            java_home: spec.java_home.clone(),
             log_path,
             history: Vec::new(),
         }
@@ -143,6 +150,7 @@ pub struct ServiceLogs {
 /// 由前端解码为 Uint8Array 后写入 xterm;CLI 的 logs 仍返回清洗文本。
 #[derive(Debug, Clone, Serialize)]
 pub struct ServicePtyOutput {
+    pub generation: u64,
     pub id: u64,
     pub content: String,
     /// 本次内容在日志文件中的起始字节偏移
@@ -221,8 +229,8 @@ fn reconcile_entry(entry: &mut ServiceEntry) {
         }
         return;
     }
-    if entry.pid.is_none() && runner_alive {
-        // runner 还活着但尚未写出子进程 pid,保持 Starting
+    if runner_alive {
+        // 启动及排空 PTY 时以 runner 回写为准，避免提前结束输出读取
         return;
     }
     // 子进程已退出(runner 可能在收尾或也已不在):先按 Exited 呈现,
@@ -251,6 +259,7 @@ pub(super) fn service_root(data_root: &Path) -> PathBuf {
     data_root.join("service")
 }
 
+#[cfg(test)]
 pub(super) fn log_file_path(data_root: &Path, id: u64) -> PathBuf {
     service_root(data_root)
         .join(LOGS_DIR)
@@ -347,26 +356,6 @@ pub(super) fn with_registry<T>(
     }
 }
 
-pub(super) fn append_log(data_root: &Path, id: u64, text: &str) {
-    let path = log_file_path(data_root, id);
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = file.write_all(text.as_bytes());
-        let _ = file.flush();
-    }
-}
-
-/// 日志标记行统一时间格式(本地时区,便于用户对照)。
-pub(super) fn log_marker_at(ts: i64) -> String {
-    chrono::Local
-        .timestamp_opt(ts, 0)
-        .single()
-        .map(|value| value.format("%Y-%m-%d %H:%M:%S").to_string())
-        .unwrap_or_else(|| ts.to_string())
-}
-
 pub(super) fn read_logs(
     _data_root: &Path,
     id: u64,
@@ -432,6 +421,7 @@ pub(super) fn read_logs(
 /// 读取 PTY 原始输出(不清洗 ANSI),供 xterm 附加/续读。
 pub(super) fn read_pty_output(
     id: u64,
+    generation: u64,
     log_path: &str,
     offset: Option<u64>,
     max_bytes: usize,
@@ -442,6 +432,7 @@ pub(super) fn read_pty_output(
     let max_bytes = max_bytes.clamp(1024, LOG_READ_MAX_BYTES);
     if total_bytes == 0 {
         return Ok(ServicePtyOutput {
+            generation,
             id,
             content: String::new(),
             offset: 0,
@@ -463,6 +454,7 @@ pub(super) fn read_pty_output(
     file.read_exact(&mut bytes)?;
     let next_offset = start + length;
     Ok(ServicePtyOutput {
+        generation,
         id,
         content: base64::engine::general_purpose::STANDARD.encode(&bytes),
         offset: start,
@@ -474,7 +466,7 @@ pub(super) fn read_pty_output(
 }
 
 /// 日志回放清洗:剥离 ANSI/控制字符,CRLF 归一为 LF,保留 tab。
-fn clean_log_text(raw: &str) -> String {
+pub(super) fn clean_log_text(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
@@ -596,6 +588,8 @@ mod tests {
         let id = registry.allocate_id();
         assert_eq!(id, 1);
         let spec = super::super::ServiceSpec {
+            kind: String::new(),
+            java_home: None,
             project_id: 7,
             project_path: "D:/demo".into(),
             project_name: "demo".into(),
@@ -649,7 +643,7 @@ mod tests {
     }
 
     #[test]
-    fn clean_log_text_strips_ansi_and_normalizes_newlines() {
+    pub(super) fn clean_log_text_strips_ansi_and_normalizes_newlines() {
         let input = "\x1b[32mgreen\x1b[0m\r\nnext\rline\x07";
         assert_eq!(clean_log_text(input), "green\nnext\nline");
         // ConPTY/程序设置的窗口标题(OSC ... BEL)不能残留在日志里
