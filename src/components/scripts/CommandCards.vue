@@ -178,11 +178,6 @@ async function save() {
               <button
                 type="button"
                 class="flex cursor-default min-h-17 min-w-0 flex-1 select-none items-center gap-2.5 self-stretch rounded-lg py-2 pl-3 pr-1 text-left"
-                :title="
-                  t(compose(pin) ? 'pins.runBuildUp' : 'pins.run', {
-                    name: appearances.get(pin.id)?.name,
-                  })
-                "
                 :aria-label="
                   t(compose(pin) ? 'pins.runBuildUp' : 'pins.run', {
                     name: appearances.get(pin.id)?.name,
@@ -215,7 +210,6 @@ async function save() {
                   variant="ghost"
                   size="icon"
                   class="card-action size-7 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
-                  :title="t('pins.edit')"
                   :aria-label="t('pins.edit')"
                   @click="edit(pin)"
                   ><Pencil class="size-3.5"
@@ -224,11 +218,6 @@ async function save() {
                   variant="ghost"
                   size="icon"
                   class="card-action size-7 text-emerald-600"
-                  :title="
-                    compose(pin)
-                      ? t('docker.up')
-                      : t('scripts.item.runTitle', { command: pin.command })
-                  "
                   :aria-label="compose(pin) ? t('docker.up') : t('scripts.item.run')"
                   @click="start(pin)"
                   ><Play class="size-3.5"
@@ -238,7 +227,6 @@ async function save() {
                   variant="ghost"
                   size="icon"
                   class="card-action size-7 text-emerald-600"
-                  :title="t('docker.buildUp')"
                   :aria-label="t('docker.buildUp')"
                   @click="buildUp(pin)"
                   ><Hammer class="size-3.5"
