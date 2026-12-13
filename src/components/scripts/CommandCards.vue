@@ -2,8 +2,9 @@
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { VueDraggable } from "vue-draggable-plus";
-import { Play, StarOff, Pencil, Terminal, Hammer, RotateCw, Square } from "@lucide/vue";
+import { Play, Plus, StarOff, Pencil, Terminal, Hammer, RotateCw, Square } from "@lucide/vue";
 import Dialog from "@/components/common/ProjectDialog.vue";
+import AddCardDialog from "@/components/scripts/AddCardDialog.vue";
 import { toast } from "vue-sonner";
 import { ContextMenu, ContextMenuTrigger, ContextMenuItem } from "@/components/ui/context-menu";
 import { ContextMenuSeparator } from "reka-ui";
@@ -42,6 +43,7 @@ const props = defineProps<{ project: Project }>(),
   }),
   editing = ref<PinnedCommand>(),
   draft = ref<Appearance>({}),
+  addOpen = ref(false),
   opened = computed({
     get: () => !!editing.value,
     set(value: boolean) {
@@ -157,9 +159,11 @@ async function save() {
 </script>
 <template>
   <div class="px-6 pb-3">
+    <!-- draggable="article":只有常用命令卡片参与拖拽与排序计数,末尾的「增加」卡片不可拖动、
+         始终排在最后一张卡片之后(同一网格内,行满才换行) -->
     <VueDraggable
-      v-if="cards.length"
       v-model="cards"
+      draggable="article"
       :disabled="!!pendingOrder"
       :animation="160"
       :force-fallback="true"
@@ -270,6 +274,16 @@ async function save() {
           </ContextMenuContent>
         </ContextMenu>
       </article>
+      <!-- 末尾的「增加」卡片:新建命令,或从完整命令列表里挑选加入简化视图 -->
+      <button
+        type="button"
+        class="flex min-h-17 items-center justify-center gap-2 rounded-lg border border-dashed text-sm text-muted-foreground transition-colors hover:border-primary/40 hover:bg-accent/30 hover:text-foreground"
+        :title="t('pins.addCardHint')"
+        @click="addOpen = true"
+      >
+        <Plus class="size-4" />
+        {{ t("pins.addCard") }}
+      </button>
     </VueDraggable>
     <Dialog v-model:open="opened"
       ><DialogContent
@@ -313,5 +327,6 @@ async function save() {
         >
       </DialogContent></Dialog
     >
+    <AddCardDialog v-model:open="addOpen" :project="project" />
   </div>
 </template>

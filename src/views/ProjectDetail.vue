@@ -8,10 +8,11 @@ import {
   Bot,
   FolderSync,
   FolderTree,
-  LayoutGrid,
+  Layers,
   MessageCircleMore,
   Pencil,
   Radar,
+  Sparkles,
   Star,
   TriangleAlert,
   Waypoints,
@@ -32,7 +33,6 @@ import AiAssetsView from "@/components/project/AiAssetsView.vue";
 import SpringBootCard from "@/components/java/SpringBootCard.vue";
 import RelocateProjectDialog from "@/components/project/RelocateProjectDialog.vue";
 import ProjectNotifySettings from "@/components/project/ProjectNotifySettings.vue";
-import { Switch } from "@/components/ui/switch";
 import CommandCards from "@/components/scripts/CommandCards.vue";
 import CustomCommands from "@/components/scripts/CustomCommands.vue";
 import PackageScripts from "@/components/scripts/PackageScripts.vue";
@@ -52,7 +52,7 @@ const { t } = useI18n(),
   chatOpen = ref(false),
   pins = usePinsStore(),
   terminalPanel = ref<InstanceType<typeof TerminalPanel>>(),
-  commandViews = useLocalStorage<Record<string, boolean>>("repomeow.command-views", {}),
+  commandViews = useLocalStorage<Record<string, boolean>>("repomeow.command-views.v2", {}),
   chat = useChatStore(),
   pageActive = useProjectPageActive(),
   project = computed(() => {
@@ -60,24 +60,27 @@ const { t } = useI18n(),
     return Number.isFinite(id) ? store.getProjectById(id) : undefined;
   });
 
-const hasPins = computed(() => !!project.value && pins.pinsOf(project.value.id).length > 0),
-  showAll = computed({
-    get: () => !hasPins.value || !!commandViews.value[String(project.value?.id)],
-    set(value: boolean) {
-      if (project.value) {
-        commandViews.value[project.value.id] = value;
-      }
-    },
-  });
-// 空项目首次点星后仍停留在全部列表，允许连续添加。
-watch(
-  [() => project.value?.id, () => pins.loaded, hasPins],
-  ([id, loaded, anyPins]) => {
-    if (id && loaded && !anyPins) {
-      showAll.value = true;
+// 命令视图默认改为「简化」:旧键里的 true 有一部分来自「没有常用命令时强制全部」的旧逻辑,
+// 无法与用户主动选择区分,换新键让所有项目统一按新默认展示,并清掉旧键。
+try {
+  localStorage.removeItem("repomeow.command-views");
+} catch {
+  // localStorage 不可用时忽略:本次会话内仍按新默认展示
+}
+
+// 默认展示「简化」(常用命令卡片);没有常用命令时也停留在简化视图,
+// 由末尾的「增加」卡片引导新建命令或从完整命令列表里挑选。
+const showAll = computed({
+  get: () => !!commandViews.value[String(project.value?.id)],
+  set(value: boolean) {
+    if (project.value) {
+      commandViews.value[project.value.id] = value;
     }
   },
-  { immediate: true },
+});
+/** 「执行」按钮的提示:说明再次点击会切到哪个命令视图 */
+const viewToggleTitle = computed(() =>
+  showAll.value ? t("pins.switchToSimplified") : t("pins.switchToAll"),
 );
 
 // 选中项目进入详情页时刷新本地工作区状态(走后端 15s 缓存,大仓库不重复跑 git status;
@@ -215,6 +218,19 @@ const detailViews = useLocalStorage<Record<string, DetailView>>(
       }
     },
   });
+
+// --- 「执行」按钮:从 AI 切回执行视图;已在执行视图时再次点击切换「简化 / 全部」 ---
+function clickOverview() {
+  if (detailView.value !== "overview") {
+    detailView.value = "overview";
+    return;
+  }
+  showAll.value = !showAll.value;
+}
+/** 按钮提示:在 AI 视图时只说明切回执行,已在执行视图时提示再次点击会切到哪个命令视图 */
+const overviewTitle = computed(() =>
+  detailView.value === "overview" ? viewToggleTitle.value : t("projects.detail.viewOverview"),
+);
 
 // --- 收藏切换(收藏项目在列表中置顶) ---
 async function toggleFavorite() {
@@ -463,11 +479,12 @@ async function saveDesc() {
                   {{ t("git.graph.title") }}
                 </Button>
                 <div class="ml-auto flex items-center gap-3">
-                  <!-- 视图切换:执行(卡片网格)/ AI(全宽非卡片),固定在头部右下角 -->
+                  <!-- 视图切换:执行(卡片网格)/ AI(全宽非卡片),固定在头部右下角。
+                       「执行」已选中时再次点击,切换「简化 / 全部」命令视图(图标随之变化) -->
                   <div class="segmented-control view-toggle flex gap-1 rounded-lg bg-muted p-1">
                     <button
                       type="button"
-                      class="view-toggle-btn flex items-center gap-1.5 rounded-md px-3 py-1 text-sm transition-colors"
+                      class="view-toggle-btn group flex items-center gap-1.5 rounded-md px-3 py-1 text-sm transition-colors"
                       :class="
                         detailView === 'overview'
                           ? 'bg-background shadow-sm'
@@ -475,10 +492,53 @@ async function saveDesc() {
                       "
                       :data-active="detailView === 'overview' || undefined"
                       :aria-pressed="detailView === 'overview'"
-                      @click="detailView = 'overview'"
+                      :title="overviewTitle"
+                      @click="clickOverview"
                     >
-                      <LayoutGrid class="h-3.5 w-3.5" />
-                      {{ t("projects.detail.viewOverview") }}
+                      <!-- 图标与当前状态文字:切换时旧的上滑退出、新的从下方滑入(点击也有动画)。
+                           图标恒为当前视图的图标,与悬停时显示的当前状态一致 -->
+                      <span class="relative h-3.5 w-3.5 shrink-0 overflow-hidden">
+                        <Transition
+                          mode="out-in"
+                          enter-active-class="transition-transform duration-200 ease-out motion-reduce:transition-none"
+                          enter-from-class="translate-y-full"
+                          enter-to-class="translate-y-0"
+                          leave-active-class="transition-transform duration-150 ease-in motion-reduce:transition-none"
+                          leave-from-class="translate-y-0"
+                          leave-to-class="-translate-y-full"
+                        >
+                          <Layers v-if="showAll" class="absolute inset-0 h-3.5 w-3.5" />
+                          <Sparkles v-else class="absolute inset-0 h-3.5 w-3.5" />
+                        </Transition>
+                      </span>
+                      <!-- 文字上下滑动互换:默认「执行」,悬停时它向上滑出,
+                           当前状态(简化 / 全部)从下方滑入,提示这里可以切换 -->
+                      <span
+                        class="inline-grid justify-items-center overflow-hidden whitespace-nowrap"
+                      >
+                        <span
+                          class="col-start-1 row-start-1 translate-y-0 transition-transform duration-300 ease-out group-hover:-translate-y-full motion-reduce:transition-none"
+                          >{{ t("projects.detail.viewOverview") }}</span
+                        >
+                        <span
+                          aria-hidden="true"
+                          class="col-start-1 row-start-1 translate-y-full transition-transform duration-300 ease-out group-hover:translate-y-0 motion-reduce:transition-none"
+                        >
+                          <Transition
+                            mode="out-in"
+                            enter-active-class="transition-transform duration-200 ease-out motion-reduce:transition-none"
+                            enter-from-class="translate-y-full"
+                            enter-to-class="translate-y-0"
+                            leave-active-class="transition-transform duration-150 ease-in motion-reduce:transition-none"
+                            leave-from-class="translate-y-0"
+                            leave-to-class="-translate-y-full"
+                          >
+                            <span :key="showAll ? 'all' : 'simplified'" class="block">{{
+                              showAll ? t("pins.all") : t("pins.simplified")
+                            }}</span>
+                          </Transition>
+                        </span>
+                      </span>
                     </button>
                     <button
                       type="button"
@@ -504,14 +564,9 @@ async function saveDesc() {
                单纯 overflow 裁剪或 contain:paint 无法隔离 backdrop-filter 的背景采样。 -->
           <ScrollArea v-if="project.path_exists" class="min-h-0 flex-1 [clip-path:inset(0)]">
             <template v-if="detailView === 'overview'">
-              <div class="flex justify-end px-6 pt-3 pb-2">
-                <label class="flex items-center gap-2 text-xs text-muted-foreground"
-                  >{{ t("pins.showAll")
-                  }}<Switch v-model="showAll" :disabled="!hasPins" :aria-label="t('pins.showAll')"
-                /></label>
-              </div>
               <CommandCards
                 v-if="!showAll"
+                class="pt-3"
                 @select-terminal="terminalPanel?.selectTerminal($event)"
                 :key="project.id"
                 :project="worktreeProject ?? project"
@@ -519,7 +574,7 @@ async function saveDesc() {
               <!-- 卡片从顶部依次排布，未检测到对应命令的分组不占网格位置。 -->
               <div
                 v-else-if="pins.loaded"
-                class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,360px),1fr))] items-start gap-4 px-6 pb-6"
+                class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,360px),1fr))] items-start gap-4 px-6 pt-3 pb-6"
               >
                 <div class="min-w-0 [&:not(:has(>[data-slot=card]))]:hidden">
                   <PackageScripts :project="worktreeProject ?? project" />
