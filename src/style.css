@@ -91,6 +91,9 @@
   --sidebar-ring: oklch(0.708 0 0);
   --scrollbar-thumb: oklch(0.87 0 0);
   --scrollbar-thumb-hover: oklch(0.708 0 0);
+  /* 文件预览选区独立于 hover 用的 --accent,保证滑选文字清晰可见。 */
+  --file-selection: #93c5fd;
+  --file-selection-foreground: #172554;
   /* ===== 分段控件三态令牌(TZD-222)=====
      选中/未选中/悬停各一套,取值全部由本块已有令牌 color-mix()/var() 派生,不新增颜色字面量;
      规则见 src/styles/segmented-control.css,对比度断言见 src/styles/segmented-control.test.ts。
@@ -157,6 +160,8 @@
   --sidebar-ring: oklch(0.556 0 0);
   --scrollbar-thumb: oklch(1 0 0 / 20%);
   --scrollbar-thumb-hover: oklch(1 0 0 / 35%);
+  --file-selection: #1e40af;
+  --file-selection-foreground: #eff6ff;
   /* 分段控件三态令牌(TZD-222):派生口径与亮色一致,只换配比(16% primary + popover = #383838,
      悬停底 45% muted + popover = #1e1e1e,两者不同值 => 悬停不再与选中同貌) */
   --segmented-active-surface: color-mix(in srgb, var(--primary) 16%, var(--popover));
@@ -225,6 +230,8 @@
   --sidebar-ring: #19c8b9;
   --scrollbar-thumb: #d9cbae;
   --scrollbar-thumb-hover: #b8a684;
+  --file-selection: #99f6e4;
+  --file-selection-foreground: #134e4a;
   /* 分段控件三态令牌(TZD-222):island 亮原先未选中标签只有 2.52–2.94:1,
      这里用 --foreground 派生局部前景色(对 --muted 宿主底 5.82:1),不动全站 --muted-foreground(764 处在用)。
      选中底 18% primary + popover = #d4f1e6,深青 --accent-foreground #12695f 作 1px 描边环(对选中底 5.46:1) */
@@ -266,6 +273,8 @@
   --sidebar-ring: #22cfc0;
   --scrollbar-thumb: #554834;
   --scrollbar-thumb-hover: #6f5f47;
+  --file-selection: #0f766e;
+  --file-selection-foreground: #ecfdf5;
   /* 分段控件三态令牌(TZD-222):暗色同样用 --foreground 派生局部前景色(--muted 宿主底 9.51:1,
      修掉 ProjectDetail 4.21:1);选中底 14% primary + popover = #314033,
      描边环用 --accent-foreground #7fe8dc(对选中底 7.56:1) */
@@ -318,6 +327,8 @@
   --sidebar-ring: #29adff;
   --scrollbar-thumb: #8b8680;
   --scrollbar-thumb-hover: #5f574f;
+  --file-selection: #ffec27;
+  --file-selection-foreground: #1a1c2c;
   /* 分段控件三态令牌(TZD-222,pixel 4a):选中 = 卡片底 + 2px 硬边投影 + 加粗,不再用 accent 黄;
      未选中悬停仍保留 Palette Swap 黄(#ffec27)但文字改配 --accent-foreground(1.11 → 13.86:1)。
      --card 与 --popover 在 pixel 亮/暗同值,92% 混合只为满足「由 popover 派生」的令牌口径,取值仍是卡片底。 */
@@ -381,6 +392,8 @@
   --sidebar-ring: #29adff;
   --scrollbar-thumb: #333c57;
   --scrollbar-thumb-hover: #566c86;
+  --file-selection: #7e2553;
+  --file-selection-foreground: #fff1e8;
   --pixel-shadow: #000000;
   /* 分段控件三态令牌(TZD-222,pixel 4a):选中底 #1d2b53(--card)+ 硬边投影 + 加粗(文字 #f4f4f4 12.54:1,
      原 1.11:1);--card 与 --popover 暗色同值,对弹窗底 1.00 属已知可接受,靠投影与字重标示选中。
@@ -410,6 +423,13 @@
 @layer base {
   * {
     @apply border-border outline-ring/50;
+  }
+
+  /* Markdown 等原生文本选区;CodeMirror 的绘制选区在 cm-theme 中使用同一组令牌。 */
+  [data-file-preview]::selection,
+  [data-file-preview] ::selection {
+    background-color: var(--file-selection);
+    color: var(--file-selection-foreground);
   }
 
   /* ===== 文档层滚动锁(触屏手势防护,预防性加固)===== */

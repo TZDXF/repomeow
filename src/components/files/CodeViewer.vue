@@ -300,5 +300,5 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="host" class="min-h-0 min-w-0 flex-1 overflow-hidden" />
+  <div ref="host" data-file-preview class="min-h-0 min-w-0 flex-1 overflow-hidden" />
 </template>

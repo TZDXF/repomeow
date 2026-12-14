@@ -66,7 +66,7 @@ export const cmViewerTheme = EditorView.theme({
     padding: "0 6px",
   },
   ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
-    backgroundColor: "var(--color-accent)",
+    backgroundColor: "var(--file-selection)",
   },
   // 文件内查找高亮:普通匹配黄底,当前项橙底描边(VS Code 观感)
   ".cm-find-match": {

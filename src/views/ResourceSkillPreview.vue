@@ -770,6 +770,7 @@ onBeforeUnmount(() => {
           <div
             v-else-if="isMarkdown(selected.path)"
             ref="mdContainerRef"
+            data-file-preview
             class="mx-auto max-w-3xl p-4"
             @click="onMarkdownClick"
           >

@@ -649,7 +649,7 @@ onCliDataChanged(["file"], async () => {
           />
           <!-- md 内容未就位(残留文本来自非 md 文件)时短暂空白,防止上一个文件的文本被当 Markdown 渲染闪现 -->
           <div v-else-if="!mdRenderable" />
-          <div v-else class="p-6 text-sm" @click="onBodyClick">
+          <div v-else data-file-preview class="p-6 text-sm" @click="onBodyClick">
             <SafeMarkdown
               mode="static"
               :content="mdContent"

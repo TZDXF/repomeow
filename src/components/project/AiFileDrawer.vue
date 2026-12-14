@@ -461,7 +461,7 @@ function onMarkdownClick(e: MouseEvent) {
         />
       </div>
       <ScrollArea v-else :key="relPath ?? ''" class="min-h-0 flex-1">
-        <div ref="mdBody" class="px-6 py-4" @click="onMarkdownClick">
+        <div ref="mdBody" data-file-preview class="px-6 py-4" @click="onMarkdownClick">
           <SafeMarkdown
             mode="static"
             :content="displayContent"

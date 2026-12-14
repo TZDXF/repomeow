@@ -35,6 +35,9 @@
   --chart-5: #8b7046;
   --scrollbar-thumb: rgb(51 81 122 / 25%);
   --scrollbar-thumb-hover: rgb(51 81 122 / 45%);
+  /* 不透明的香槟金选区,避免磨砂背景继续稀释选区颜色。 */
+  --file-selection: #e4b863;
+  --file-selection-foreground: #3d2b12;
   /* Tab 激活态令牌(填充 / 文字 / 描边环 / 内高光):磨砂底上 accent 只有 14% 白,
      与未选中底几乎同价,激活项看不出来。填充以不透明的 --popover 为底再混主色,
      半透明混在磨砂背景上会被稀释;文字取主色与前景色的中间值,12px 标签约 5.3:1,
@@ -73,6 +76,8 @@
   --chart-5: #c7b087;
   --scrollbar-thumb: rgb(255 255 255 / 20%);
   --scrollbar-thumb-hover: rgb(255 255 255 / 35%);
+  --file-selection: #8a6425;
+  --file-selection-foreground: #fff7e0;
   --tab-active-surface: color-mix(in srgb, var(--primary) 32%, var(--popover));
   --tab-active-foreground: color-mix(in srgb, var(--primary) 35%, var(--foreground));
   --tab-active-ring: color-mix(in srgb, var(--primary) 70%, transparent);
