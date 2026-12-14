@@ -25,7 +25,8 @@ export const cmViewerTheme = EditorView.theme({
     padding: "16px 8px 48px 8px",
   },
   ".cm-gutters": {
-    backgroundColor: "transparent",
+    // 横向滚动时行号槽固定在左侧，必须有实底遮住下方代码，避免文字重叠。
+    backgroundColor: "var(--color-background)",
     color: "var(--color-muted-foreground)",
     border: "none",
     borderRight: "1px solid var(--color-border)",
