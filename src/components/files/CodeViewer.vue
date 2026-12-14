@@ -236,7 +236,11 @@ watch(
     findCursor = -1;
     view.dispatch({
       changes: { from: 0, to: view.state.doc.length, insert: text },
-      effects: setFindRanges.of({ ranges: [], current: -1 }),
+      effects: [
+        setFindRanges.of({ ranges: [], current: -1 }),
+        // 整体替换文档后从文件开头展示;滚动效果随本次事务测量,避免 CM 恢复旧文件的锚点
+        EditorView.scrollIntoView(0, { y: "start", x: "start", yMargin: 0, xMargin: 0 }),
+      ],
     });
   },
 );

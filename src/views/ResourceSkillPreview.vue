@@ -735,7 +735,7 @@ onBeforeUnmount(() => {
           </template>
         </ResourcePublicAudits>
 
-        <ScrollArea v-else class="min-h-0 flex-1">
+        <ScrollArea v-else :key="selected.path" class="min-h-0 flex-1">
           <!-- 文件内容(注意:这里不能再包一层无指令的 <template>,否则会被渲染成真实 DOM 节点导致内容不可见) -->
           <p
             v-if="loadingPath === selected.path"

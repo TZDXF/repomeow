@@ -623,7 +623,7 @@ onCliDataChanged(["file"], async () => {
         />
 
         <!-- 非代码分支(空态/错误/二进制/图片/MD 渲染):原生双向滚动容器 -->
-        <div v-if="!codeVisible" class="min-h-0 flex-1 overflow-auto">
+        <div v-if="!codeVisible" :key="selected ?? ''" class="min-h-0 flex-1 overflow-auto">
           <div
             v-if="!selected"
             class="flex h-full flex-col items-center justify-center gap-2 p-10 text-muted-foreground"

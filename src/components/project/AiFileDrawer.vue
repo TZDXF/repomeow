@@ -460,7 +460,7 @@ function onMarkdownClick(e: MouseEvent) {
           :editable="editing"
         />
       </div>
-      <ScrollArea v-else class="min-h-0 flex-1">
+      <ScrollArea v-else :key="relPath ?? ''" class="min-h-0 flex-1">
         <div ref="mdBody" class="px-6 py-4" @click="onMarkdownClick">
           <SafeMarkdown
             mode="static"
