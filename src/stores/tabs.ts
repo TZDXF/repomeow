@@ -74,6 +74,11 @@ export const useTabsStore = defineStore("title-tabs", () => {
     persist();
   }
 
+  function openProjects(ids: number[]) {
+    openProjectIds.value = [...new Set([...openProjectIds.value, ...ids.filter(Number.isFinite)])];
+    persist();
+  }
+
   /** 批量移除 tab,仅持久化和导航一次,避免中间路由重新打开已关闭的 tab。 */
   function closeTabs(ids: number[]): ResolvedTab | null {
     const closingIds = new Set(ids),
@@ -162,6 +167,7 @@ export const useTabsStore = defineStore("title-tabs", () => {
     openProjectIds,
     getProjectPath,
     openProject,
+    openProjects,
     closeTab,
     closeOtherTabs,
     closeAllTabs,

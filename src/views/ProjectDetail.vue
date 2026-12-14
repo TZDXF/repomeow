@@ -43,9 +43,11 @@ import { useProjectPageActive } from "@/composables/useProjectPageState";
 import { usePinsStore } from "@/stores/pins";
 import { useChatStore } from "@/stores/chat";
 import { useProjectsStore } from "@/stores/projects";
+import { useWorkbenchStore } from "@/stores/workbench";
 import type { Project } from "@/types";
 
-const { t } = useI18n(),
+const bench = useWorkbenchStore(),
+  { t } = useI18n(),
   route = useRoute(),
   router = useRouter(),
   store = useProjectsStore(),
@@ -60,6 +62,16 @@ const { t } = useI18n(),
     return Number.isFinite(id) ? store.getProjectById(id) : undefined;
   });
 
+watch(
+  () => [pageActive.value, bench.chatTarget, project.value?.id],
+  () => {
+    if (pageActive.value && bench.chatTarget === project.value?.id) {
+      chatOpen.value = true;
+      bench.chatTarget = null;
+    }
+  },
+  { immediate: true },
+);
 // 命令视图默认改为「简化」:旧键里的 true 有一部分来自「没有常用命令时强制全部」的旧逻辑,
 // 无法与用户主动选择区分,换新键让所有项目统一按新默认展示,并清掉旧键。
 try {

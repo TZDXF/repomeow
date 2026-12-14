@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useWorkbenchStore } from "@/stores/workbench";
 import { DropdownMenuContent } from "@/components/common/project-floating-content";
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
@@ -52,6 +53,7 @@ function optionLabel(option: OpenWithOption): string {
 async function openWith(option: OpenWithOption) {
   try {
     await openProjectWith(option, props.project.path);
+    useWorkbenchStore().visit(props.project.id);
   } catch (e) {
     toast.error(String(e));
   }

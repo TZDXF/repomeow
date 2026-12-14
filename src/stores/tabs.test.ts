@@ -54,6 +54,14 @@ describe("tabs store", () => {
     setActivePinia(createPinia());
   });
 
+  it("工作空间批量打开保留已有顺序，重复项不再创建标签页", async () => {
+    await setRoute("/");
+    const store = useTabsStore();
+    store.openProject(7);
+    store.openProjects([3, 7, 3, 2, Number.NaN]);
+    expect(store.openProjectIds).toEqual([7, 3, 2]);
+  });
+
   it("切换 tab 时恢复项目最后停留的子页和 query", async () => {
     await setRoute("/projects/1");
     const store = useTabsStore();

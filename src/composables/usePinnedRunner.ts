@@ -8,46 +8,42 @@ import type { PinnedCommand, Project } from "@/types";
 import { PIN_SESSION_KIND, composeCommand, type ComposeAction } from "@/lib/command-cards";
 
 export type { ComposeAction } from "@/lib/command-cards";
-export function usePinnedRunner(props: { project: Project }, onStarted?: (id: number) => void) {
-  const { t } = useI18n(),
-    settingsStore = useSettingsStore(),
-    terminalStore = useTerminalStore();
 
-  /** npm/自定义/javaBuild 命令:点行首 Play 按钮执行存好的命令(与详情页一致) */
-  async function runPinned(p: PinnedCommand) {
-    try {
-      // cwd 存的是相对项目根的目录(monorepo 子包),执行时用当前 project.path 拼接,迁移目录后仍可用
-      const cwd = p.cwd ? joinPath(props.project.path, p.cwd) : undefined,
-        // Spring Boot 标记命令注入项目选择的 JAVA_HOME(与详情页卡片同一解析逻辑)
-        javaHome =
-          p.kind === "javaBuild" ? resolveJavaHome(settingsStore, props.project.id) : undefined;
-      await terminalStore.run(props.project, p.command, {
-        cwd,
-        javaHome,
+/** 托盘、详情页与工作空间共用相同的命令解析和终端会话。 */
+export function useProjectCommandRunner() {
+  const settings = useSettingsStore(),
+    terminal = useTerminalStore();
+  return async (project: Project, p: PinnedCommand, action?: ComposeAction) => {
+    if (action) {
+      await terminal.run(project, composeCommand(p, action), { kind: "docker", label: p.label });
+    } else {
+      // 相对路径在运行时拼接，移动目录后仍有效。Spring Boot 命令按项目注入 JAVA_HOME。
+      await terminal.run(project, p.command, {
+        cwd: p.cwd ? joinPath(project.path, p.cwd) : undefined,
+        javaHome: p.kind === "javaBuild" ? resolveJavaHome(settings, project.id) : undefined,
         kind: PIN_SESSION_KIND[p.kind],
         label: p.label,
       });
-      if (terminalStore.activeId !== null) {
-        onStarted?.(terminalStore.activeId);
-      }
-      toast.success(t("pins.started", { name: p.label }));
-    } catch (e) {
-      toast.error(String(e));
     }
-  }
-
-  /** compose 条目执行指定动作(command 为基础前缀,在此拼接动作与服务名) */
-  async function runCompose(p: PinnedCommand, action: ComposeAction) {
-    const command = composeCommand(p, action);
+    return terminal.activeId;
+  };
+}
+export function usePinnedRunner(props: { project: Project }, onStarted?: (id: number) => void) {
+  const { t } = useI18n(),
+    start = useProjectCommandRunner();
+  async function run(p: PinnedCommand, action?: ComposeAction) {
     try {
-      await terminalStore.run(props.project, command, { kind: "docker", label: p.label });
-      if (terminalStore.activeId !== null) {
-        onStarted?.(terminalStore.activeId);
+      const id = await start(props.project, p, action);
+      if (id !== null) {
+        onStarted?.(id);
       }
       toast.success(t("pins.started", { name: p.label }));
     } catch (e) {
       toast.error(String(e));
     }
   }
-  return { runPinned, runCompose };
+  return {
+    runPinned: (p: PinnedCommand) => run(p),
+    runCompose: (p: PinnedCommand, action: ComposeAction) => run(p, action),
+  };
 }

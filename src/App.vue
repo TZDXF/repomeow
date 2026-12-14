@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from "vue";
+import { defineAsyncComponent, watch, onMounted, onUnmounted } from "vue";
+import { useEventListener } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -21,6 +22,7 @@ import { useProjectsStore } from "@/stores/projects";
 import { useSettingsStore } from "@/stores/settings";
 import { useTagsStore } from "@/stores/tags";
 import { useUpdateStore } from "@/stores/update";
+import { useWorkbenchStore } from "@/stores/workbench";
 import { useWikiStore } from "@/stores/wiki";
 import { useProjectOverviewStore } from "@/stores/project-overview";
 import { useProjectAssetsStore } from "@/stores/project-assets";
@@ -31,7 +33,11 @@ import type {
   ReportGeneratedPayload,
 } from "@/types";
 
-const router = useRouter(),
+const ProjectLauncher = defineAsyncComponent(
+    () => import("@/components/project/ProjectLauncher.vue"),
+  ),
+  bench = useWorkbenchStore(),
+  router = useRouter(),
   { t } = useI18n(),
   store = useProjectsStore(),
   pinsStore = usePinsStore(),
@@ -87,6 +93,38 @@ let stopHourlyUpdateCheck: (() => void) | undefined,
   unlistenBackgroundTasks: UnlistenFn | undefined,
   unlistenConflictResolution: UnlistenFn | undefined;
 
+if (!isTrayPopup) {
+  useEventListener(
+    window,
+    "keydown",
+    (e: KeyboardEvent) => {
+      if (
+        e.isComposing ||
+        e.altKey ||
+        e.shiftKey ||
+        !(e.ctrlKey || e.metaKey) ||
+        e.key.toLowerCase() !== "k"
+      ) {
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) {
+        bench.launcher = !bench.launcher;
+      }
+    },
+    { capture: true },
+  );
+  watch(
+    () => router.currentRoute.value.path,
+    () => {
+      const route = router.currentRoute.value;
+      if (route.path.startsWith("/projects/") && store.getProjectById(Number(route.params.id))) {
+        bench.visit(Number(route.params.id));
+      }
+    },
+  );
+}
 onMounted(async () => {
   // 托盘弹窗窗口已开 OS 级透明,body 不再刷底色,让玻璃皮肤能透出桌面
   if (isTrayPopup) {
@@ -248,6 +286,7 @@ onUnmounted(() => {
       <WorkspaceRouterView />
     </div>
   </main>
+  <ProjectLauncher v-if="!isTrayPopup && bench.launcher" />
   <Toaster position="bottom-right" />
   <BatchProgressFloat v-if="!isTrayPopup" />
 </template>

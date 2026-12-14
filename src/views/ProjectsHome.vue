@@ -1,226 +1,347 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, defineAsyncComponent, ref, watch, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
-import { watchDebounced } from "@vueuse/core";
-import { ArrowDownUp, LayoutGrid, List, Plus, Search, Settings2, Tags, X } from "@lucide/vue";
+import { useRouter } from "vue-router";
+import { useElementSize, useLocalStorage } from "@vueuse/core";
+import {
+  Layers,
+  ArrowDownUp,
+  BookmarkPlus,
+  ChevronDown,
+  ChevronRight,
+  Clock3,
+  FolderGit2,
+  LayoutGrid,
+  List,
+  PanelLeft,
+  Plus,
+  RefreshCw,
+  Search,
+  Table2,
+  X,
+} from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import AddProjectDialog from "@/components/project/AddProjectDialog.vue";
+import ProjectGitSummary from "@/components/project/ProjectGitSummary.vue";
 import ProjectCard from "@/components/project/ProjectCard.vue";
 import ProjectTable from "@/components/project/ProjectTable.vue";
-import TagCheckList from "@/components/tags/TagCheckList.vue";
-import TagManager from "@/components/tags/TagManager.vue";
-import { compareFavorited } from "@/lib/favorites";
+import ProjectCompact from "@/components/project/ProjectCompact.vue";
+import ProjectSidebar from "@/components/project/ProjectSidebar.vue";
+import WorkspaceEditor from "@/components/project/WorkspaceEditor.vue";
+import { useProjectLibrary } from "@/composables/useProjectLibrary";
+import { useWorkbenchStore } from "@/stores/workbench";
+import { useSettingsStore, type ProjectsSortKey } from "@/stores/settings";
 import { useProjectsStore } from "@/stores/projects";
-import { useSettingsStore, type ProjectsSortKey, type ProjectsViewMode } from "@/stores/settings";
-import { useTagsStore } from "@/stores/tags";
+import { formatRelativeTime } from "@/lib/format";
+import { isMacOS } from "@/lib/platform";
 
-const { t } = useI18n(),
-  store = useProjectsStore(),
-  tagsStore = useTagsStore(),
+const WorkspaceActions = defineAsyncComponent(
+    () => import("@/components/project/WorkspaceActions.vue"),
+  ),
+  batch = ref<number[]>([]),
+  batchProjects = computed(() => batch.value.flatMap((id) => store.getProjectById(id) ?? [])),
+  recentRow = ref<HTMLElement>(),
+  { width } = useElementSize(recentRow),
+  recentLimit = computed(() => Math.max(1, Math.min(6, Math.floor((width.value + 12) / 192)))),
+  { t } = useI18n(),
+  router = useRouter(),
+  bench = useWorkbenchStore(),
   settings = useSettingsStore(),
-  // 搜索(防抖)
-  searchInput = ref(store.query),
-  searchInputRef = ref<InstanceType<typeof Input> | null>(null);
-watchDebounced(searchInput, (value) => store.setQuery(value), { debounce: 250 });
-
-function clearSearch() {
-  searchInput.value = "";
-  searchInputRef.value?.$el.focus();
-}
-
-// 视图模式与排序方式持久化到 settings store
-const viewMode = computed<ProjectsViewMode>({
-    get: () => settings.projectsViewMode,
-    set: (v) => settings.setProjectsViewMode(v),
-  }),
-  sortKey = computed<ProjectsSortKey>({
-    get: () => settings.projectsSortKey,
-    set: (v) => settings.setProjectsSortKey(v),
-  }),
-  SORT_LABELS: Record<ProjectsSortKey, string> = {
-    name: t("projects.home.sortByName"),
-    updated: t("projects.home.sortByUpdated"),
-    created: t("projects.home.sortByCreated"),
+  store = useProjectsStore(),
+  library = useProjectLibrary(),
+  { scope, tagList, results, recent, filtered, select, now } = library,
+  sidebar = useLocalStorage("repomeow:home-sidebar", true),
+  expanded = useLocalStorage("repomeow:home-recent", true),
+  saving = ref(false),
+  checking = ref(false),
+  cursor = ref(-1),
+  search = ref<HTMLInputElement>(),
+  modes = [
+    ["compact", List, "workbench.compact"],
+    ["grid", LayoutGrid, "projects.home.viewGrid"],
+    ["table", Table2, "projects.home.viewTable"],
+  ] as const,
+  sorts: Record<ProjectsSortKey, string> = {
+    name: "projects.home.sortByName",
+    updated: "projects.home.sortByUpdated",
+    created: "projects.home.sortByCreated",
+    recent: "workbench.recent",
+    frequency: "workbench.frequency",
   },
-  selectedTags = computed(() => tagsStore.tags.filter((t) => store.selectedTagIds.includes(t.id))),
-  sortedProjects = computed(() => {
-    const list = [...store.projects];
-    // 收藏项目无条件置顶(组内按收藏时间倒序),其余按当前排序键排列
-    switch (sortKey.value) {
-      case "updated":
-        // 以 git 最新提交时间衡量「最近更新」;非 git 仓库或状态未加载时回退到信息更新时间
-        return list.sort(
-          (a, b) =>
-            compareFavorited(a, b) ||
-            (b.git?.last_commit_at ?? b.updated_at) - (a.git?.last_commit_at ?? a.updated_at),
-        );
-      case "created":
-        return list.sort((a, b) => compareFavorited(a, b) || b.created_at - a.created_at);
-      default:
-        return list.sort(
-          (a, b) => compareFavorited(a, b) || a.name.localeCompare(b.name, "zh-Hans-CN"),
-        );
+  sortKey = computed({
+    get: () => settings.projectsSortKey,
+    set: (key: ProjectsSortKey) => settings.setProjectsSortKey(key),
+  }),
+  chips = computed(() => [
+    ...bench.filters.tags.map((id) => ({
+      id: `tag-${id}`,
+      label: tagList.value.find((tag) => tag.id === id)?.name ?? `#${id}`,
+      remove: () => (bench.filters.tags = bench.filters.tags.filter((v) => v !== id)),
+    })),
+    ...bench.filters.statuses.map((key) => ({
+      id: key,
+      label: t(`workbench.${key}`),
+      remove: () => (bench.filters.statuses = bench.filters.statuses.filter((v) => v !== key)),
+    })),
+  ]);
+watch(
+  () => bench.filters,
+  () => {
+    cursor.value = -1;
+    document
+      .querySelector('[data-project-list] [data-slot="scroll-area-viewport"]')
+      ?.scrollTo(0, 0);
+  },
+  { deep: true },
+);
+function key(e: KeyboardEvent) {
+  if (e.isComposing || e.target !== search.value) {
+    return;
+  }
+  if (e.key === "Escape") {
+    bench.filters.query = "";
+    cursor.value = -1;
+    return;
+  }
+  const n = results.value.length;
+  if (!n) {
+    return;
+  }
+  if (e.key === "Enter") {
+    e.preventDefault();
+    const p = results.value[Math.max(cursor.value, 0)];
+    if (p) {
+      void router.push(`/projects/${p.id}`);
     }
-  });
+    return;
+  }
+  if ((e.key === "ArrowDown" || e.key === "ArrowUp") && settings.projectsViewMode === "compact") {
+    e.preventDefault();
+    const start = cursor.value < 0 && e.key === "ArrowUp" ? 0 : cursor.value;
+    cursor.value = (start + (e.key === "ArrowUp" ? -1 : 1) + n) % n;
+    void nextTick(() =>
+      document
+        .querySelector(`[data-project-row="${cursor.value}"]`)
+        ?.scrollIntoView({ block: "nearest" }),
+    );
+  }
+}
+async function refresh() {
+  checking.value = true;
+  const queue = results.value.filter((p) => p.path_exists);
+  try {
+    await Promise.all(
+      Array.from({ length: 4 }, async () => {
+        let p;
+        while ((p = queue.pop())) {
+          await store.refreshGitStatus(p);
+        }
+      }),
+    );
+  } finally {
+    checking.value = false;
+  }
+}
 </script>
-
 <template>
-  <div class="flex h-full flex-col">
-    <header class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-2 border-b px-4 py-2.5">
-      <div class="relative w-64 max-w-full">
-        <Search
-          class="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-        />
-        <Input
-          ref="searchInputRef"
-          v-model="searchInput"
-          :placeholder="t('projects.home.searchPlaceholder')"
-          class="h-8 pl-8 pr-8 text-sm"
-        />
+  <div class="flex h-full">
+    <ProjectSidebar v-if="sidebar" :library="library" />
+    <div class="flex min-w-0 flex-1 flex-col">
+      <header class="flex items-center gap-2 border-b px-4 py-3">
         <Button
-          v-if="searchInput"
-          type="button"
           variant="ghost"
           size="icon"
-          class="absolute right-1 top-1/2 h-6 w-6 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-          :aria-label="t('projects.home.clearSearch')"
-          :title="t('projects.home.clearSearch')"
-          @mousedown.prevent
-          @click="clearSearch"
+          :title="t('workbench.sidebar')"
+          :aria-pressed="sidebar"
+          @click="sidebar = !sidebar"
+          ><PanelLeft
+        /></Button>
+        <div
+          class="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md border bg-background px-3 focus-within:ring-1 focus-within:ring-ring"
         >
-          <X class="h-3.5 w-3.5" />
-        </Button>
-      </div>
-      <div class="flex flex-wrap items-center gap-1.5">
-        <DropdownMenu>
-          <DropdownMenuTrigger as-child>
-            <Button variant="outline" size="sm" class="h-8 gap-1.5">
-              <Tags class="h-3.5 w-3.5" />
-              {{ t("projects.home.filterTags") }}
-              <span
-                v-if="store.selectedTagIds.length"
-                class="rounded-full bg-primary px-1.5 text-[11px] leading-4 text-primary-foreground"
-              >
-                {{ store.selectedTagIds.length }}
-              </span>
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="start" class="w-52">
-            <TagCheckList
-              :tags="tagsStore.tags"
-              :checked-ids="store.selectedTagIds"
-              @toggle="store.toggleTagFilter"
-            />
-            <template v-if="store.selectedTagIds.length">
-              <DropdownMenuSeparator />
-              <DropdownMenuItem class="gap-2 text-xs" @click="store.clearTagFilters()">
-                <X class="h-3.5 w-3.5" />
-                {{ t("projects.home.clearFilter") }}
-              </DropdownMenuItem>
-            </template>
-            <DropdownMenuSeparator />
-            <TagManager @refresh-projects="store.fetchProjects()">
-              <Button variant="ghost" size="sm" class="h-7 w-full justify-start gap-2 px-2 text-xs">
-                <Settings2 class="h-3.5 w-3.5" />
-                {{ t("tags.picker.manage") }}
-              </Button>
-            </TagManager>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <button
-          v-for="tag in selectedTags"
-          :key="tag.id"
-          type="button"
-          class="flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-opacity hover:opacity-80"
-          :style="{ backgroundColor: tag.color, borderColor: tag.color, color: '#fff' }"
-          :title="t('projects.home.removeFilterTag', { name: tag.name })"
-          @click="store.toggleTagFilter(tag.id)"
-        >
-          {{ tag.name }}
-          <X class="h-2.5 w-2.5" />
-        </button>
-      </div>
-      <div class="ml-auto flex items-center gap-2">
-        <DropdownMenu>
-          <DropdownMenuTrigger as-child>
-            <Button variant="outline" size="sm" class="h-8 gap-1.5">
-              <ArrowDownUp class="h-3.5 w-3.5" />
-              {{ SORT_LABELS[sortKey] }}
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuRadioGroup v-model="sortKey">
-              <DropdownMenuRadioItem value="name">{{
-                t("projects.home.sortByName")
-              }}</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="updated">{{
-                t("projects.home.sortByUpdated")
-              }}</DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="created">{{
-                t("projects.home.sortByCreated")
-              }}</DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-        <div class="segmented-control flex items-center rounded-md border p-0.5">
-          <Button
-            variant="ghost"
-            size="icon"
-            class="h-7 w-7"
-            :class="viewMode === 'grid' && 'bg-accent'"
-            :aria-pressed="viewMode === 'grid'"
-            :title="t('projects.home.viewGrid')"
-            @click="viewMode = 'grid'"
+          <Search class="size-4 shrink-0 text-muted-foreground" />
+          <input
+            ref="search"
+            v-model="bench.filters.query"
+            class="min-w-0 flex-1 bg-transparent text-sm outline-none"
+            :placeholder="t('workbench.search')"
+            :title="t('workbench.help')"
+            :aria-label="t('workbench.search')"
+            @keydown="key"
+          />
+          <button
+            v-if="bench.filters.query"
+            :title="t('projects.home.clearSearch')"
+            @click="
+              bench.filters.query = '';
+              search?.focus();
+            "
           >
-            <LayoutGrid class="h-3.5 w-3.5" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            class="h-7 w-7"
-            :class="viewMode === 'table' && 'bg-accent'"
-            :aria-pressed="viewMode === 'table'"
-            :title="t('projects.home.viewTable')"
-            @click="viewMode = 'table'"
+            <X class="size-4" />
+          </button>
+          <button
+            class="shrink-0 rounded border bg-muted/50 px-1.5 py-0.5 text-xs text-muted-foreground hover:text-foreground"
+            :title="t('workbench.launch')"
+            @click="bench.launcher = true"
           >
-            <List class="h-3.5 w-3.5" />
-          </Button>
+            {{ isMacOS() ? "⌘ K" : "Ctrl K" }}
+          </button>
         </div>
-        <AddProjectDialog>
-          <Button size="sm" class="h-8 gap-1.5">
-            <Plus class="h-4 w-4" />
-            {{ t("projects.home.addProject") }}
-          </Button>
-        </AddProjectDialog>
-      </div>
-    </header>
-
-    <ScrollArea class="min-h-0 flex-1">
-      <div
-        v-if="viewMode === 'grid'"
-        class="grid gap-3 p-4 [grid-template-columns:repeat(auto-fill,minmax(280px,1fr))]"
-      >
-        <ProjectCard v-for="p in sortedProjects" :key="p.id" :project="p" />
-      </div>
-      <ProjectTable v-else :projects="sortedProjects" />
-      <p v-if="!sortedProjects.length" class="py-16 text-center text-sm text-muted-foreground">
-        {{
-          store.query || store.selectedTagIds.length
-            ? t("projects.home.emptyFiltered")
-            : t("projects.home.emptyAll")
-        }}
-      </p>
-    </ScrollArea>
+        <AddProjectDialog
+          ><Button size="sm"><Plus />{{ t("projects.home.addProject") }}</Button></AddProjectDialog
+        >
+      </header>
+      <ScrollArea data-project-list class="min-h-0 flex-1">
+        <section v-if="!filtered && recent.length" class="border-b px-5 py-4">
+          <div class="flex items-center justify-between">
+            <button
+              class="flex items-center gap-2 text-sm font-medium"
+              @click="expanded = !expanded"
+            >
+              <Clock3 class="size-4 text-muted-foreground" />{{ t("workbench.recent")
+              }}<component :is="expanded ? ChevronDown : ChevronRight" class="size-3.5" /></button
+            ><button
+              class="text-xs text-muted-foreground hover:text-foreground"
+              @click="select('recent')"
+            >
+              {{ t("workbench.seeAll") }} →
+            </button>
+          </div>
+          <div v-if="expanded" ref="recentRow" class="mt-3 flex gap-3">
+            <button
+              v-for="p in recent.slice(0, recentLimit)"
+              :key="p.id"
+              class="h-24 min-w-0 flex-1 max-w-72 rounded-lg border bg-card p-3 text-left hover:border-primary/50 hover:bg-accent/40"
+              :title="p.path"
+              draggable="true"
+              @dragstart="
+                $event.dataTransfer?.setData('application/x-repomeow-project', String(p.id))
+              "
+              @click="router.push(`/projects/${p.id}`)"
+            >
+              <span class="flex items-center gap-2 text-sm font-medium"
+                ><FolderGit2 class="size-4 shrink-0 text-primary" /><span class="truncate">{{
+                  p.name
+                }}</span></span
+              ><span dir="rtl" class="mt-1 block truncate text-left text-xs text-muted-foreground"
+                ><bdi dir="ltr">{{ p.path }}</bdi></span
+              ><span class="mt-2 flex justify-between gap-2 text-xs text-muted-foreground"
+                ><span class="flex min-w-0 items-center gap-1"
+                  ><span class="truncate">{{ p.git?.branch }}</span
+                  ><ProjectGitSummary :git="p.git" /></span
+                ><span class="shrink-0">{{
+                  formatRelativeTime(bench.visits[p.id]!.at / 1000, now.getTime() / 1000)
+                }}</span></span
+              >
+            </button>
+          </div>
+        </section>
+        <div class="flex flex-wrap items-center gap-2 px-5 py-3">
+          <h2 class="max-w-60 truncate text-sm font-semibold" :title="scope?.name">
+            {{ scope?.name ?? t("workbench.results") }}
+          </h2>
+          <span class="text-xs tabular-nums text-muted-foreground">{{ results.length }}</span>
+          <button
+            v-for="chip in chips"
+            :key="chip.id"
+            class="flex items-center gap-1 rounded-md bg-muted px-2 py-1 text-xs"
+            @click="chip.remove"
+          >
+            <span class="max-w-36 truncate">{{ chip.label }}</span
+            ><X class="size-3" />
+          </button>
+          <template v-if="filtered"
+            ><button
+              class="text-xs text-muted-foreground hover:text-foreground"
+              @click="select('all')"
+            >
+              {{ t("projects.home.clearFilter") }}</button
+            ><Button
+              size="icon-sm"
+              variant="ghost"
+              :title="t('workbench.save')"
+              @click="saving = true"
+              ><BookmarkPlus /></Button
+          ></template>
+          <div class="ml-auto flex items-center gap-1">
+            <Button
+              v-if="filtered && results.length"
+              size="icon-sm"
+              variant="ghost"
+              :title="t('workbench.batch')"
+              @click="batch = results.map((p) => p.id)"
+              ><Layers
+            /></Button>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              :disabled="checking || !results.length"
+              :title="t('workbench.refresh')"
+              @click="refresh"
+              ><RefreshCw :class="checking && 'animate-spin'"
+            /></Button>
+            <DropdownMenu v-if="bench.filters.scope !== 'recent'"
+              ><DropdownMenuTrigger as-child
+                ><Button variant="ghost" size="sm"
+                  ><ArrowDownUp />{{ t(sorts[sortKey]) }}</Button
+                ></DropdownMenuTrigger
+              ><DropdownMenuContent align="end"
+                ><DropdownMenuRadioGroup v-model="sortKey"
+                  ><DropdownMenuRadioItem v-for="(label, id) in sorts" :key="id" :value="id">{{
+                    t(label)
+                  }}</DropdownMenuRadioItem></DropdownMenuRadioGroup
+                ></DropdownMenuContent
+              ></DropdownMenu
+            >
+            <div class="segmented-control flex rounded-md border p-0.5">
+              <Button
+                v-for="[mode, icon, label] in modes"
+                :key="mode"
+                variant="ghost"
+                size="icon"
+                class="size-7"
+                :aria-pressed="settings.projectsViewMode === mode"
+                :class="settings.projectsViewMode === mode && 'bg-accent'"
+                :title="t(label)"
+                @click="settings.setProjectsViewMode(mode)"
+                ><component :is="icon"
+              /></Button>
+            </div>
+          </div>
+        </div>
+        <div
+          v-if="settings.projectsViewMode === 'grid'"
+          class="grid gap-3 px-4 pb-4 [grid-template-columns:repeat(auto-fill,minmax(280px,1fr))]"
+        >
+          <ProjectCard
+            v-for="p in results"
+            :key="p.id"
+            :project="p"
+            draggable="true"
+            @dragstart="
+              $event.dataTransfer?.setData('application/x-repomeow-project', String(p.id))
+            "
+          />
+        </div>
+        <ProjectTable v-else-if="settings.projectsViewMode === 'table'" :projects="results" />
+        <ProjectCompact v-else :library="library" :active="cursor" />
+        <p
+          v-if="!results.length && !store.loading"
+          class="py-16 text-center text-sm text-muted-foreground"
+        >
+          {{ t(filtered ? "projects.home.emptyFiltered" : "projects.home.emptyAll") }}
+        </p>
+      </ScrollArea>
+    </div>
+    <WorkspaceActions v-if="batchProjects.length" :projects="batchProjects" @close="batch = []" />
+    <WorkspaceEditor v-if="saving" save-filter @close="saving = false" />
   </div>
 </template>

@@ -1,3 +1,4 @@
+import { workbenchRoot } from "./workbench";
 import { ref } from "vue";
 import { defineStore } from "pinia";
 import { emit } from "@tauri-apps/api/event";
@@ -18,8 +19,8 @@ export type ThemeMode = "system" | "light" | "dark";
 export type ThemeSkin = "default" | "island" | "pixel" | "glassmorphism";
 export type MdTheme = "default" | "github" | "notion" | "serif";
 export type Language = SupportedLocale;
-export type ProjectsViewMode = "grid" | "table";
-export type ProjectsSortKey = "name" | "updated" | "created";
+export type ProjectsViewMode = "compact" | "grid" | "table";
+export type ProjectsSortKey = "name" | "updated" | "created" | "recent" | "frequency";
 /** 关闭主窗口行为:tray = 最小化到系统托盘,exit = 直接退出 */
 export type CloseAction = "tray" | "exit";
 /** 执行命令的终端(仅 Windows 生效;该键同时被 Rust 侧 spawn_terminal 经 read_setting_string 读取) */
@@ -70,8 +71,8 @@ export const useSettingsStore = defineStore("settings", () => {
     openWithOrder = ref<OpenWithId[]>(normalizeOpenWithOrder([], customOpenWith.value)),
     /** AI 调用并发上限(1-5),适用于批量生成报告等所有 AI 请求场景 */
     aiConcurrency = ref(2),
-    /** 项目列表视图模式(grid / table) */
-    projectsViewMode = ref<ProjectsViewMode>("grid"),
+    /** 项目列表视图模式(compact / grid / table) */
+    projectsViewMode = ref<ProjectsViewMode>("compact"),
     /** 项目列表排序方式 */
     projectsSortKey = ref<ProjectsSortKey>("name"),
     /** 启动时自动检查更新 */
@@ -372,7 +373,8 @@ export const useSettingsStore = defineStore("settings", () => {
   }
 
   async function doInit() {
-    fileStore = await load(await join(await cmd<string>("get_app_data_dir"), STORE_FILE), {
+    workbenchRoot.value = await cmd<string>("get_app_data_dir");
+    fileStore = await load(await join(workbenchRoot.value, STORE_FILE), {
       defaults: {
         theme: "system",
         themeSkin: "default",
@@ -381,7 +383,7 @@ export const useSettingsStore = defineStore("settings", () => {
         defaultOpenWith: "explorer",
         customOpenWith: "[]",
         aiConcurrency: "2",
-        projectsViewMode: "grid",
+        projectsViewMode: "compact",
         projectsSortKey: "name",
         autoCheckUpdate: "true",
         wikiAutoUpdate: "false",
@@ -436,14 +438,20 @@ export const useSettingsStore = defineStore("settings", () => {
         aiConcurrency.value = Math.min(5, Math.max(1, n));
       }
     }
-    // 视图模式:白名单校验,非法值回退 grid
+    // 视图模式:白名单校验,非法值回退 compact
     const savedViewMode = await fileStore.get<ProjectsViewMode>("projectsViewMode");
-    if (savedViewMode === "grid" || savedViewMode === "table") {
+    if (savedViewMode === "compact" || savedViewMode === "grid" || savedViewMode === "table") {
       projectsViewMode.value = savedViewMode;
     }
     // 排序键:白名单校验,非法值回退 name
     const savedSortKey = await fileStore.get<ProjectsSortKey>("projectsSortKey");
-    if (savedSortKey === "name" || savedSortKey === "updated" || savedSortKey === "created") {
+    if (
+      savedSortKey === "recent" ||
+      savedSortKey === "frequency" ||
+      savedSortKey === "name" ||
+      savedSortKey === "updated" ||
+      savedSortKey === "created"
+    ) {
       projectsSortKey.value = savedSortKey;
     }
     // 自动检查更新:存为字符串 "true"/"false",非法值回退 true
@@ -629,7 +637,7 @@ export const useSettingsStore = defineStore("settings", () => {
   }
 
   async function setProjectsViewMode(value: ProjectsViewMode) {
-    if (value !== "grid" && value !== "table") {
+    if (value !== "compact" && value !== "grid" && value !== "table") {
       return;
     }
     projectsViewMode.value = value;
@@ -637,7 +645,13 @@ export const useSettingsStore = defineStore("settings", () => {
   }
 
   async function setProjectsSortKey(value: ProjectsSortKey) {
-    if (value !== "name" && value !== "updated" && value !== "created") {
+    if (
+      value !== "recent" &&
+      value !== "frequency" &&
+      value !== "name" &&
+      value !== "updated" &&
+      value !== "created"
+    ) {
       return;
     }
     projectsSortKey.value = value;

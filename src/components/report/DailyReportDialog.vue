@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import Dialog from "@/components/common/ProjectDialog.vue";
-import { computed, ref, shallowRef, watch } from "vue";
+import { computed, onMounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import { Loader2, Sparkles } from "@lucide/vue";
@@ -46,7 +46,11 @@ const AUTHOR_OPTIONS: { value: ReportAuthorMode; labelKey: string }[] = [
     { value: "custom", labelKey: "report.authorCustom" },
   ],
   { t } = useI18n(),
-  props = defineProps<{ presetProjectId?: number; tagFilterMode?: TagFilterMode }>(),
+  props = defineProps<{
+    presetProjectId?: number;
+    initialProjectIds?: number[];
+    tagFilterMode?: TagFilterMode;
+  }>(),
   open = defineModel<boolean>("open", { required: true }),
   store = useProjectsStore(),
   settings = useSettingsStore(),
@@ -188,7 +192,13 @@ const workWeekRanges = ref<WorkWeekRanges | null>(null),
   });
 
 // 每次打开重置为初始状态
-watch(open, (v) => {
+watch(open, resetReport);
+onMounted(() => {
+  if (open.value) {
+    resetReport(true);
+  }
+});
+function resetReport(v: boolean) {
   if (!v) {
     return;
   }
@@ -207,13 +217,19 @@ watch(open, (v) => {
   void cmd<WorkWeekRanges>("get_work_week_ranges")
     .then((r) => (workWeekRanges.value = r))
     .catch(() => {});
-  selectedIds.value = props.presetProjectId != null ? [props.presetProjectId] : [];
+  const hadSelection = effectiveProjectIds.value.length > 0;
+  selectedIds.value =
+    props.presetProjectId != null ? [props.presetProjectId] : [...(props.initialProjectIds ?? [])];
+  // 工作台首次预选会触发下方的监听器，避免重复读取整组仓库。
+  if (!hadSelection && props.initialProjectIds?.length) {
+    return;
+  }
   // 锁定单项目时 selectedIds 可能与上次相同而不触发上面的 watch,这里显式解析一次
   selfNames.value = {};
   void resolveSelfNames(effectiveProjectIds.value);
   // 同理:各筛选值均未变时自动加载 watch 不触发,显式拉一次提交记录
   void loadCommits();
-});
+}
 
 const loadingCommits = ref(false);
 /** 筛选快速变化时防止旧请求覆盖新结果 */

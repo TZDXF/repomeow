@@ -1,3 +1,4 @@
+import { useWorkbenchStore } from "@/stores/workbench";
 import { defineStore } from "pinia";
 import { ref, onScopeDispose } from "vue";
 
@@ -146,6 +147,7 @@ export const useTerminalStore = defineStore("terminal", () => {
   ): Promise<void> {
     await init();
     const info = await syncSessionCommand(() => runCommandSession(project, command, opts));
+    useWorkbenchStore().visit(project.id);
     activeId.value = info.id;
     open.value = true;
   }
@@ -154,6 +156,7 @@ export const useTerminalStore = defineStore("terminal", () => {
   async function create(project: Project, shell?: TerminalKind) {
     await init();
     const info = await syncSessionCommand(() => createShellSession(project, shell));
+    useWorkbenchStore().visit(project.id);
     activeId.value = info.id;
     open.value = true;
   }

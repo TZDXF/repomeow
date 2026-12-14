@@ -75,6 +75,7 @@
     "katex": "^0.19.1",
     "nanoid": "^6.0.1",
     "pinia": "^4.0.3",
+    "pinyin-pro": "^3.29.5",
     "reka-ui": "^2.10.4",
     "shiki": "^4.4.3",
     "tailwind-merge": "^3.7.0",

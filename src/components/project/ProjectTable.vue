@@ -34,6 +34,8 @@ function open(id: number) {
         v-for="p in projects"
         :key="p.id"
         class="group cursor-pointer border-b transition-colors last:border-0 hover:bg-accent/60"
+        draggable="true"
+        @dragstart="$event.dataTransfer?.setData('application/x-repomeow-project', String(p.id))"
         @click="open(p.id)"
       >
         <td class="max-w-48 px-4 py-2">
