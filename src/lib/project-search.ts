@@ -138,7 +138,8 @@ export function projectStatuses(
 }
 
 // 压缩只有一个子目录且没有直接项目的中间节点，保留可选的公共父目录。
-export function directoryGroups(projects: Project[]) {
+export function directoryGroups(projects: Project[], home = "") {
+  const roots = new Set<string>();
   const dirs = new Map<string, { ids: number[]; direct: boolean; children: Set<string> }>();
   for (const p of projects) {
     let dir = parentDirectory(p.path),
@@ -157,16 +158,81 @@ export function directoryGroups(projects: Project[]) {
       }
       dirs.set(dir, node);
       child = dir;
-      if (dir === "/" || !dir.includes("/")) {
+      if (dir === "/" || !dir.includes("/") || /^\/\/[^/]+$/.test(dir)) {
+        roots.add(dir);
         break;
       }
       dir = parentDirectory(dir);
     }
   }
-  return [...dirs]
-    .filter(
-      ([, node]) => node.direct || (node.children.size > 1 && node.ids.length < projects.length),
-    )
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([path, node]) => ({ path, ids: node.ids }));
+  const groups: DirectoryGroup[] = [],
+    homePath = toForwardSlash(home);
+  function visit(path: string, depth: number, parent = "") {
+    const node = dirs.get(path)!;
+    if (!node.direct && node.children.size === 1) {
+      visit([...node.children][0]!, depth, parent);
+      return;
+    }
+    let label = path;
+    if (parent) {
+      label = path.slice(parent === "/" ? 1 : parent.length + 1);
+    } else if (homePath && (path === homePath || path.startsWith(`${homePath}/`))) {
+      label = `~${path.slice(homePath.length)}`;
+    }
+    groups.push({
+      id: `dir:${path}`,
+      path,
+      name: label,
+      depth,
+      ids: node.ids,
+      branch: node.children.size > 0,
+    });
+    for (const child of [...node.children].sort(compareNames)) {
+      visit(child, depth + 1, path);
+    }
+  }
+  for (const root of [...roots].sort(compareNames)) {
+    visit(root, 0);
+  }
+  return groups;
+}
+
+interface DirectoryGroup {
+  id: string;
+  path: string;
+  name: string;
+  depth: number;
+  ids: number[];
+  branch: boolean;
+}
+
+export function visibleDirectories(groups: DirectoryGroup[], collapsed: string[], query: string) {
+  const term = toForwardSlash(query).toLowerCase() || query.trim();
+  if (term) {
+    // 从后往前保留命中的节点及其祖先，不改变用户的折叠偏好。
+    let parentDepth = -1;
+    return [...groups]
+      .reverse()
+      .filter((group) => {
+        if (
+          group.depth !== parentDepth &&
+          !group.path.toLowerCase().includes(term) &&
+          !group.name.toLowerCase().includes(term)
+        ) {
+          return false;
+        }
+        parentDepth = group.depth - 1;
+        return true;
+      })
+      .reverse();
+  }
+  const closed = new Set(collapsed);
+  let maxDepth = Infinity;
+  return groups.filter((group) => {
+    if (group.depth > maxDepth) {
+      return false;
+    }
+    maxDepth = closed.has(group.id) ? group.depth : Infinity;
+    return true;
+  });
 }

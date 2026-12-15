@@ -555,6 +555,8 @@ export default {
     seeAll: "查看全部",
     groups: "工作空间",
     ungrouped: "未分组",
+    searchDirectories: "搜索目录",
+    noDirectories: "没有匹配的目录",
     directories: "按目录浏览",
     pin: "置顶或取消置顶标签",
     smart: "智能筛选",

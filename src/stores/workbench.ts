@@ -30,6 +30,8 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     visits = useLocalStorage<Record<number, Visit>>(key("visits"), {}),
     groups = useLocalStorage<Workspace[]>(key("groups"), []),
     saved = useLocalStorage<{ name: string; filters: Filters }[]>(key("saved"), []),
+    collapsedDirs = useLocalStorage<string[]>(key("collapsedDirs"), []),
+    directoriesOpen = useLocalStorage(key("directoriesOpen"), false),
     pinnedTags = useLocalStorage<number[]>(key("tags"), []),
     filters = ref(emptyFilters()),
     launcher = ref(false),
@@ -44,5 +46,17 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     }
     target?.ids.push(...selected);
   }
-  return { visits, groups, saved, pinnedTags, filters, launcher, chatTarget, visit, assign };
+  return {
+    visits,
+    groups,
+    saved,
+    collapsedDirs,
+    directoriesOpen,
+    pinnedTags,
+    filters,
+    launcher,
+    chatTarget,
+    visit,
+    assign,
+  };
 });

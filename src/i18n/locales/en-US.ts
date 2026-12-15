@@ -594,6 +594,8 @@ export default {
     seeAll: "See all",
     groups: "Workspaces",
     ungrouped: "Ungrouped",
+    searchDirectories: "Search folders",
+    noDirectories: "No matching folders",
     directories: "Browse by folder",
     pin: "Pin or unpin tag",
     smart: "Smart filters",

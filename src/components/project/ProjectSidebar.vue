@@ -8,7 +8,8 @@ import {
   Clock3,
   Star,
   Folder,
-  FolderTree,
+  ChevronRight,
+  FolderOpen,
   Pin,
   Plus,
   Settings2,
@@ -28,6 +29,7 @@ import WorkspaceEditor from "./WorkspaceEditor.vue";
 import { copyFilters, useWorkbenchStore, type Workspace } from "@/stores/workbench";
 import { useTagsStore } from "@/stores/tags";
 import { useProjectsStore } from "@/stores/projects";
+import { visibleDirectories } from "@/lib/project-search";
 import type { Library } from "@/composables/useProjectLibrary";
 
 const { t } = useI18n(),
@@ -48,11 +50,14 @@ const { t } = useI18n(),
   showAllTags = ref(false),
   tagSearch = ref(""),
   dirSearch = ref(""),
-  directories = computed(() =>
-    folders.value.filter((s) =>
-      s.name.toLowerCase().includes(dirSearch.value.trim().toLowerCase()),
-    ),
-  ),
+  searching = computed(() => !!dirSearch.value.trim()),
+  directories = computed(() => {
+    const closed = new Set(bench.collapsedDirs);
+    return visibleDirectories(folders.value, bench.collapsedDirs, dirSearch.value).map((s) => ({
+      ...s,
+      expanded: s.branch && (searching.value || !closed.has(s.id)),
+    }));
+  }),
   visibleTags = computed(() => {
     const term = tagSearch.value.trim().toLowerCase();
     if (term) {
@@ -154,26 +159,51 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
           </button>
         </div>
       </section>
-      <details>
+      <details
+        :open="bench.directoriesOpen"
+        @toggle="bench.directoriesOpen = ($event.target as HTMLDetailsElement).open"
+      >
         <summary>{{ t("workbench.directories") }}</summary>
         <input
           v-if="folders.length > 8 || dirSearch"
           v-model="dirSearch"
-          class="w-full rounded border bg-background px-2 py-1 text-xs"
-          :placeholder="t('workbench.directories')"
+          type="search"
+          class="my-1 w-full rounded border bg-background px-2 py-1 text-xs"
+          :placeholder="t('workbench.searchDirectories')"
+          :aria-label="t('workbench.searchDirectories')"
         />
-        <button
+        <div
           v-for="s in directories"
           :key="s.id"
-          class="row"
-          :aria-pressed="bench.filters.scope === s.id"
-          :title="s.name"
-          @click="select(s.id)"
+          class="flex items-center"
+          :style="{ paddingLeft: `${Math.min(s.depth, 6) * 10}px` }"
         >
-          <FolderTree /><span dir="rtl" class="text-left"
-            ><bdi dir="ltr">{{ s.name }}</bdi></span
-          ><small>{{ s.ids.length }}</small>
-        </button>
+          <button
+            v-if="s.branch"
+            class="tool shrink-0"
+            :disabled="searching"
+            :aria-expanded="s.expanded"
+            :aria-label="`${t(!s.expanded ? 'common.expand' : 'common.collapse')} ${s.name}`"
+            @click="toggle(bench.collapsedDirs, s.id)"
+          >
+            <ChevronRight class="transition-transform" :class="{ 'rotate-90': s.expanded }" />
+          </button>
+          <span v-else class="w-[22px] shrink-0" />
+          <button
+            class="row directory"
+            :aria-pressed="bench.filters.scope === s.id"
+            :title="s.path"
+            @click="select(s.id)"
+          >
+            <FolderOpen v-if="s.expanded" /><Folder v-else />
+            <span dir="rtl" class="text-left"
+              ><bdi dir="ltr">{{ s.name }}</bdi></span
+            ><small>{{ s.ids.length }}</small>
+          </button>
+        </div>
+        <p v-if="searching && !directories.length" class="px-2 py-1 text-xs text-muted-foreground">
+          {{ t("workbench.noDirectories") }}
+        </p>
       </details>
       <section>
         <h3>
@@ -249,6 +279,9 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
 @reference '../../style.css';
 .row {
   @apply flex min-w-0 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent/60;
+}
+.row.directory {
+  @apply gap-1.5 pl-1;
 }
 .row[aria-pressed="true"] {
   @apply bg-primary/10 font-medium text-primary;

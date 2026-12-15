@@ -245,7 +245,7 @@ async function refresh() {
           </div>
         </section>
         <div class="flex flex-wrap items-center gap-2 px-5 py-3">
-          <h2 class="max-w-60 truncate text-sm font-semibold" :title="scope?.name">
+          <h2 class="max-w-60 truncate text-sm font-semibold" :title="scope?.path ?? scope?.name">
             {{ scope?.name ?? t("workbench.results") }}
           </h2>
           <span class="text-xs tabular-nums text-muted-foreground">{{ results.length }}</span>
