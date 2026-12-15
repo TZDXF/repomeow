@@ -13,6 +13,7 @@ import {
   Braces,
   FileCode,
 } from "@lucide/vue";
+import ProjectTags from "./ProjectTags.vue";
 import ProjectGitSummary from "./ProjectGitSummary.vue";
 import FavoriteToggle from "./FavoriteToggle.vue";
 import ProjectActionsMenu from "./ProjectActionsMenu.vue";
@@ -88,22 +89,19 @@ function icon(p: Project) {
       >
         {{ p.name }}
       </button>
-      <span v-if="!p.path_exists" class="text-xs text-destructive">{{
+      <span v-if="!p.path_exists" class="shrink-0 text-xs text-destructive">{{
         t("projects.status.pathMissing")
       }}</span>
-      <span
-        dir="rtl"
-        class="hidden min-w-0 flex-1 truncate text-left text-xs text-muted-foreground @lg:block"
-        :title="p.path"
-        ><bdi dir="ltr">{{ p.path }}</bdi></span
-      >
-      <span class="hidden w-28 items-center gap-1 truncate text-xs text-muted-foreground @3xl:flex"
+      <ProjectTags :tags="p.tags" :limit="2" class="hidden flex-1 @sm:flex" />
+      <span class="hidden w-28 items-center gap-1 truncate text-xs text-muted-foreground @2xl:flex"
         ><GitBranch v-if="p.git?.is_repo" class="size-3 shrink-0" /><span class="truncate">{{
           p.git?.branch
         }}</span></span
       >
-      <div class="flex w-24 justify-end"><ProjectGitSummary :git="p.git" /></div>
-      <span class="hidden w-20 truncate text-right text-xs text-muted-foreground @2xl:block">{{
+      <div class="flex min-w-0 max-w-28 justify-end @lg:w-24">
+        <ProjectGitSummary :git="p.git" />
+      </div>
+      <span class="hidden w-20 truncate text-right text-xs text-muted-foreground @3xl:block">{{
         formatRelativeTime((bench.visits[p.id]?.at ?? 0) / 1000, now.getTime() / 1000)
       }}</span>
       <div

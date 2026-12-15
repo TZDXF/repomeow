@@ -19,7 +19,7 @@ export type ThemeMode = "system" | "light" | "dark";
 export type ThemeSkin = "default" | "island" | "pixel" | "glassmorphism";
 export type MdTheme = "default" | "github" | "notion" | "serif";
 export type Language = SupportedLocale;
-export type ProjectsViewMode = "compact" | "grid" | "table";
+export type ProjectsViewMode = "compact" | "grid";
 export type ProjectsSortKey = "name" | "updated" | "created" | "recent" | "frequency";
 /** 关闭主窗口行为:tray = 最小化到系统托盘,exit = 直接退出 */
 export type CloseAction = "tray" | "exit";
@@ -439,10 +439,8 @@ export const useSettingsStore = defineStore("settings", () => {
       }
     }
     // 视图模式:白名单校验,非法值回退 compact
-    const savedViewMode = await fileStore.get<ProjectsViewMode>("projectsViewMode");
-    if (savedViewMode === "compact" || savedViewMode === "grid" || savedViewMode === "table") {
-      projectsViewMode.value = savedViewMode;
-    }
+    const savedViewMode = await fileStore.get<string>("projectsViewMode");
+    projectsViewMode.value = savedViewMode === "grid" ? "grid" : "compact";
     // 排序键:白名单校验,非法值回退 name
     const savedSortKey = await fileStore.get<ProjectsSortKey>("projectsSortKey");
     if (
@@ -637,7 +635,7 @@ export const useSettingsStore = defineStore("settings", () => {
   }
 
   async function setProjectsViewMode(value: ProjectsViewMode) {
-    if (value !== "compact" && value !== "grid" && value !== "table") {
+    if (value !== "compact" && value !== "grid") {
       return;
     }
     projectsViewMode.value = value;

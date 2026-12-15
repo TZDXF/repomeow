@@ -17,7 +17,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Table2,
   X,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -32,7 +31,6 @@ import ScrollArea from "@/components/common/ScrollArea.vue";
 import AddProjectDialog from "@/components/project/AddProjectDialog.vue";
 import ProjectGitSummary from "@/components/project/ProjectGitSummary.vue";
 import ProjectCard from "@/components/project/ProjectCard.vue";
-import ProjectTable from "@/components/project/ProjectTable.vue";
 import ProjectCompact from "@/components/project/ProjectCompact.vue";
 import ProjectSidebar from "@/components/project/ProjectSidebar.vue";
 import WorkspaceEditor from "@/components/project/WorkspaceEditor.vue";
@@ -67,7 +65,6 @@ const WorkspaceActions = defineAsyncComponent(
   modes = [
     ["compact", List, "workbench.compact"],
     ["grid", LayoutGrid, "projects.home.viewGrid"],
-    ["table", Table2, "projects.home.viewTable"],
   ] as const,
   sorts: Record<ProjectsSortKey, string> = {
     name: "projects.home.sortByName",
@@ -219,7 +216,7 @@ async function refresh() {
             <button
               v-for="p in recent.slice(0, recentLimit)"
               :key="p.id"
-              class="h-24 min-w-0 flex-1 max-w-72 rounded-lg border bg-card p-3 text-left hover:border-primary/50 hover:bg-accent/40"
+              class="min-w-0 flex-1 max-w-72 rounded-lg border bg-card p-3 text-left hover:border-primary/50 hover:bg-accent/40"
               :title="p.path"
               draggable="true"
               @dragstart="
@@ -231,8 +228,6 @@ async function refresh() {
                 ><FolderGit2 class="size-4 shrink-0 text-primary" /><span class="truncate">{{
                   p.name
                 }}</span></span
-              ><span dir="rtl" class="mt-1 block truncate text-left text-xs text-muted-foreground"
-                ><bdi dir="ltr">{{ p.path }}</bdi></span
               ><span class="mt-2 flex justify-between gap-2 text-xs text-muted-foreground"
                 ><span class="flex min-w-0 items-center gap-1"
                   ><span class="truncate">{{ p.git?.branch }}</span
@@ -273,7 +268,7 @@ async function refresh() {
           ></template>
           <div class="ml-auto flex items-center gap-1">
             <Button
-              v-if="filtered && results.length"
+              v-if="filtered && bench.filters.scope !== 'recent' && results.length"
               size="icon-sm"
               variant="ghost"
               :title="t('workbench.batch')"
@@ -319,7 +314,7 @@ async function refresh() {
         </div>
         <div
           v-if="settings.projectsViewMode === 'grid'"
-          class="grid gap-3 px-4 pb-4 [grid-template-columns:repeat(auto-fill,minmax(280px,1fr))]"
+          class="grid gap-3 px-4 pb-4 [grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr))]"
         >
           <ProjectCard
             v-for="p in results"
@@ -331,7 +326,6 @@ async function refresh() {
             "
           />
         </div>
-        <ProjectTable v-else-if="settings.projectsViewMode === 'table'" :projects="results" />
         <ProjectCompact v-else :library="library" :active="cursor" />
         <p
           v-if="!results.length && !store.loading"

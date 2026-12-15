@@ -207,7 +207,7 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
       </details>
       <section>
         <h3>
-          {{ t("projects.table.tags")
+          {{ t("projects.summary.tags")
           }}<TagManager
             ><button class="tool" :title="t('tags.picker.manage')"><Settings2 /></button
           ></TagManager>

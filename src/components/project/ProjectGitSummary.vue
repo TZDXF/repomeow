@@ -17,16 +17,16 @@ const { t } = useI18n();
       >~{{ git.modified }}</span
     >
     <span v-if="git.untracked" :title="t('git.untracked')">?{{ git.untracked }}</span>
-    <span v-if="git.ahead" :title="t('projects.table.unpushed')" class="text-sky-600"
+    <span v-if="git.ahead" :title="t('projects.summary.unpushed')" class="text-sky-600"
       >↑{{ git.ahead }}</span
     >
-    <span v-if="git.remote_ahead" :title="t('projects.table.remoteAhead')" class="text-amber-600"
+    <span v-if="git.remote_ahead" :title="t('projects.summary.remoteAhead')" class="text-amber-600"
       >↓{{ git.remote_ahead }}</span
     >
     <span
       v-if="!(git.staged || git.modified || git.untracked || git.ahead || git.remote_ahead)"
       class="text-muted-foreground"
-      >{{ t("projects.table.clean") }}</span
+      >{{ t("projects.summary.clean") }}</span
     >
   </span>
 </template>
