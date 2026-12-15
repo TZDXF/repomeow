@@ -42,7 +42,7 @@ import { useProjectsStore } from "@/stores/projects";
 import { useTagsStore } from "@/stores/tags";
 import { formatRelativeTime } from "@/lib/format";
 import { isMacOS } from "@/lib/platform";
-import { droppedTagId, isTagDrag } from "@/lib/tag-dnd";
+import { droppedTagId, isTagDrag, projectDropKey } from "@/lib/tag-dnd";
 
 const WorkspaceActions = defineAsyncComponent(
     () => import("@/components/project/WorkspaceActions.vue"),
@@ -65,7 +65,7 @@ const WorkspaceActions = defineAsyncComponent(
   saving = ref(false),
   checking = ref(false),
   cursor = ref(-1),
-  tagDropTarget = ref<number | null>(null),
+  tagDropTarget = ref<string | null>(null),
   search = ref<HTMLInputElement>(),
   modes = [
     ["compact", List, "workbench.compact"],
@@ -136,21 +136,23 @@ function key(e: KeyboardEvent) {
     );
   }
 }
-function dragProjectId(e: DragEvent) {
+function dragProject(e: DragEvent) {
   if (!(e.target instanceof Element)) {
     return undefined;
   }
-  const id = Number(e.target.closest<HTMLElement>("[data-project-id]")?.dataset.projectId);
-  return Number.isSafeInteger(id) && id > 0 ? id : undefined;
+  const element = e.target.closest<HTMLElement>("[data-project-id]"),
+    id = Number(element?.dataset.projectId),
+    dropKey = element?.dataset.projectDropKey;
+  return Number.isSafeInteger(id) && id > 0 && dropKey ? { id, dropKey } : undefined;
 }
 function tagDragOver(e: DragEvent) {
-  const projectId = dragProjectId(e);
-  if (!isTagDrag(e.dataTransfer) || projectId === undefined) {
+  const project = dragProject(e);
+  if (!isTagDrag(e.dataTransfer) || !project) {
     return;
   }
   e.preventDefault();
   e.dataTransfer!.dropEffect = "copy";
-  tagDropTarget.value = projectId;
+  tagDropTarget.value = project.dropKey;
 }
 function tagDragLeave(e: DragEvent) {
   if (!(e.target instanceof Element)) {
@@ -163,20 +165,20 @@ function tagDragLeave(e: DragEvent) {
   tagDropTarget.value = null;
 }
 async function tagDrop(e: DragEvent) {
-  const projectId = dragProjectId(e),
+  const target = dragProject(e),
     tagId = droppedTagId(e.dataTransfer);
-  if (projectId === undefined || tagId === undefined) {
+  if (!target || tagId === undefined) {
     return;
   }
   e.preventDefault();
   tagDropTarget.value = null;
-  const project = store.getProjectById(projectId);
+  const project = store.getProjectById(target.id);
   if (!project || project.tags.some((tag) => tag.id === tagId)) {
     return;
   }
   try {
-    await tags.setProjectTags(projectId, [...project.tags.map((tag) => tag.id), tagId]);
-    await store.refreshProject(projectId);
+    await tags.setProjectTags(target.id, [...project.tags.map((tag) => tag.id), tagId]);
+    await store.refreshProject(target.id);
   } catch (error) {
     toast.error(String(error));
   }
@@ -275,8 +277,12 @@ async function refresh() {
               class="min-w-0 flex-1 max-w-72 rounded-lg border bg-card p-3 text-left hover:border-primary/50 hover:bg-accent/40"
               :title="p.path"
               :data-project-id="p.id"
+              :data-project-drop-key="projectDropKey('recent', p.id)"
               draggable="true"
-              :class="tagDropTarget === p.id && 'bg-accent/60 ring-2 ring-primary/60'"
+              :class="
+                tagDropTarget === projectDropKey('recent', p.id) &&
+                'bg-accent/60 ring-2 ring-primary/60'
+              "
               @dragstart="
                 $event.dataTransfer?.setData('application/x-repomeow-project', String(p.id))
               "
@@ -379,8 +385,12 @@ async function refresh() {
             :key="p.id"
             :project="p"
             :data-project-id="p.id"
+            :data-project-drop-key="projectDropKey('results', p.id)"
             draggable="true"
-            :class="tagDropTarget === p.id && 'bg-accent/60 ring-2 ring-primary/60'"
+            :class="
+              tagDropTarget === projectDropKey('results', p.id) &&
+              'bg-accent/60 ring-2 ring-primary/60'
+            "
             @dragstart="
               $event.dataTransfer?.setData('application/x-repomeow-project', String(p.id))
             "

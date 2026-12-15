@@ -1,5 +1,12 @@
 export const TAG_DRAG_TYPE = "application/x-repomeow-tag";
 
+export type ProjectDropArea = "recent" | "results";
+
+/** 同一项目可能同时出现在最近使用和结果列表，高亮目标必须包含所在区域。 */
+export function projectDropKey(area: ProjectDropArea, projectId: number) {
+  return `${area}:${projectId}`;
+}
+
 export function setTagDrag(data: DataTransfer | null | undefined, tagId: number) {
   data?.setData(TAG_DRAG_TYPE, String(tagId));
   if (data) {

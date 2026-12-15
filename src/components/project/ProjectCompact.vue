@@ -18,6 +18,7 @@ import ProjectGitSummary from "./ProjectGitSummary.vue";
 import FavoriteToggle from "./FavoriteToggle.vue";
 import ProjectActionsMenu from "./ProjectActionsMenu.vue";
 import { formatRelativeTime } from "@/lib/format";
+import { projectDropKey } from "@/lib/tag-dnd";
 import { useWorkbenchStore } from "@/stores/workbench";
 import type { Library } from "@/composables/useProjectLibrary";
 import type { Project } from "@/types";
@@ -25,7 +26,7 @@ import type { Project } from "@/types";
 const { t } = useI18n(),
   router = useRouter(),
   bench = useWorkbenchStore(),
-  props = defineProps<{ library: Library; active: number; tagDropTarget: number | null }>(),
+  props = defineProps<{ library: Library; active: number; tagDropTarget: string | null }>(),
   { results, openExternal, now } = props.library,
   shortcuts = [
     ["default", CodeXml],
@@ -70,12 +71,13 @@ function icon(p: Project) {
       :key="p.id"
       :data-project-row="i"
       :data-project-id="p.id"
+      :data-project-drop-key="projectDropKey('results', p.id)"
       :data-selection-active="active === i"
       draggable="true"
       class="group [content-visibility:auto] flex h-11 cursor-pointer items-center gap-2 rounded-md px-1 text-sm hover:bg-accent/60"
       :class="[
         active === i && 'bg-accent',
-        tagDropTarget === p.id && 'bg-accent/60 ring-1 ring-primary/60',
+        tagDropTarget === projectDropKey('results', p.id) && 'bg-accent/60 ring-1 ring-primary/60',
       ]"
       @dragstart="$event.dataTransfer?.setData('application/x-repomeow-project', String(p.id))"
       @click="router.push(`/projects/${p.id}`)"
