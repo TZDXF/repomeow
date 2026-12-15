@@ -22,7 +22,6 @@ import {
   Play,
   FolderX,
   Bookmark,
-  GripVertical,
 } from "@lucide/vue";
 import TagManager from "@/components/tags/TagManager.vue";
 import ScrollArea from "@/components/common/ScrollArea.vue";
@@ -183,18 +182,16 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
           :animation="150"
           :force-fallback="true"
           :fallback-tolerance="5"
-          handle=".drag-handle"
           ghost-class="opacity-40"
         >
           <div
             v-for="s in sortableWorkspaces"
             :key="s.id"
-            class="sidebar-item group"
+            class="sidebar-item sortable-item group"
             @dragover.prevent="projectDragOver"
             @dragleave="projectDragEnd"
             @drop.prevent.stop="drop($event, s.id)"
           >
-            <GripVertical class="drag-handle" :title="t('workbench.reorder')" />
             <button
               class="row"
               :aria-pressed="bench.filters.scope === s.id"
@@ -220,7 +217,6 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
           @dragleave="projectDragEnd"
           @drop.prevent.stop="drop($event, ungrouped.id)"
         >
-          <span class="drag-placeholder" />
           <button
             class="row"
             :aria-pressed="bench.filters.scope === ungrouped.id"
@@ -304,18 +300,16 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
           :animation="150"
           :force-fallback="true"
           :fallback-tolerance="5"
-          handle=".drag-handle"
           ghost-class="opacity-40"
         >
           <div
             v-for="tag in sortableTags"
             :key="tag.id"
-            class="sidebar-item group"
+            class="sidebar-item sortable-item group"
             @dragover.prevent="projectDragOver"
             @dragleave="projectDragEnd"
             @drop.prevent.stop="drop($event, undefined, tag.id)"
           >
-            <GripVertical class="drag-handle" :title="t('workbench.reorder')" />
             <button
               class="row"
               draggable="true"
@@ -355,11 +349,9 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
           :animation="150"
           :force-fallback="true"
           :fallback-tolerance="5"
-          handle=".drag-handle"
           ghost-class="opacity-40"
         >
-          <div v-for="item in sortableCounts" :key="item.key" class="sidebar-item">
-            <GripVertical class="drag-handle" :title="t('workbench.reorder')" />
+          <div v-for="item in sortableCounts" :key="item.key" class="sidebar-item sortable-item">
             <button
               class="row"
               :aria-pressed="bench.filters.statuses.includes(item.key)"
@@ -383,14 +375,17 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
 .sidebar-item {
   @apply flex min-w-0 items-center rounded-md;
 }
+.sidebar-item:has(> .row[aria-pressed="true"]) {
+  @apply bg-primary/10 text-primary;
+}
+.sidebar-item:has(> .row[aria-pressed="true"]) > .row {
+  @apply font-medium text-primary hover:bg-transparent;
+}
 .row {
   @apply flex min-w-0 w-full flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent/60;
 }
 .row.directory {
   @apply gap-1.5 px-1;
-}
-.row[aria-pressed="true"] {
-  @apply bg-primary/10 font-medium text-primary;
 }
 .row span {
   @apply flex-1 truncate;
@@ -417,13 +412,9 @@ summary {
 .tool {
   @apply shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground;
 }
-.drag-handle,
-.drag-placeholder {
-  @apply -ml-1 size-4 shrink-0;
-}
-.drag-handle {
-  /* 把手 touch-none 让触屏拖动不被滚动手势抢走。 */
-  @apply cursor-grab touch-none text-muted-foreground/50 active:cursor-grabbing;
+.sortable-item {
+  /* 整行 touch-none 让触屏拖动不被滚动手势抢走。 */
+  @apply cursor-grab touch-none active:cursor-grabbing;
 }
 .directory-toggle {
   @apply -mr-1;
