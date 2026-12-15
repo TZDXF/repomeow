@@ -204,7 +204,7 @@ fn build_shell_command(shell: Option<&str>, command: &str, cwd: &str) -> Command
         cmd.arg(command);
         cmd
     };
-    cmd.cwd(cwd);
+    cmd.cwd(crate::path_util::shell_cwd(cwd).as_ref());
     cmd.env("TERM", "xterm-256color");
     cmd
 }

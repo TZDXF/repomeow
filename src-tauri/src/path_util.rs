@@ -70,6 +70,27 @@ pub fn clean(path: &Path) -> PathBuf {
     PathBuf::from(clean_str(&path.to_string_lossy()))
 }
 
+/// 仅用于已校验的工作目录。PowerShell 7 在 verbatim 路径下无法可靠地执行相对 cd。
+/// 保留服务注册表中的 canonical 路径，只在交给 Shell 和终端界面时转换。
+pub(crate) fn shell_cwd(cwd: &str) -> std::borrow::Cow<'_, str> {
+    #[cfg(windows)]
+    if let Some(rest) = cwd.strip_prefix(r"\\?\") {
+        // 普通 Win32 路径会折叠末尾的点和空格，不能让 Shell 误入其他目录。
+        if !rest.split('\\').any(|part| part.ends_with(['.', ' '])) {
+            if let Some(share) = rest.strip_prefix(r"UNC\") {
+                return format!(r"\\{share}").into();
+            }
+            if matches!(
+                rest.as_bytes(),
+                [b'a'..=b'z' | b'A'..=b'Z', b':', b'\\', ..]
+            ) {
+                return rest.into();
+            }
+        }
+    }
+    cwd.into()
+}
+
 /// 仅转换分隔符，不裁剪空格或尾部分隔符。
 pub fn forward_separators(s: &str) -> String {
     s.replace('\\', "/")
@@ -110,6 +131,22 @@ pub fn to_native_separator(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn shell_cwd_converts_only_regular_disk_and_unc_paths() {
+        assert_eq!(shell_cwd(r"\\?\D:\射箭\service"), r"D:\射箭\service");
+        assert_eq!(shell_cwd(r"\\?\C:\"), r"C:\");
+        assert_eq!(shell_cwd(r"\\?\UNC\host\share\app"), r"\\host\share\app");
+        for path in [
+            r"D:\app",
+            r"\\host\share",
+            r"\\?\Volume{abc}\app",
+            r"\\?\D:\app.\dir",
+        ] {
+            assert_eq!(shell_cwd(path), path);
+        }
+    }
 
     #[test]
     fn separator_only_conversion_preserves_whitespace_and_trailing_slashes() {

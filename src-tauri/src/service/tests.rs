@@ -132,6 +132,28 @@ fn validate_spec_rejects_cwd_outside_project() {
     let _ = fs::remove_dir_all(root);
 }
 
+#[cfg(windows)]
+#[test]
+fn shell_cwd_from_registry_preserves_project_and_script_directories() {
+    let (root, project) = temp_dir("shell-cwd");
+    let project = project.join("射箭 demo");
+    let service = project.join("service");
+    fs::create_dir_all(&service).unwrap();
+    for (kind, dir) in [("shell", &project), ("npm", &service)] {
+        let mut spec = spec_for(&project, "dev", "pnpm dev");
+        spec.kind = kind.into();
+        spec.shell = Some("powershell".into());
+        spec.cwd = dir.to_string_lossy().into_owned();
+        let spec = validate_spec(spec).unwrap();
+        let entry = ServiceEntry::new(1, &spec, String::new());
+        let (cmd, _) = crate::commands::terminal::runner_command(&entry);
+        let cwd = Path::new(cmd.get_cwd().unwrap());
+        assert!(!cwd.to_string_lossy().starts_with(r"\\?\"));
+        assert_eq!(cwd.canonicalize().unwrap(), dir.canonicalize().unwrap());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn runner_records_output_exit_code_and_history() {
     let (root, project) = temp_dir("runner");

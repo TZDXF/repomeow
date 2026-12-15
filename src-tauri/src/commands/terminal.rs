@@ -434,7 +434,7 @@ pub(crate) fn runner_command(entry: &ServiceEntry) -> (CommandBuilder, Option<St
         shell,
         &SessionSpec {
             command: entry.command.clone(),
-            cwd: entry.cwd.clone(),
+            cwd: crate::path_util::shell_cwd(&entry.cwd).into_owned(),
             java_home: entry.java_home.clone(),
             interactive: entry.kind == "shell",
         },
@@ -472,7 +472,7 @@ fn tab(e: ServiceEntry) -> TerminalSessionInfo {
         interactive: e.kind == "shell",
         kind: e.kind,
         command: e.command,
-        cwd: e.cwd,
+        cwd: crate::path_util::shell_cwd(&e.cwd).into_owned(),
         status,
         exit_code: e.exit_code,
         started_at: e.started_at,
