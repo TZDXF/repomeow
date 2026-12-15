@@ -113,8 +113,10 @@ function toggle<T>(list: T[], id: T) {
     list.splice(i, 1);
   }
 }
-function startTagDrag(e: DragEvent, tagId: number) {
-  setTagDrag(e.dataTransfer, tagId);
+function setTagSortData(data: DataTransfer, row: HTMLElement) {
+  setTagDrag(data, Number(row.dataset.tagId));
+  // 同一次原生拖拽既允许列表内 move 排序，也允许拖到项目上 copy 添加标签。
+  data.effectAllowed = "copyMove";
 }
 function projectDragOver(e: DragEvent) {
   if (e.dataTransfer?.types.includes("application/x-repomeow-project")) {
@@ -294,28 +296,30 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
           class="w-full rounded border bg-background px-2 py-1 text-xs"
           :placeholder="t('projects.home.filterTags')"
         />
+        <!-- 标签还需通过原生 DataTransfer 拖到项目，不能与其他列表一样强制 pointer 排序；
+             Sortable 会在触屏上自动回退到 pointer 拖拽。 -->
         <VueDraggable
           v-model="sortableTags"
           :disabled="!!tagSearch.trim()"
           :animation="150"
-          :force-fallback="true"
           :fallback-tolerance="5"
+          :set-data="setTagSortData"
           ghost-class="opacity-40"
         >
           <div
             v-for="tag in sortableTags"
             :key="tag.id"
             class="sidebar-item sortable-item group"
+            :data-tag-id="tag.id"
+            draggable="true"
             @dragover.prevent="projectDragOver"
             @dragleave="projectDragEnd"
-            @drop.prevent.stop="drop($event, undefined, tag.id)"
+            @drop.prevent="drop($event, undefined, tag.id)"
           >
             <button
               class="row"
-              draggable="true"
               :aria-pressed="bench.filters.tags.includes(tag.id)"
               :title="t('workbench.dragTagToProject')"
-              @dragstart.stop="startTagDrag($event, tag.id)"
               @click="toggle(bench.filters.tags, tag.id)"
             >
               <i class="size-2 shrink-0 rounded-full" :style="{ backgroundColor: tag.color }" />
