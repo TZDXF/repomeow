@@ -1,6 +1,10 @@
 export const TAG_DRAG_TYPE = "application/x-repomeow-tag";
 
 export type ProjectDropArea = "recent" | "results";
+export interface ProjectDropTarget {
+  area: ProjectDropArea;
+  projectId: number;
+}
 
 /** 同一项目可能同时出现在最近使用和结果列表，高亮目标必须包含所在区域。 */
 export function projectDropKey(area: ProjectDropArea, projectId: number) {

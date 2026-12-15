@@ -42,7 +42,7 @@ import { useProjectsStore } from "@/stores/projects";
 import { useTagsStore } from "@/stores/tags";
 import { formatRelativeTime } from "@/lib/format";
 import { isMacOS } from "@/lib/platform";
-import { droppedTagId, isTagDrag, projectDropKey } from "@/lib/tag-dnd";
+import { droppedTagId, isTagDrag, projectDropKey, type ProjectDropTarget } from "@/lib/tag-dnd";
 
 const WorkspaceActions = defineAsyncComponent(
     () => import("@/components/project/WorkspaceActions.vue"),
@@ -136,23 +136,13 @@ function key(e: KeyboardEvent) {
     );
   }
 }
-function dragProject(e: DragEvent) {
-  if (!(e.target instanceof Element)) {
-    return undefined;
-  }
-  const element = e.target.closest<HTMLElement>("[data-project-id]"),
-    id = Number(element?.dataset.projectId),
-    dropKey = element?.dataset.projectDropKey;
-  return Number.isSafeInteger(id) && id > 0 && dropKey ? { id, dropKey } : undefined;
-}
-function tagDragOver(e: DragEvent) {
-  const project = dragProject(e);
-  if (!isTagDrag(e.dataTransfer) || !project) {
+function tagDragOver(e: DragEvent, target: ProjectDropTarget) {
+  if (!isTagDrag(e.dataTransfer)) {
     return;
   }
   e.preventDefault();
   e.dataTransfer!.dropEffect = "copy";
-  tagDropTarget.value = project.dropKey;
+  tagDropTarget.value = projectDropKey(target.area, target.projectId);
 }
 function tagDragLeave(e: DragEvent) {
   if (!(e.target instanceof Element)) {
@@ -164,21 +154,20 @@ function tagDragLeave(e: DragEvent) {
   }
   tagDropTarget.value = null;
 }
-async function tagDrop(e: DragEvent) {
-  const target = dragProject(e),
-    tagId = droppedTagId(e.dataTransfer);
-  if (!target || tagId === undefined) {
+async function tagDrop(e: DragEvent, target: ProjectDropTarget) {
+  const tagId = droppedTagId(e.dataTransfer);
+  if (tagId === undefined) {
     return;
   }
   e.preventDefault();
   tagDropTarget.value = null;
-  const project = store.getProjectById(target.id);
+  const project = store.getProjectById(target.projectId);
   if (!project || project.tags.some((tag) => tag.id === tagId)) {
     return;
   }
   try {
-    await tags.setProjectTags(target.id, [...project.tags.map((tag) => tag.id), tagId]);
-    await store.refreshProject(target.id);
+    await tags.setProjectTags(target.projectId, [...project.tags.map((tag) => tag.id), tagId]);
+    await store.refreshProject(target.projectId);
   } catch (error) {
     toast.error(String(error));
   }
@@ -248,13 +237,7 @@ async function refresh() {
           ><Button size="sm"><Plus />{{ t("projects.home.addProject") }}</Button></AddProjectDialog
         >
       </header>
-      <ScrollArea
-        data-project-list
-        class="min-h-0 flex-1"
-        @dragover="tagDragOver"
-        @dragleave="tagDragLeave"
-        @drop="tagDrop"
-      >
+      <ScrollArea data-project-list class="min-h-0 flex-1" @dragleave="tagDragLeave">
         <section v-if="!filtered && recent.length" class="border-b px-5 py-4">
           <div class="flex items-center justify-between">
             <button
@@ -277,15 +260,16 @@ async function refresh() {
               class="min-w-0 flex-1 max-w-72 rounded-lg border bg-card p-3 text-left hover:border-primary/50 hover:bg-accent/40"
               :title="p.path"
               :data-project-id="p.id"
-              :data-project-drop-key="projectDropKey('recent', p.id)"
               draggable="true"
               :class="
                 tagDropTarget === projectDropKey('recent', p.id) &&
-                'bg-accent/60 ring-2 ring-primary/60'
+                'bg-accent/60 outline-2 outline-primary/70 outline-offset-2'
               "
               @dragstart="
                 $event.dataTransfer?.setData('application/x-repomeow-project', String(p.id))
               "
+              @dragover="tagDragOver($event, { area: 'recent', projectId: p.id })"
+              @drop="tagDrop($event, { area: 'recent', projectId: p.id })"
               @click="router.push(`/projects/${p.id}`)"
             >
               <span class="flex items-center gap-2 text-sm font-medium"
@@ -386,16 +370,17 @@ async function refresh() {
             :project="p"
             :data-project-id="p.id"
             :data-project-row="i"
-            :data-project-drop-key="projectDropKey('results', p.id)"
             :data-selection-active="cursor === i"
             draggable="true"
             :class="
               tagDropTarget === projectDropKey('results', p.id) &&
-              'bg-accent/60 ring-2 ring-primary/60'
+              'bg-accent/60 outline-2 outline-primary/70 outline-offset-2'
             "
             @dragstart="
               $event.dataTransfer?.setData('application/x-repomeow-project', String(p.id))
             "
+            @dragover="tagDragOver($event, { area: 'results', projectId: p.id })"
+            @drop="tagDrop($event, { area: 'results', projectId: p.id })"
           />
         </div>
         <ProjectCompact
@@ -403,6 +388,8 @@ async function refresh() {
           :library="library"
           :active="cursor"
           :tag-drop-target="tagDropTarget"
+          @tag-drag-over="tagDragOver"
+          @tag-drop="tagDrop"
         />
         <p
           v-if="!results.length && !store.loading"
