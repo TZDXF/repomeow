@@ -43,6 +43,8 @@ export default {
     // project
     project_not_found: "Project not found",
     project_name_required: "Name is required",
+    workspace_name_required: "Workspace name is required",
+    workspace_not_found: "Workspace not found",
     project_path_conflict: "A project already exists at this path",
     move_invalid_dir_name: "Invalid directory name",
     move_same_location: "New location is the same as the current one",
@@ -262,6 +264,8 @@ export default {
     notify_send_failed: "Failed to send the notification",
     // AI
     ai_not_configured: "Configure the AI API key in Settings first",
+    ai_base_url_version_required:
+      "The Base URL must include an API version path (e.g. /v1, /v4, or /v1beta); it is not added automatically",
     ai_request_failed: "AI request failed",
     ai_auth_failed:
       "API key invalid or not authorized (provider returned 401/403). Check the key and that it matches this platform",
@@ -594,9 +598,12 @@ export default {
     seeAll: "See all",
     groups: "Workspaces",
     ungrouped: "Ungrouped",
+    searchDirectories: "Search folders",
+    noDirectories: "No matching folders",
     directories: "Browse by folder",
-    pin: "Pin or unpin tag",
     smart: "Smart filters",
+    reorder: "Drag to reorder",
+    dragTagToProject: "Drag onto a project to add this tag",
     any: "Any selected status and all selected tags",
     dirty: "Uncommitted",
     ahead: "Unpushed",
@@ -630,23 +637,13 @@ export default {
       sortByUpdated: "Recently updated",
       sortByCreated: "Recently created",
       viewGrid: "Grid view",
-      viewTable: "Table view",
       addProject: "Add project",
       emptyFiltered: "No matching projects",
       emptyAll: 'No projects yet. Click "Add project" in the top right.',
     },
-    table: {
-      name: "Name",
-      path: "Path",
-      branch: "Branch",
-      workspace: "Workspace",
+    summary: {
       tags: "Tags",
-      actions: "Actions",
       clean: "Clean",
-      unpushed: "Unpushed commits",
-      remoteAhead: "Remote ahead",
-    },
-    card: {
       unpushed: "Unpushed commits",
       remoteAhead: "Remote ahead",
     },
@@ -1946,7 +1943,7 @@ export default {
         "Copy these instructions into your global AGENTS.md so your agent knows when to use RepoMeow project terminals.",
       copyPrompt: "Copy instructions",
       promptText:
-        "## RepoMeow CLI terminal\n\nWhen a task requires running, observing, or interacting with a project terminal, use `repomeow-cli terminal` to control the RepoMeow desktop terminal. Use it when you need to:\n\n- Start, stop, or restart npm scripts discovered in the project or registered custom commands, such as development servers, builds, tests, and lint checks.\n- Keep a long-running process such as a development server running in a persistent terminal session for later inspection and interaction.\n- Read command output, follow logs, determine the actual result, or diagnose errors.\n- Respond to a confirmation or other prompt by writing text or Enter to the running PTY.\n- Restart the relevant process after code or configuration changes so the changes take effect.\n\nList existing terminals first and reuse the matching session. For a command that is already running, read its output or send input; restart it when changes need to be applied. After each operation, inspect the terminal output to confirm the actual result. The terminal supports npm scripts and custom commands and runs through the RepoMeow desktop app.",
+        '## RepoMeow CLI terminal\n\nFor projects registered in RepoMeow, prefer `repomeow-cli terminal` to run development servers, builds, tests, and lint checks in the desktop terminal. It accepts only discovered npm scripts and registered custom commands, not arbitrary shell commands.\n\n1. Run `repomeow-cli terminal list -p <project-dir>` and match sessions by command and working directory. Prefix each subcommand below with `repomeow-cli terminal`.\n2. If already running, read the logs with `output --id <terminal-id>` instead of launching another instance. Use `input --id <terminal-id> --text "<reply>" --enter` only when the process is waiting for input and the intended reply is clear.\n3. If the session has exited and needs another run, use `start --id <terminal-id>`. Only if no session matches, create and start one with `create npm -p <project-dir> --name <script-name>` or `create custom -p <project-dir> --id <custom-command-id>`.\n4. Use `restart` only to apply changes that cannot be hot-reloaded. Use `stop` only when necessary, as it ends the entire process tree. Pass `--id <terminal-id>` to both.\n5. Recheck status and recent output. Verify the exit result for builds, tests, and lint checks, or readiness for development servers. A successful CLI request does not mean the task succeeded.',
       skillsTitle: "Built-in skills",
       skillsHint:
         "Import the skill into the resource library, then deploy it to each agent's skills directory via Project → AI resources; after configuring PATH and restarting terminals and AI tools, agents can call repomeow-cli directly. Importing again refreshes the skill contents without embedding a local executable path.",
@@ -2147,7 +2144,9 @@ export default {
     ai: {
       title: "AI integration",
       baseUrl: "Base URL",
-      baseUrlPlaceholder: "https://api.deepseek.com/v1",
+      baseUrlPlaceholder: "https://api.example.com/v1",
+      baseUrlHint:
+        "Include a version path (e.g. /v1, /v4, /v1beta). Every API uses the URL exactly as entered; no version is added automatically",
       apiKey: "API Key",
       apiKeyPlaceholder: "sk-...",
       fetchModels: "Fetch models",
@@ -2160,7 +2159,6 @@ export default {
       testing: "Testing...",
       testSuccess: "Connection succeeded, model is available",
       testFailed: "Connection failed: {error}",
-      saved: "AI settings saved",
       concurrency: "Concurrency limit",
       concurrencyHint: "Maximum concurrent AI requests (1-5). Lower this if the API rate-limits.",
       moreModelSettings: "More model settings",
@@ -2188,7 +2186,7 @@ export default {
       ccSwitchNoKey: "No key",
       ccSwitchImport: "Import ({count})",
       ccSwitchImported:
-        "Imported {count} provider(s). Click Save to apply; fill in the API key for providers without one",
+        "Imported {count} provider(s); fill in the API key for providers without one",
       addProviderTitle: "Add provider",
       addProviderDesc:
         "Pick a provider from the built-in catalog to prefill the endpoint and preset models, or choose Custom to fill everything manually",
@@ -2241,8 +2239,6 @@ export default {
       modelCount: "{count} models",
       missingProviderId: "Provider ID is required",
       duplicateProviderId: "Duplicate provider ID: {id}",
-      configFile: "Config file:",
-      openConfigDir: "Open folder",
     },
     usage: {
       title: "AI Usage",
@@ -2808,9 +2804,6 @@ export default {
       },
       notifyGitHint: "Toggle code update notifications for this project",
       notifyWikiHint: "Toggle wiki update notifications for this project",
-      notifyChannelsTitle: "Notification channels",
-      notifyChannelsHint:
-        "Manage push channels (WeCom / DingTalk / Feishu / Telegram …) and what they subscribe to; without a channel the switches above push nowhere",
       noMatch: "No matching projects",
       empty: "No projects registered",
     },

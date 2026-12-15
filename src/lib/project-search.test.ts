@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { directoryGroups, indexProjects, projectStatuses, searchProjects } from "./project-search";
+import {
+  visibleDirectories,
+  directoryGroups,
+  indexProjects,
+  projectStatuses,
+  searchProjects,
+} from "./project-search";
 import type { Project } from "@/types";
 
 function project(id: number, name: string, path = `D:\\work\\front\\${name}`): Project {
@@ -67,6 +73,53 @@ describe("本地项目搜索", () => {
       1, 2, 3,
     ]);
     expect(index.map((e) => e.project.id)).toEqual([1, 2, 3]);
+  });
+  it("压缩单链但保留公共分叉和直接包含项目的父目录", () => {
+    const groups = directoryGroups(
+      [
+        project(1, "a", "/Users/me/code/apps/a"),
+        project(2, "b", "/Users/me/code/apps/team/web/b"),
+        project(3, "c", "/Users/me/code/libs/c"),
+      ],
+      "/Users/me/",
+    );
+    expect(groups.map(({ name, depth, ids }) => [name, depth, ids])).toEqual([
+      ["~/code", 0, [1, 2, 3]],
+      ["apps", 1, [1, 2]],
+      ["team/web", 2, [2]],
+      ["libs", 1, [3]],
+    ]);
+    const closed = ["dir:/Users/me/code/apps"];
+    expect(visibleDirectories(groups, closed, "web").map((s) => s.name)).toEqual([
+      "~/code",
+      "apps",
+      "team/web",
+    ]);
+    expect(visibleDirectories(groups, closed, "").map((s) => s.name)).toEqual([
+      "~/code",
+      "apps",
+      "libs",
+    ]);
+    expect(visibleDirectories(groups, closed, "missing")).toEqual([]);
+  });
+  it("折叠和搜索不跨盘符、根目录和网络共享", () => {
+    const groups = directoryGroups([
+      admin,
+      project(4, "api", "D:/work/back/api"),
+      project(5, "lib", "//server/share/lib"),
+      project(6, "app", "/app"),
+      repo,
+    ]);
+    expect(
+      visibleDirectories(groups, ["dir:D:/work", "dir:/"], "")
+        .map((s) => s.path)
+        .sort(),
+    ).toEqual(["/", "//server/share", "D:/work"]);
+    expect(visibleDirectories(groups, ["dir:D:/work"], "WORK\\front").map((s) => s.name)).toEqual([
+      "D:/work",
+      "front",
+    ]);
+    expect(groups.find((s) => s.path === "/home/open")?.name).toBe("home/open");
   });
   it("目录合并中间节点并区分同名父目录、盘符和路径边界", () => {
     const groups = directoryGroups([

@@ -100,7 +100,18 @@ repomeow-cli project set-wiki-auto-update -p <项目目录> --enabled true|false
 repomeow-cli project read-file -p <项目目录> --path src/lib/ai.ts [--offset-line 1] [--max-lines 400]
 repomeow-cli project reports [-p <项目目录>] [--limit 10]
 repomeow-cli project commands -p <项目目录>
+repomeow-cli project visits
 ```
+
+### `workspace`
+
+```powershell
+repomeow-cli workspace list
+repomeow-cli workspace set [--id <工作空间id>] --name <名称> [-p <项目目录>]...
+repomeow-cli workspace delete --id <工作空间id>
+```
+
+工作空间与成员关系保存在 RepoMeow 数据库，GUI 与 CLI 共用。`set` 不传 `--id` 时创建；传入 `-p` 的项目会从其它工作空间移出，不传 `-p` 时成员列表为空。`delete` 仅删除工作空间及成员关系，不删除项目。`project visits` 返回各项目最近主动打开时间 `at`（Unix 毫秒）与累计次数 `count`，供首页“最近使用 / 频率”排序使用。
 
 `add` 的 `--name` 缺省取目录 basename;`update` 缺省项保持原值;`delete` 仅移除登记与关联数据,不动磁盘目录。`read-file` 返回带 1-based 行号前缀的内容,`hasMore=true` 时用 `--offset-line <endLine+1>` 续读;拒绝越界与符号链接逃逸,二进制文件返回 `binary_file`。读取基于前 512KB 预览,`previewTruncated=true` 时不能继续读取预览范围之外的行,`totalLines` 也仅统计预览内容。`project commands` 是 `script list` 的兼容速查入口,新脚本优先使用后者。
 

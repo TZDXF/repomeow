@@ -26,6 +26,7 @@ mod tests;
 mod types;
 mod util;
 mod wiki_tool;
+mod workbench_tool;
 
 use crate::commands::pin::CardChange;
 use account_tool::*;
@@ -39,6 +40,7 @@ use tag_tool::*;
 use types::*;
 use util::*;
 use wiki_tool::*;
+use workbench_tool::*;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -60,6 +62,9 @@ enum Commands {
     /// 项目管理(登记/归档/开关)与数据查询
     #[command(subcommand)]
     Project(ProjectCommands),
+    /// 首页工作空间管理
+    #[command(subcommand)]
+    Workspace(WorkspaceCommands),
     /// 日报/周报与报告调度
     #[command(subcommand)]
     Report(ReportCommands),
@@ -169,6 +174,30 @@ enum WikiCommands {
 }
 
 #[derive(Debug, Subcommand)]
+enum WorkspaceCommands {
+    /// 列出工作空间及成员项目 id
+    List,
+    /// 创建或更新工作空间；给定项目会从其它工作空间移出
+    Set {
+        /// 工作空间 id；缺省创建新工作空间
+        #[arg(long)]
+        id: Option<String>,
+        /// 工作空间名称
+        #[arg(long)]
+        name: String,
+        /// 成员项目登记目录；可重复传入，缺省为空
+        #[arg(short = 'p', long = "project-directory", value_parser = crate::path_util::absolute_project_path)]
+        project_directories: Vec<String>,
+    },
+    /// 删除工作空间（不删除项目登记）
+    Delete {
+        /// 工作空间 id
+        #[arg(long)]
+        id: String,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum ProjectCommands {
     /// 读取项目内单个文本文件的指定行区间(content 带 1-based 行号前缀)
     ReadFile {
@@ -206,6 +235,8 @@ enum ProjectCommands {
         #[arg(long)]
         archived: bool,
     },
+    /// 查询项目最近访问时间与累计访问次数
+    Visits,
     /// 按登记目录查询单个项目(含已归档)
     Get {
         /// RepoMeow 中项目登记使用的目录
@@ -889,6 +920,7 @@ fn is_cli_head(arg: &str) -> bool {
             arg,
             "wiki"
                 | "project"
+                | "workspace"
                 | "report"
                 | "tag"
                 | "script"
@@ -1028,6 +1060,7 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
             | ProjectCommands::Reports { .. }
             | ProjectCommands::Commands { .. }
             | ProjectCommands::List { .. }
+            | ProjectCommands::Visits
             | ProjectCommands::Get { .. },
         ) => &[],
         Commands::Project(_) => &[
@@ -1043,6 +1076,8 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
             | ReportCommands::SchedulesSave { .. }
             | ReportCommands::SystemScheduleSave { .. },
         ) => &["report", "ai"],
+        Commands::Workspace(WorkspaceCommands::List) => &[],
+        Commands::Workspace(_) => &["workbench"],
         Commands::Tag(TagCommands::List) => &[],
         Commands::Tag(_) => &["tag", "project"],
         Commands::Script(ScriptCommands::List { .. }) => &[],
@@ -1167,8 +1202,17 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
         Commands::Wiki(WikiCommands::Delete { project_directory }) => {
             delete_wiki_impl(&project_directory, None)
         }
+        // ── 首页工作空间 ──────────────────────────────────────────────
+        Commands::Workspace(WorkspaceCommands::List) => list_workspaces_impl(None),
+        Commands::Workspace(WorkspaceCommands::Set {
+            id,
+            name,
+            project_directories,
+        }) => save_workspace_impl(id, &name, &project_directories, None),
+        Commands::Workspace(WorkspaceCommands::Delete { id }) => delete_workspace_impl(&id, None),
         // ── 项目登记管理 ─────────────────────────────────────────────
         Commands::Project(ProjectCommands::List { archived }) => list_projects_impl(archived, None),
+        Commands::Project(ProjectCommands::Visits) => list_project_visits_impl(None),
         Commands::Project(ProjectCommands::Get { project_directory }) => {
             get_project_impl(ProjectDirectoryInput { project_directory }, None)
         }

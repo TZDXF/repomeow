@@ -33,8 +33,19 @@ fn temp_dir(tag: &str) -> PathBuf {
 #[test]
 fn cli_head_detection_only_accepts_known_subcommands() {
     for head in [
-        "wiki", "project", "report", "tag", "script", "pin", "hidden", "ai", "prompt", "account",
-        "file", "terminal",
+        "wiki",
+        "project",
+        "report",
+        "tag",
+        "script",
+        "pin",
+        "hidden",
+        "ai",
+        "prompt",
+        "account",
+        "file",
+        "terminal",
+        "workspace",
     ] {
         assert!(is_cli_head(head), "should enter CLI mode: {head}");
     }
@@ -1139,4 +1150,55 @@ fn cli_project_identity_is_absolute_and_rejects_blank() {
         project_directory,
         absolute_project_path(&project_directory).unwrap()
     );
+}
+
+#[test]
+fn cli_workspaces_and_visits_use_shared_database() {
+    let root = temp_dir("workbench");
+    let project = root.join("project");
+    fs::create_dir_all(&project).unwrap();
+    let project_directory = project.to_string_lossy().to_string();
+    add_project_impl(&project_directory, None, None, Some(&root)).unwrap();
+
+    let saved = save_workspace_impl(
+        None,
+        "核心",
+        std::slice::from_ref(&project_directory),
+        Some(&root),
+    )
+    .unwrap();
+    let id = saved["id"].as_str().unwrap().to_string();
+    assert_eq!(saved["ids"], json!([1]));
+    let listed = list_workspaces_impl(Some(&root)).unwrap();
+    assert_eq!(listed["workspaces"][0]["name"], json!("核心"));
+
+    {
+        let db = open_db(&root).unwrap();
+        let conn = db.0.lock().unwrap();
+        crate::commands::workbench::record_visit(&conn, 1).unwrap();
+    }
+    let visits = list_project_visits_impl(Some(&root)).unwrap();
+    assert_eq!(visits["visits"]["1"]["count"], json!(1));
+    assert!(visits["visits"]["1"]["at"].as_i64().unwrap() > 0);
+
+    let reparsed = Cli::try_parse_from([
+        "repomeow",
+        "workspace",
+        "set",
+        "--id",
+        &id,
+        "--name",
+        "核心",
+        "-p",
+        &project_directory,
+        "-p",
+        &project_directory,
+    ]);
+    assert!(reparsed.is_ok());
+    delete_workspace_impl(&id, Some(&root)).unwrap();
+    assert_eq!(
+        list_workspaces_impl(Some(&root)).unwrap()["workspaces"],
+        json!([])
+    );
+    let _ = fs::remove_dir_all(root);
 }

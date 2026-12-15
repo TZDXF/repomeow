@@ -67,6 +67,7 @@ function onRowClick(row: FileTreeRow<T>) {
           : '',
         row.dimmed ? 'opacity-50' : '',
       ]"
+      :data-selection-active="isSelected(row)"
       :style="flat ? undefined : { paddingLeft: `${8 + row.depth * 14}px` }"
       :title="row.loading ? undefined : (row.title ?? row.fullPath)"
       @click="onRowClick(row)"

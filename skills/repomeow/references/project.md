@@ -28,6 +28,20 @@ repomeow-cli project set-auto-pull -p <项目目录> --enabled true|false
 repomeow-cli project set-wiki-auto-update -p <项目目录> --enabled true|false
 ```
 
+## 工作空间与访问统计
+
+```powershell
+# 工作空间列表 / 创建或覆盖成员 / 删除（不影响项目登记）
+repomeow-cli workspace list
+repomeow-cli workspace set [--id <工作空间id>] --name <名称> [-p <项目目录>]...
+repomeow-cli workspace delete --id <工作空间id>
+
+# 最近主动打开时间 at（Unix 毫秒）与累计次数 count
+repomeow-cli project visits
+```
+
+`workspace set` 不传 `--id` 时创建；项目最多属于一个工作空间，重复 `-p` 会去重，不传 `-p` 表示空成员。GUI 与 CLI 共用数据库，修改后首页自动刷新。
+
 ## Wiki 查询与管理
 
 ```powershell

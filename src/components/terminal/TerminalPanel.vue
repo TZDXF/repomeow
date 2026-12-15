@@ -243,6 +243,7 @@ function selectTerminal(id: number) {
               v-for="s in orderedList"
               :key="s.id"
               class="group flex h-7 shrink-0 cursor-pointer touch-none items-center gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-colors hover:bg-accent"
+              :data-selection-active="active?.id === s.id"
               :class="active?.id === s.id && 'bg-accent text-foreground'"
               :data-tab-active="active?.id === s.id || undefined"
               :title="`${s.command} · ${t(`terminal.status.${s.status}`)}`"

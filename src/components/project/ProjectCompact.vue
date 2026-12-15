@@ -13,10 +13,12 @@ import {
   Braces,
   FileCode,
 } from "@lucide/vue";
+import ProjectTags from "./ProjectTags.vue";
 import ProjectGitSummary from "./ProjectGitSummary.vue";
 import FavoriteToggle from "./FavoriteToggle.vue";
 import ProjectActionsMenu from "./ProjectActionsMenu.vue";
 import { formatRelativeTime } from "@/lib/format";
+import { projectDropKey, type ProjectDropTarget } from "@/lib/tag-dnd";
 import { useWorkbenchStore } from "@/stores/workbench";
 import type { Library } from "@/composables/useProjectLibrary";
 import type { Project } from "@/types";
@@ -24,7 +26,11 @@ import type { Project } from "@/types";
 const { t } = useI18n(),
   router = useRouter(),
   bench = useWorkbenchStore(),
-  props = defineProps<{ library: Library; active: number }>(),
+  props = defineProps<{ library: Library; active: number; tagDropTarget: string | null }>(),
+  emit = defineEmits<{
+    "tag-drag-over": [event: DragEvent, target: ProjectDropTarget];
+    "tag-drop": [event: DragEvent, target: ProjectDropTarget];
+  }>(),
   { results, openExternal, now } = props.library,
   shortcuts = [
     ["default", CodeXml],
@@ -68,10 +74,19 @@ function icon(p: Project) {
       v-for="(p, i) in results"
       :key="p.id"
       :data-project-row="i"
+      :data-project-id="p.id"
+      data-tag-drop-area="results"
+      :data-selection-active="active === i"
       draggable="true"
       class="group [content-visibility:auto] flex h-11 cursor-pointer items-center gap-2 rounded-md px-1 text-sm hover:bg-accent/60"
-      :class="active === i && 'bg-accent'"
+      :class="[
+        active === i && 'bg-accent',
+        tagDropTarget === projectDropKey('results', p.id) &&
+          'bg-accent/60 outline-2 outline-primary/70 outline-offset-2',
+      ]"
       @dragstart="$event.dataTransfer?.setData('application/x-repomeow-project', String(p.id))"
+      @dragover="emit('tag-drag-over', $event, { area: 'results', projectId: p.id })"
+      @drop="emit('tag-drop', $event, { area: 'results', projectId: p.id })"
       @click="router.push(`/projects/${p.id}`)"
     >
       <FavoriteToggle :project="p" />
@@ -88,22 +103,19 @@ function icon(p: Project) {
       >
         {{ p.name }}
       </button>
-      <span v-if="!p.path_exists" class="text-xs text-destructive">{{
+      <span v-if="!p.path_exists" class="shrink-0 text-xs text-destructive">{{
         t("projects.status.pathMissing")
       }}</span>
-      <span
-        dir="rtl"
-        class="hidden min-w-0 flex-1 truncate text-left text-xs text-muted-foreground @lg:block"
-        :title="p.path"
-        ><bdi dir="ltr">{{ p.path }}</bdi></span
-      >
-      <span class="hidden w-28 items-center gap-1 truncate text-xs text-muted-foreground @3xl:flex"
+      <ProjectTags :tags="p.tags" :limit="2" class="hidden flex-1 @sm:flex" />
+      <span class="hidden w-28 items-center gap-1 truncate text-xs text-muted-foreground @2xl:flex"
         ><GitBranch v-if="p.git?.is_repo" class="size-3 shrink-0" /><span class="truncate">{{
           p.git?.branch
         }}</span></span
       >
-      <div class="flex w-24 justify-end"><ProjectGitSummary :git="p.git" /></div>
-      <span class="hidden w-20 truncate text-right text-xs text-muted-foreground @2xl:block">{{
+      <div class="flex min-w-0 max-w-28 justify-end @lg:w-24">
+        <ProjectGitSummary :git="p.git" />
+      </div>
+      <span class="hidden w-20 truncate text-right text-xs text-muted-foreground @3xl:block">{{
         formatRelativeTime((bench.visits[p.id]?.at ?? 0) / 1000, now.getTime() / 1000)
       }}</span>
       <div

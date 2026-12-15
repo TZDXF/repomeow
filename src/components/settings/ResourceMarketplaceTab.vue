@@ -296,6 +296,7 @@ async function openSkillPage(skill: ResourceMarketplaceSkill) {
                 :key="source.id"
                 type="button"
                 class="hover:bg-accent w-full truncate rounded-sm px-2 py-1.5 text-left text-xs"
+                :data-selection-active="activeSourceId === source.id"
                 :class="activeSourceId === source.id ? 'bg-accent text-foreground' : ''"
                 :title="source.url || source.name"
                 @click="selectSource(source.id)"

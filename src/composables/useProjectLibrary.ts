@@ -1,4 +1,5 @@
-import { computed, watch } from "vue";
+import { homeDir } from "@tauri-apps/api/path";
+import { computed, ref, watch } from "vue";
 import { useNow } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import { useTagsStore } from "@/stores/tags";
@@ -53,14 +54,9 @@ export function useProjectLibrary() {
         },
       ];
     }),
-    folders = computed(() =>
-      directoryGroups(all.value).map((g) => ({
-        id: `dir:${g.path}`,
-        name: g.path,
-        ids: g.ids,
-      })),
-    ),
-    scope = computed(() => {
+    home = ref(""),
+    folders = computed(() => directoryGroups(all.value, home.value)),
+    scope = computed<{ id: string; name: string; ids: number[]; path?: string } | undefined>(() => {
       const id = f.value.scope;
       return (
         primary.value.find((s) => s.id === id) ??
@@ -75,13 +71,10 @@ export function useProjectLibrary() {
           counts.set(tag.id, (counts.get(tag.id) ?? 0) + 1);
         }
       }
-      return tags.tags
-        .map((tag) => ({
-          ...tag,
-          count: counts.get(tag.id) ?? 0,
-          pinned: bench.pinnedTags.includes(tag.id),
-        }))
-        .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+      return tags.tags.map((tag) => ({
+        ...tag,
+        count: counts.get(tag.id) ?? 0,
+      }));
     }),
     flags = computed(
       () =>
@@ -117,6 +110,13 @@ export function useProjectLibrary() {
           (!selected.length ||
             statuses.some((key) => selected.includes(key) && flags.value.get(p.id)?.[key])),
       );
+    });
+  void homeDir()
+    .then((path) => {
+      home.value = path;
+    })
+    .catch(() => {
+      /* 浏览器预览中保留绝对路径 */
     });
   function compare(a: Project, b: Project) {
     const key = f.value.scope === "recent" ? "recent" : settings.projectsSortKey,

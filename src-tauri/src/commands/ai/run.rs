@@ -4,6 +4,7 @@ use std::sync::{Mutex, OnceLock};
 use tauri::AppHandle;
 use tokio_util::sync::CancellationToken;
 
+use crate::ai::catalog;
 use crate::ai::sdk::{self, AiConfig, ChatOutput};
 use crate::commands::usage::insert_usage_row;
 use crate::db::Db;
@@ -64,8 +65,14 @@ pub async fn ai_list_models(config: AiConfig) -> AppResult<Vec<String>> {
 }
 
 #[tauri::command]
-pub async fn ai_test_connection(app: AppHandle) -> AppResult<()> {
-    let config = sdk::load_config(&app);
+pub async fn ai_test_connection(app: AppHandle, provider_id: Option<String>) -> AppResult<()> {
+    let config = match provider_id {
+        Some(provider_id) => {
+            let file = catalog::load_ai_config_file(&app);
+            catalog::legacy_ai_config_for_provider(&file, &provider_id).normalized()
+        }
+        None => sdk::load_config(&app),
+    };
     // 设置页的「测试」是即时探测:30s 总超时,超时会以 ai_timeout 返回,
     // 不会像旧实现那样在无超时的情况下一直挂着(看起来像「没有任何反应」)
     sdk::ping(&config, 30_000).await

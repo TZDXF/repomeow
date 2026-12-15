@@ -152,6 +152,7 @@ function key(e: KeyboardEvent) {
               :id="`launch-${i}`"
               :key="action"
               class="flex w-full rounded-md px-3 py-2 hover:bg-accent"
+              :data-selection-active="cursor === i"
               :class="cursor === i && 'bg-accent'"
               @click="run(project, action)"
             >
@@ -169,6 +170,7 @@ function key(e: KeyboardEvent) {
               :id="`launch-${i}`"
               :key="p.id"
               class="flex items-center rounded-md hover:bg-accent/60 [content-visibility:auto] [contain-intrinsic-height:52px]"
+              :data-selection-active="cursor === i"
               :class="cursor === i && 'bg-accent'"
             >
               <button

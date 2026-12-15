@@ -1,6 +1,7 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import {
   AI_API_TYPES,
+  hasAiBaseUrlVersion,
   isChatThinkingLevel,
   isKnownAiApiType,
   type AiApiType,
@@ -26,6 +27,27 @@ describe("isKnownAiApiType", () => {
     expect(isKnownAiApiType(external)).toBe(false);
     expectTypeOf<AiApiType>().toMatchTypeOf<string>();
     expectTypeOf<KnownAiApiType>().toEqualTypeOf<(typeof AI_API_TYPES)[number]>();
+  });
+});
+
+describe("hasAiBaseUrlVersion", () => {
+  it("requires an explicit API version as the final path segment", () => {
+    for (const url of [
+      "https://api.example.com/v1",
+      "https://api.example.com/v1/",
+      "https://open.bigmodel.cn/api/paas/v4",
+      "https://generativelanguage.googleapis.com/v1beta",
+    ]) {
+      expect(hasAiBaseUrlVersion(url)).toBe(true);
+    }
+    for (const url of [
+      "",
+      "https://api.example.com",
+      "https://api.example.com/v1/models",
+      "https://api.example.com/version",
+    ]) {
+      expect(hasAiBaseUrlVersion(url)).toBe(false);
+    }
   });
 });
 
@@ -59,7 +81,7 @@ describe("draftModel api round-trip", () => {
       id: "anthropic",
       name: "Anthropic",
       api: "anthropic-messages",
-      baseUrl: "https://api.anthropic.com",
+      baseUrl: "https://api.anthropic.com/v1",
       apiKey: "",
       models: [
         draftModel({

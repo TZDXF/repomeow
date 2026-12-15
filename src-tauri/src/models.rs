@@ -1,4 +1,27 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// 首页工作空间；ids 为成员项目 id，一个项目最多属于一个工作空间。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Workspace {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub ids: Vec<i64>,
+}
+
+/// 主动打开项目的访问统计；at 为 Unix 毫秒，count 为累计次数。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Visit {
+    pub at: i64,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkbenchState {
+    pub workspaces: Vec<Workspace>,
+    pub visits: HashMap<i64, Visit>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Tag {

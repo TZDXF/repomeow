@@ -2,7 +2,8 @@
 import { computed, defineAsyncComponent, ref, watch, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
-import { useElementSize, useLocalStorage } from "@vueuse/core";
+import { toast } from "vue-sonner";
+import { useElementSize, useEventListener, useLocalStorage } from "@vueuse/core";
 import {
   Layers,
   ArrowDownUp,
@@ -17,7 +18,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Table2,
   X,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
@@ -32,7 +32,6 @@ import ScrollArea from "@/components/common/ScrollArea.vue";
 import AddProjectDialog from "@/components/project/AddProjectDialog.vue";
 import ProjectGitSummary from "@/components/project/ProjectGitSummary.vue";
 import ProjectCard from "@/components/project/ProjectCard.vue";
-import ProjectTable from "@/components/project/ProjectTable.vue";
 import ProjectCompact from "@/components/project/ProjectCompact.vue";
 import ProjectSidebar from "@/components/project/ProjectSidebar.vue";
 import WorkspaceEditor from "@/components/project/WorkspaceEditor.vue";
@@ -40,8 +39,17 @@ import { useProjectLibrary } from "@/composables/useProjectLibrary";
 import { useWorkbenchStore } from "@/stores/workbench";
 import { useSettingsStore, type ProjectsSortKey } from "@/stores/settings";
 import { useProjectsStore } from "@/stores/projects";
+import { useTagsStore } from "@/stores/tags";
 import { formatRelativeTime } from "@/lib/format";
 import { isMacOS } from "@/lib/platform";
+import {
+  droppedTagId,
+  isTagDrag,
+  projectDropKey,
+  TAG_POINTER_DRAG_EVENT,
+  type ProjectDropTarget,
+  type TagPointerDragDetail,
+} from "@/lib/tag-dnd";
 
 const WorkspaceActions = defineAsyncComponent(
     () => import("@/components/project/WorkspaceActions.vue"),
@@ -56,6 +64,7 @@ const WorkspaceActions = defineAsyncComponent(
   bench = useWorkbenchStore(),
   settings = useSettingsStore(),
   store = useProjectsStore(),
+  tags = useTagsStore(),
   library = useProjectLibrary(),
   { scope, tagList, results, recent, filtered, select, now } = library,
   sidebar = useLocalStorage("repomeow:home-sidebar", true),
@@ -63,11 +72,11 @@ const WorkspaceActions = defineAsyncComponent(
   saving = ref(false),
   checking = ref(false),
   cursor = ref(-1),
+  tagDropTarget = ref<string | null>(null),
   search = ref<HTMLInputElement>(),
   modes = [
     ["compact", List, "workbench.compact"],
     ["grid", LayoutGrid, "projects.home.viewGrid"],
-    ["table", Table2, "projects.home.viewTable"],
   ] as const,
   sorts: Record<ProjectsSortKey, string> = {
     name: "projects.home.sortByName",
@@ -123,7 +132,7 @@ function key(e: KeyboardEvent) {
     }
     return;
   }
-  if ((e.key === "ArrowDown" || e.key === "ArrowUp") && settings.projectsViewMode === "compact") {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
     const start = cursor.value < 0 && e.key === "ArrowUp" ? 0 : cursor.value;
     cursor.value = (start + (e.key === "ArrowUp" ? -1 : 1) + n) % n;
@@ -134,6 +143,71 @@ function key(e: KeyboardEvent) {
     );
   }
 }
+function tagDragOver(e: DragEvent, target: ProjectDropTarget) {
+  if (!isTagDrag(e.dataTransfer)) {
+    return;
+  }
+  e.preventDefault();
+  e.dataTransfer!.dropEffect = "copy";
+  tagDropTarget.value = projectDropKey(target.area, target.projectId);
+}
+function tagDragLeave(e: DragEvent) {
+  if (!(e.target instanceof Element)) {
+    return;
+  }
+  const related = e.relatedTarget;
+  if (related instanceof Node && e.target.closest("[data-project-id]")?.contains(related)) {
+    return;
+  }
+  tagDropTarget.value = null;
+}
+async function tagDrop(e: DragEvent, target: ProjectDropTarget) {
+  const tagId = droppedTagId(e.dataTransfer);
+  if (tagId === undefined) {
+    return;
+  }
+  e.preventDefault();
+  tagDropTarget.value = null;
+  await assignTagToProject(tagId, target);
+}
+async function assignTagToProject(tagId: number, target: ProjectDropTarget) {
+  const project = store.getProjectById(target.projectId);
+  if (!project || project.tags.some((tag) => tag.id === tagId)) {
+    return;
+  }
+  try {
+    await tags.setProjectTags(target.projectId, [...project.tags.map((tag) => tag.id), tagId]);
+    await store.refreshProject(target.projectId);
+  } catch (error) {
+    toast.error(String(error));
+  }
+}
+
+function pointerProjectTarget(clientX: number, clientY: number): ProjectDropTarget | undefined {
+  const element = document
+    .elementFromPoint(clientX, clientY)
+    ?.closest<HTMLElement>("[data-tag-drop-area][data-project-id]");
+  if (!element) {
+    return undefined;
+  }
+  const area = element.dataset.tagDropArea,
+    projectId = Number(element.dataset.projectId);
+  return (area === "recent" || area === "results") &&
+    Number.isSafeInteger(projectId) &&
+    projectId > 0
+    ? { area, projectId }
+    : undefined;
+}
+
+useEventListener(window, TAG_POINTER_DRAG_EVENT, (event) => {
+  const { phase, tagId, clientX, clientY } = (event as CustomEvent<TagPointerDragDetail>).detail,
+    target = pointerProjectTarget(clientX, clientY);
+  tagDropTarget.value =
+    phase === "move" && target ? projectDropKey(target.area, target.projectId) : null;
+  if (phase === "end" && target) {
+    void assignTagToProject(tagId, target);
+  }
+});
 async function refresh() {
   checking.value = true;
   const queue = results.value.filter((p) => p.path_exists);
@@ -199,7 +273,7 @@ async function refresh() {
           ><Button size="sm"><Plus />{{ t("projects.home.addProject") }}</Button></AddProjectDialog
         >
       </header>
-      <ScrollArea data-project-list class="min-h-0 flex-1">
+      <ScrollArea data-project-list class="min-h-0 flex-1" @dragleave="tagDragLeave">
         <section v-if="!filtered && recent.length" class="border-b px-5 py-4">
           <div class="flex items-center justify-between">
             <button
@@ -219,20 +293,26 @@ async function refresh() {
             <button
               v-for="p in recent.slice(0, recentLimit)"
               :key="p.id"
-              class="h-24 min-w-0 flex-1 max-w-72 rounded-lg border bg-card p-3 text-left hover:border-primary/50 hover:bg-accent/40"
+              class="min-w-0 flex-1 max-w-72 rounded-lg border bg-card p-3 text-left hover:border-primary/50 hover:bg-accent/40"
               :title="p.path"
+              :data-project-id="p.id"
+              data-tag-drop-area="recent"
               draggable="true"
+              :class="
+                tagDropTarget === projectDropKey('recent', p.id) &&
+                'bg-accent/60 outline-2 outline-primary/70 outline-offset-2'
+              "
               @dragstart="
                 $event.dataTransfer?.setData('application/x-repomeow-project', String(p.id))
               "
+              @dragover="tagDragOver($event, { area: 'recent', projectId: p.id })"
+              @drop="tagDrop($event, { area: 'recent', projectId: p.id })"
               @click="router.push(`/projects/${p.id}`)"
             >
               <span class="flex items-center gap-2 text-sm font-medium"
                 ><FolderGit2 class="size-4 shrink-0 text-primary" /><span class="truncate">{{
                   p.name
                 }}</span></span
-              ><span dir="rtl" class="mt-1 block truncate text-left text-xs text-muted-foreground"
-                ><bdi dir="ltr">{{ p.path }}</bdi></span
               ><span class="mt-2 flex justify-between gap-2 text-xs text-muted-foreground"
                 ><span class="flex min-w-0 items-center gap-1"
                   ><span class="truncate">{{ p.git?.branch }}</span
@@ -245,7 +325,7 @@ async function refresh() {
           </div>
         </section>
         <div class="flex flex-wrap items-center gap-2 px-5 py-3">
-          <h2 class="max-w-60 truncate text-sm font-semibold" :title="scope?.name">
+          <h2 class="max-w-60 truncate text-sm font-semibold" :title="scope?.path ?? scope?.name">
             {{ scope?.name ?? t("workbench.results") }}
           </h2>
           <span class="text-xs tabular-nums text-muted-foreground">{{ results.length }}</span>
@@ -273,7 +353,7 @@ async function refresh() {
           ></template>
           <div class="ml-auto flex items-center gap-1">
             <Button
-              v-if="filtered && results.length"
+              v-if="filtered && bench.filters.scope !== 'recent' && results.length"
               size="icon-sm"
               variant="ghost"
               :title="t('workbench.batch')"
@@ -319,20 +399,36 @@ async function refresh() {
         </div>
         <div
           v-if="settings.projectsViewMode === 'grid'"
-          class="grid gap-3 px-4 pb-4 [grid-template-columns:repeat(auto-fill,minmax(280px,1fr))]"
+          class="grid gap-3 px-4 pb-4 [grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr))]"
         >
           <ProjectCard
-            v-for="p in results"
+            v-for="(p, i) in results"
             :key="p.id"
             :project="p"
+            :data-project-id="p.id"
+            data-tag-drop-area="results"
+            :data-project-row="i"
+            :data-selection-active="cursor === i"
             draggable="true"
+            :class="
+              tagDropTarget === projectDropKey('results', p.id) &&
+              'bg-accent/60 outline-2 outline-primary/70 outline-offset-2'
+            "
             @dragstart="
               $event.dataTransfer?.setData('application/x-repomeow-project', String(p.id))
             "
+            @dragover="tagDragOver($event, { area: 'results', projectId: p.id })"
+            @drop="tagDrop($event, { area: 'results', projectId: p.id })"
           />
         </div>
-        <ProjectTable v-else-if="settings.projectsViewMode === 'table'" :projects="results" />
-        <ProjectCompact v-else :library="library" :active="cursor" />
+        <ProjectCompact
+          v-else
+          :library="library"
+          :active="cursor"
+          :tag-drop-target="tagDropTarget"
+          @tag-drag-over="tagDragOver"
+          @tag-drop="tagDrop"
+        />
         <p
           v-if="!results.length && !store.loading"
           class="py-16 text-center text-sm text-muted-foreground"

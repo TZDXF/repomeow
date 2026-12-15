@@ -6,9 +6,9 @@ use tauri::AppHandle;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::llm::{
-    complete_simple, AssistantContent, Context, InputKind, Message, Model, ModelCost,
-    ModelCostRates, SimpleStreamOptions, StopReason, UserContent, UserMessage,
     API_ANTHROPIC_MESSAGES, API_GOOGLE_GENERATIVE_AI, API_OPENAI_COMPLETIONS, API_OPENAI_RESPONSES,
+    AssistantContent, Context, InputKind, Message, Model, ModelCost, ModelCostRates,
+    SimpleStreamOptions, StopReason, UserContent, UserMessage, complete_simple,
 };
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::time_util::now_ts_nanos;
@@ -59,6 +59,13 @@ impl AiConfig {
             || (require_model && self.ai_model.is_empty())
         {
             return Err(AppError::coded(ErrorCode::AiNotConfigured, ""));
+        }
+        let request_base_url = self
+            .resolved_model
+            .as_ref()
+            .map_or(self.ai_base_url.as_str(), |model| model.base_url.as_str());
+        if !crate::ai::catalog::has_base_url_version(request_base_url) {
+            return Err(AppError::coded(ErrorCode::AiBaseUrlVersionRequired, ""));
         }
         Ok(())
     }
@@ -391,7 +398,7 @@ pub async fn ping(config: &AiConfig, timeout_ms: u64) -> AppResult<()> {
                 return Err(AppError::coded(
                     ErrorCode::AiTimeout,
                     format!("timeout: 测试连接超过 {}ms 未完成", timeout_ms),
-                ))
+                ));
             }
         };
     if matches!(
@@ -492,7 +499,7 @@ pub async fn chat_with_timeout(
                     "timeout: AI 请求超过 {}ms 未完成",
                     total_timeout.as_millis()
                 ),
-            ))
+            ));
         }
     };
     if matches!(
@@ -542,7 +549,7 @@ fn model_list_url(config: &AiConfig) -> AppResult<String> {
     let base = config.ai_base_url.trim_end_matches('/');
     match config.api.as_str() {
         API_OPENAI_COMPLETIONS | API_OPENAI_RESPONSES => Ok(format!("{base}/models")),
-        API_ANTHROPIC_MESSAGES => Ok(format!("{base}/v1/models")),
+        API_ANTHROPIC_MESSAGES => Ok(format!("{base}/models")),
         API_GOOGLE_GENERATIVE_AI => Ok(format!("{base}/models?key={}", config.ai_api_key)),
         api => Err(AppError::coded(
             ErrorCode::AiRequestFailed,
@@ -735,13 +742,13 @@ mod tests {
     #[test]
     fn model_list_urls_follow_wire_api() {
         let mut config = AiConfig {
-            ai_base_url: "https://example.com".into(),
+            ai_base_url: "https://example.com/v1".into(),
             ai_api_key: "key".into(),
             ..Default::default()
         };
         assert_eq!(
             model_list_url(&config).unwrap(),
-            "https://example.com/models"
+            "https://example.com/v1/models"
         );
         config.api = API_ANTHROPIC_MESSAGES.into();
         assert_eq!(
@@ -751,13 +758,37 @@ mod tests {
         config.api = API_GOOGLE_GENERATIVE_AI.into();
         assert_eq!(
             model_list_url(&config).unwrap(),
-            "https://example.com/models?key=key"
+            "https://example.com/v1/models?key=key"
         );
+    }
+
+    #[test]
+    fn config_validation_requires_an_explicit_version_for_every_api() {
+        for api in [
+            API_OPENAI_COMPLETIONS,
+            API_OPENAI_RESPONSES,
+            API_ANTHROPIC_MESSAGES,
+            API_GOOGLE_GENERATIVE_AI,
+        ] {
+            let config = AiConfig {
+                ai_base_url: "https://example.com".into(),
+                ai_api_key: "key".into(),
+                ai_model: "model".into(),
+                api: api.into(),
+                resolved_model: None,
+            };
+            assert!(
+                config
+                    .validate(true)
+                    .unwrap_err()
+                    .is_code(ErrorCode::AiBaseUrlVersionRequired)
+            );
+        }
     }
 
     fn config_with_key(key: &str) -> AiConfig {
         AiConfig {
-            ai_base_url: "https://example.com".into(),
+            ai_base_url: "https://example.com/v1".into(),
             ai_api_key: key.into(),
             ai_model: "m".into(),
             ..Default::default()
@@ -1052,8 +1083,10 @@ mod tests {
             );
         }
         // 404 同理
-        assert!(map_assistant_error("404: proxy route not found")
-            .is_code(ErrorCode::AiEndpointNotFound));
+        assert!(
+            map_assistant_error("404: proxy route not found")
+                .is_code(ErrorCode::AiEndpointNotFound)
+        );
         // 没有状态码时启发式照旧生效
         assert!(
             map_assistant_error("connect error: error sending request: proxy connect failed")

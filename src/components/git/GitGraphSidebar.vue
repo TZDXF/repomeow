@@ -135,6 +135,7 @@ function onBranchRowClick(prefix: string, row: BranchTreeRow) {
               <ContextMenuTrigger as-child :disabled="!row.node.branch">
                 <button
                   class="flex w-full items-center gap-1.5 rounded-sm py-1 pr-2 text-left text-xs transition-colors hover:bg-accent"
+                  :data-selection-active="!!row.node.branch && selectedBranch === row.node.branch"
                   :class="[
                     row.node.branch === currentBranch ? 'font-semibold' : '',
                     row.node.branch && selectedBranch === row.node.branch ? 'bg-accent' : '',
@@ -239,6 +240,7 @@ function onBranchRowClick(prefix: string, row: BranchTreeRow) {
               <ContextMenuTrigger as-child :disabled="!row.node.branch">
                 <button
                   class="flex w-full items-center gap-1.5 rounded-sm py-1 pr-2 text-left text-xs transition-colors hover:bg-accent"
+                  :data-selection-active="!!row.node.branch && selectedBranch === row.node.branch"
                   :class="row.node.branch && selectedBranch === row.node.branch ? 'bg-accent' : ''"
                   :style="{ paddingLeft: `${8 + row.depth * 12}px` }"
                   @click="onBranchRowClick('remote', row)"
