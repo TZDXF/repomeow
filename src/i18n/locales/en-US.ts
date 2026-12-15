@@ -599,7 +599,6 @@ export default {
     searchDirectories: "Search folders",
     noDirectories: "No matching folders",
     directories: "Browse by folder",
-    pin: "Pin or unpin tag",
     smart: "Smart filters",
     reorder: "Drag to reorder",
     dragTagToProject: "Drag onto a project to add this tag",

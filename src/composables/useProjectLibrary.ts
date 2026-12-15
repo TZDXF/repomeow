@@ -71,13 +71,10 @@ export function useProjectLibrary() {
           counts.set(tag.id, (counts.get(tag.id) ?? 0) + 1);
         }
       }
-      return tags.tags
-        .map((tag) => ({
-          ...tag,
-          count: counts.get(tag.id) ?? 0,
-          pinned: bench.pinnedTags.includes(tag.id),
-        }))
-        .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+      return tags.tags.map((tag) => ({
+        ...tag,
+        count: counts.get(tag.id) ?? 0,
+      }));
     }),
     flags = computed(
       () =>

@@ -560,7 +560,6 @@ export default {
     searchDirectories: "搜索目录",
     noDirectories: "没有匹配的目录",
     directories: "按目录浏览",
-    pin: "置顶或取消置顶标签",
     smart: "智能筛选",
     reorder: "拖拽排序",
     dragTagToProject: "拖到项目上以添加此标签",

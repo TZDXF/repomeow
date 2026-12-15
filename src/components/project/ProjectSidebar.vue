@@ -11,7 +11,6 @@ import {
   Folder,
   ChevronRight,
   FolderOpen,
-  Pin,
   Plus,
   Settings2,
   X,
@@ -325,15 +324,6 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
               <i class="size-2 shrink-0 rounded-full" :style="{ backgroundColor: tag.color }" />
               <span>{{ tag.name }}</span>
               <Check v-if="bench.filters.tags.includes(tag.id)" />
-            </button>
-            <button
-              class="tool"
-              :class="!tag.pinned && 'opacity-0 group-hover:opacity-100'"
-              :aria-pressed="tag.pinned"
-              :title="t('workbench.pin')"
-              @click="toggle(bench.pinnedTags, tag.id)"
-            >
-              <Pin />
             </button>
             <small class="count">{{ tag.count }}</small>
           </div>
