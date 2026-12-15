@@ -2,12 +2,11 @@
 import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
-import { ChevronDown, Search } from "@lucide/vue";
+import { Search } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import { Switch } from "@/components/ui/switch";
-import NotifyChannelSettings from "@/components/settings/NotifyChannelSettings.vue";
 import { cmd } from "@/lib/tauri";
 import { matchesTrackingProject } from "@/lib/tracking";
 import { useProjectsStore } from "@/stores/projects";
@@ -124,11 +123,6 @@ async function toggleWikiNotify(project: Project, enabled: boolean) {
   }
 }
 
-// ── 通知渠道管理(与「追踪更新」推送直接相关,在本页提供同一份管理界面) ──────
-
-/** 默认收起:渠道管理是低频操作,展开时按需挂载以避免无谓的后端查询 */
-const channelsOpen = ref(false);
-
 // ── Wiki 自动增量更新(跟踪联动) ──────────────────────────────────────────
 
 async function toggleWikiAutoUpdate(enabled: boolean) {
@@ -161,31 +155,6 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
         :title="t('settings.tracking.wikiAutoUpdateLabel')"
         @update:model-value="toggleWikiAutoUpdate"
       />
-    </div>
-
-    <!-- 通知渠道管理:推送能否到达取决于渠道配置,与追踪更新同属一页 -->
-    <div class="mt-3 shrink-0 rounded-md border">
-      <button
-        type="button"
-        class="flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left"
-        :aria-expanded="channelsOpen"
-        @click="channelsOpen = !channelsOpen"
-      >
-        <div class="min-w-0 flex-1">
-          <p class="text-sm font-medium">{{ t("settings.tracking.notifyChannelsTitle") }}</p>
-          <p class="mt-0.5 text-xs text-muted-foreground">
-            {{ t("settings.tracking.notifyChannelsHint") }}
-          </p>
-        </div>
-        <ChevronDown
-          class="h-4 w-4 shrink-0 text-muted-foreground transition-transform"
-          :class="channelsOpen ? 'rotate-180' : ''"
-        />
-      </button>
-      <!-- 按需挂载:未展开不发请求;固定高度让内部滚动区有可用视口 -->
-      <div v-if="channelsOpen" class="h-[45vh] min-h-[18rem] max-h-[26rem] border-t px-3 py-2">
-        <NotifyChannelSettings />
-      </div>
     </div>
 
     <div class="relative mt-4 w-80 max-w-full">

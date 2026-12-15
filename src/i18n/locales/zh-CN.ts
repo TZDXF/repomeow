@@ -2661,9 +2661,6 @@ export default {
       },
       notifyGitHint: "开启/关闭该项目的代码更新通知",
       notifyWikiHint: "开启/关闭该项目的 Wiki 更新通知",
-      notifyChannelsTitle: "通知渠道",
-      notifyChannelsHint:
-        "管理推送渠道(企业微信/钉钉/飞书/Telegram 等)与订阅内容;不配置渠道时上面的开关不会被推送出去",
       noMatch: "没有匹配的项目",
       empty: "没有已登记的项目",
     },

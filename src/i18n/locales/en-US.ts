@@ -2800,9 +2800,6 @@ export default {
       },
       notifyGitHint: "Toggle code update notifications for this project",
       notifyWikiHint: "Toggle wiki update notifications for this project",
-      notifyChannelsTitle: "Notification channels",
-      notifyChannelsHint:
-        "Manage push channels (WeCom / DingTalk / Feishu / Telegram …) and what they subscribe to; without a channel the switches above push nowhere",
       noMatch: "No matching projects",
       empty: "No projects registered",
     },
