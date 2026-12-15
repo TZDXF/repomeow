@@ -20,7 +20,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { AI_API_TYPES, type AiApiType, type AiModelDef, type AiProvider } from "@/lib/ai-config";
+import {
+  AI_API_TYPES,
+  hasAiBaseUrlVersion,
+  type AiApiType,
+  type AiModelDef,
+  type AiProvider,
+} from "@/lib/ai-config";
 
 const props = defineProps<{
     open: boolean;
@@ -112,6 +118,10 @@ function confirmAdd() {
     toast.error(t("settings.ai.duplicateProviderId", { id }));
     return;
   }
+  if (!hasAiBaseUrlVersion(addForm.baseUrl)) {
+    toast.error(t("errors.ai_base_url_version_required"));
+    return;
+  }
   const catalogModels =
     addChoice.value === CUSTOM_CHOICE ? [] : (props.catalog[addChoice.value]?.models ?? []);
   emit("add", {
@@ -198,6 +208,16 @@ function confirmAdd() {
             :placeholder="t('settings.ai.baseUrlPlaceholder')"
             spellcheck="false"
           />
+          <p
+            class="text-xs"
+            :class="
+              addForm.baseUrl.trim() && !hasAiBaseUrlVersion(addForm.baseUrl)
+                ? 'text-destructive'
+                : 'text-muted-foreground'
+            "
+          >
+            {{ t("settings.ai.baseUrlHint") }}
+          </p>
         </div>
         <div class="flex flex-col gap-1">
           <label class="text-muted-foreground text-xs">{{ t("settings.ai.apiKey") }}</label>

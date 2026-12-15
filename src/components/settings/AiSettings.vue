@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
-import { FolderOpen, Import, Loader2, Plug, Plus } from "@lucide/vue";
+import { Import, Plus } from "@lucide/vue";
 import AiProviderAddDialog from "@/components/settings/AiProviderAddDialog.vue";
 import AiProviderCard from "@/components/settings/AiProviderCard.vue";
 import CcSwitchImportDialog from "@/components/settings/CcSwitchImportDialog.vue";
@@ -24,7 +24,7 @@ import { fetchAiModels, testAiConnection } from "@/lib/ai";
 import {
   emptyChatPrefs,
   getBuiltinAiProviders,
-  revealAiConfigDir,
+  hasAiBaseUrlVersion,
   type AiConfigFile,
   type AiModelCompat,
   type AiModelDef,
@@ -33,13 +33,14 @@ import {
   type AiProvider,
   type CcSwitchProvider,
 } from "@/lib/ai-config";
+import { debounce } from "@/lib/utils";
 import { useAiConfigStore } from "@/stores/ai-config";
 import { useSettingsStore } from "@/stores/settings";
 
 const { t } = useI18n(),
   store = useAiConfigStore(),
   settings = useSettingsStore(),
-  // ── 本地编辑副本(API Key 类输入不适合边敲边存,点「保存」才全量落盘) ──
+  // ── 本地编辑副本(变更防抖后自动全量落盘) ──
 
   drafts = ref<ProviderDraft[]>([]),
   defaultRef = ref<AiModelRef | null>(null),
@@ -48,7 +49,7 @@ const { t } = useI18n(),
   modelPurposes = ["commit", "report", "translation"] as const,
   loading = ref(false),
   saving = ref(false),
-  testing = ref(false),
+  testingKey = ref<string | null>(null),
   fetchingKey = ref<string | null>(null),
   confirmDeleteKey = ref<string | null>(null),
   openMap = reactive<Record<string, boolean>>({});
@@ -66,7 +67,9 @@ function draftProvider(id: string, provider: AiProvider): ProviderDraft {
   };
 }
 
-let draftBaseline = "";
+let draftBaseline = "",
+  initialized = false,
+  savePromise: Promise<boolean> | null = null;
 function draftSnapshot() {
   return JSON.stringify([drafts.value, defaultRef.value, chatPrefs.value, taskModels.value]);
 }
@@ -87,10 +90,22 @@ watch(
     }
     if (!draftBaseline || draftSnapshot() === draftBaseline) {
       applyConfigToDraft(config);
-    } else {
-      toast.info(t("settings.cli.externalChanges"));
     }
   },
+);
+
+const scheduleAutoSave = debounce(() => {
+  void save();
+}, 500);
+
+watch(
+  [drafts, defaultRef, chatPrefs, taskModels],
+  () => {
+    if (initialized && !loading.value) {
+      scheduleAutoSave();
+    }
+  },
+  { deep: true },
 );
 
 onMounted(async () => {
@@ -103,6 +118,7 @@ onMounted(async () => {
     toast.error(error instanceof Error ? error.message : String(error));
   } finally {
     loading.value = false;
+    initialized = true;
   }
   // 内置厂商目录仅供添加对话框使用,拉取失败不阻断设置页
   try {
@@ -250,7 +266,7 @@ function isDefaultProvider(draft: ProviderDraft): boolean {
   );
 }
 
-// ── 保存 / 测试 / 打开配置目录 ───────────────────────────────────────
+// ── 自动保存 / 厂商连接测试 ─────────────────────────────────────────
 
 function parseTokenCount(value: string): number {
   const parsed = Number.parseInt(value.trim(), 10);
@@ -288,12 +304,10 @@ function buildProviders(): Record<string, AiProvider> | null {
   const providers: Record<string, AiProvider> = {};
   for (const draft of drafts.value) {
     const id = draft.id.trim();
-    if (!id) {
-      toast.error(t("settings.ai.missingProviderId"));
+    if (!id || !hasAiBaseUrlVersion(draft.baseUrl)) {
       return null;
     }
     if (providers[id]) {
-      toast.error(t("settings.ai.duplicateProviderId", { id }));
       return null;
     }
     providers[id] = {
@@ -320,15 +334,16 @@ function buildProviders(): Record<string, AiProvider> | null {
   return providers;
 }
 
-async function save(): Promise<void> {
+async function persistDraft(): Promise<boolean> {
   const providers = buildProviders();
   if (!providers) {
-    return;
+    return false;
   }
   const base = store.config;
   if (!base) {
-    return;
+    return false;
   }
+  const snapshot = draftSnapshot();
   saving.value = true;
   try {
     await store.save({
@@ -338,43 +353,62 @@ async function save(): Promise<void> {
       chat: { ...chatPrefs.value },
       taskModels: { ...taskModels.value },
     });
-    // 按后端归一化结果刷新本地副本(悬空引用会被清掉,模型行重排)
-    const fresh = await store.reload();
-    applyConfigToDraft(fresh);
-    toast.success(t("settings.ai.saved"));
+    // 后端会归一化引用;只刷新 store,不重建正在输入的本地草稿。
+    await store.reload();
+    draftBaseline = snapshot;
+    return true;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     toast.error(message);
+    return false;
   } finally {
     saving.value = false;
   }
 }
 
-async function testConnection() {
-  if (testing.value) {
+/** 立即补存当前草稿;若已有保存进行中,等待后继续保存其间的新变更。 */
+async function save(): Promise<boolean> {
+  scheduleAutoSave.cancel();
+  if (savePromise) {
+    await savePromise;
+    return save();
+  }
+  if (!initialized || loading.value || draftSnapshot() === draftBaseline) {
+    return true;
+  }
+  const current = persistDraft();
+  savePromise = current;
+  const saved = await current;
+  if (savePromise === current) {
+    savePromise = null;
+  }
+  return saved;
+}
+
+async function testConnection(draft: ProviderDraft) {
+  if (testingKey.value) {
     return;
   }
-  testing.value = true;
+  testingKey.value = draft.key;
   try {
-    // 先落库当前表单值,测试使用的就是界面上看到的默认模型
-    await save();
-    await testAiConnection();
+    // 测试当前厂商:默认模型属于它时沿用,否则由后端选取其首个模型。
+    if (!(await save())) {
+      return;
+    }
+    await testAiConnection(draft.id.trim());
     toast.success(t("settings.ai.testSuccess"));
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     toast.error(t("settings.ai.testFailed", { error: message }));
   } finally {
-    testing.value = false;
+    testingKey.value = null;
   }
 }
 
-async function revealConfig() {
-  try {
-    await revealAiConfigDir();
-  } catch (error) {
-    toast.error(error instanceof Error ? error.message : String(error));
-  }
-}
+onBeforeUnmount(() => {
+  scheduleAutoSave.cancel();
+  void save();
+});
 
 // AI 调用并发上限(1-5),点选即持久化
 const CONCURRENCY_OPTIONS = [1, 2, 3, 4, 5];
@@ -463,30 +497,14 @@ const CONCURRENCY_OPTIONS = [1, 2, 3, 4, 5];
             :confirm-delete="confirmDeleteKey === draft.key"
             :is-default="isDefaultProvider(draft)"
             :fetching-key="fetchingKey"
+            :testing-key="testingKey"
             :fetched-model-ids="fetchedModels[draft.key] ?? []"
             @update:open="openMap[draft.key] = $event"
             @remove="removeProvider(draft)"
             @fetch-models="fetchModels(draft)"
+            @test="testConnection(draft)"
           />
         </div>
-      </div>
-
-      <div class="flex items-center gap-2">
-        <Button size="sm" :disabled="saving || loading" @click="save">
-          <Loader2 v-if="saving" class="h-3.5 w-3.5 animate-spin" />
-          {{ t("common.save") }}
-        </Button>
-        <Button
-          size="sm"
-          variant="outline"
-          class="gap-1.5"
-          :disabled="testing || saving || loading"
-          @click="testConnection"
-        >
-          <Loader2 v-if="testing" class="h-3.5 w-3.5 animate-spin" />
-          <Plug v-else class="h-3.5 w-3.5" />
-          {{ testing ? t("settings.ai.testing") : t("settings.ai.test") }}
-        </Button>
       </div>
 
       <!-- 并发上限 -->
@@ -513,18 +531,6 @@ const CONCURRENCY_OPTIONS = [1, 2, 3, 4, 5];
         <p class="text-muted-foreground text-xs">
           {{ t("settings.ai.concurrencyHint") }}
         </p>
-      </div>
-
-      <!-- 配置文件 -->
-      <div class="text-muted-foreground flex items-center justify-between gap-2 text-xs">
-        <span class="truncate">
-          {{ t("settings.ai.configFile") }}
-          <code class="bg-muted rounded px-1 py-0.5">~/.repomeow/ai-config.json</code>
-        </span>
-        <Button variant="ghost" size="sm" class="h-7 shrink-0 gap-1 text-xs" @click="revealConfig">
-          <FolderOpen class="h-3.5 w-3.5" />
-          {{ t("settings.ai.openConfigDir") }}
-        </Button>
       </div>
     </div>
 

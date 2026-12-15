@@ -20,6 +20,12 @@ export function isKnownAiApiType(value: string): value is KnownAiApiType {
   return (AI_API_TYPES as readonly string[]).includes(value);
 }
 
+/** Base URL 必须显式携带最终版本段,如 /v1、/v4、/v1beta;应用不自动补全。 */
+export function hasAiBaseUrlVersion(baseUrl: string): boolean {
+  const segment = baseUrl.trim().replace(/\/+$/, "").split("/").pop() ?? "";
+  return /^v\d+[a-z0-9.-]*$/.test(segment);
+}
+
 /** 思考强度:off 关闭,其余对齐 pi 的 ThinkingLevel */
 export type ChatThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 

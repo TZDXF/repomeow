@@ -22,8 +22,8 @@ use serde_json::Value;
 use tauri::AppHandle;
 
 use crate::agent::llm::types::{
-    is_supported_api, InputKind, Model, ModelCost, ModelCostRates, ModelThinkingLevel,
-    OpenAICompletionsCompat, API_OPENAI_COMPLETIONS,
+    API_OPENAI_COMPLETIONS, InputKind, Model, ModelCost, ModelCostRates, ModelThinkingLevel,
+    OpenAICompletionsCompat, is_supported_api,
 };
 use crate::app_data_dir;
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -200,6 +200,17 @@ pub fn save_ai_config_file_at(data_dir: &Path, config: &AiConfigFile) -> AppResu
 fn save_ai_config_file_unlocked(data_dir: &Path, config: &AiConfigFile) -> AppResult<()> {
     let mut config = config.clone();
     normalize(&mut config);
+    if config.providers.values().any(|provider| {
+        !has_base_url_version(&provider.base_url)
+            || provider.models.iter().any(|model| {
+                model
+                    .base_url
+                    .as_deref()
+                    .is_some_and(|base_url| !has_base_url_version(base_url))
+            })
+    }) {
+        return Err(AppError::coded(ErrorCode::AiBaseUrlVersionRequired, ""));
+    }
     let path = data_dir.join(AI_CONFIG_FILE_NAME);
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| {
@@ -211,6 +222,22 @@ fn save_ai_config_file_unlocked(data_dir: &Path, config: &AiConfigFile) -> AppRe
     crate::data_sync::atomic_write(&path, body.as_bytes())
         .map_err(|e| AppError::coded(ErrorCode::IoError, format!("{}: {e}", path.display())))?;
     Ok(())
+}
+
+/// Base URL 的最后一段必须是显式 API 版本,如 v1、v4、v1beta。
+pub fn has_base_url_version(base_url: &str) -> bool {
+    let segment = base_url
+        .trim()
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or_default();
+    let Some(version) = segment.strip_prefix('v') else {
+        return false;
+    };
+    let mut chars = version.chars();
+    chars.next().is_some_and(|first| first.is_ascii_digit())
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-'))
 }
 
 /// 播种:空配置 + 旧 settings.json 三键迁移(三键齐备时合成「自定义」厂商)。
@@ -493,6 +520,30 @@ pub fn legacy_ai_config(config: &AiConfigFile) -> crate::ai::sdk::AiConfig {
     project_ai_config(config, config.default_model.as_ref())
 }
 
+/// 厂商连接测试使用其默认模型;默认模型属于其他厂商时回退到该厂商首个模型。
+pub fn legacy_ai_config_for_provider(
+    config: &AiConfigFile,
+    provider_id: &str,
+) -> crate::ai::sdk::AiConfig {
+    let reference = config
+        .default_model
+        .as_ref()
+        .filter(|reference| reference.provider_id == provider_id)
+        .cloned()
+        .or_else(|| {
+            config
+                .providers
+                .get(provider_id)?
+                .models
+                .first()
+                .map(|model| ModelRef {
+                    provider_id: provider_id.to_string(),
+                    model_id: model.id.clone(),
+                })
+        });
+    project_ai_config(config, reference.as_ref())
+}
+
 /// 场景模型未指定或引用失效时跟随默认模型。
 pub fn legacy_ai_config_for(config: &AiConfigFile, purpose: &str) -> crate::ai::sdk::AiConfig {
     let reference = config
@@ -640,6 +691,31 @@ mod tests {
     }
 
     #[test]
+    fn provider_test_prefers_its_default_model_then_falls_back_to_first() {
+        let mut config = builtin_config();
+        config.default_model = Some(ModelRef {
+            provider_id: "deepseek".into(),
+            model_id: "deepseek-v4-pro".into(),
+        });
+        let preferred = legacy_ai_config_for_provider(&config, "deepseek");
+        assert_eq!(preferred.ai_model, "deepseek-v4-pro");
+        let fallback = legacy_ai_config_for_provider(&config, "openai");
+        assert_eq!(fallback.ai_model, "gpt-5.3-chat-latest");
+        assert_eq!(fallback.ai_base_url, "https://api.openai.com/v1");
+        assert!(
+            legacy_ai_config_for_provider(&config, "missing")
+                .ai_model
+                .is_empty()
+        );
+        config.providers.get_mut("openai").unwrap().models.clear();
+        assert!(
+            legacy_ai_config_for_provider(&config, "openai")
+                .ai_model
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn normalize_drops_dangling_refs_and_keeps_defaults() {
         let mut config = builtin_config();
         config.default_model = Some(ModelRef {
@@ -714,6 +790,30 @@ mod tests {
     }
 
     #[test]
+    fn save_requires_explicit_provider_and_model_url_versions() {
+        let dir = temp_dir("url-version-required");
+        let mut config = builtin_config();
+        config.default_model = None;
+        config.providers.get_mut("anthropic").unwrap().base_url =
+            "https://api.anthropic.com".into();
+        assert!(
+            save_ai_config_file_at(&dir, &config)
+                .unwrap_err()
+                .is_code(ErrorCode::AiBaseUrlVersionRequired)
+        );
+        config.providers.get_mut("anthropic").unwrap().base_url =
+            "https://api.anthropic.com/v1".into();
+        config.providers.get_mut("anthropic").unwrap().models[0].base_url =
+            Some("https://proxy.example.com".into());
+        assert!(
+            save_ai_config_file_at(&dir, &config)
+                .unwrap_err()
+                .is_code(ErrorCode::AiBaseUrlVersionRequired)
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn seed_migrates_legacy_settings_keys() {
         let dir = temp_dir("migrate");
         fs::write(
@@ -776,10 +876,12 @@ mod tests {
             assert_eq!(prefs.thinking, "high");
             assert_eq!(prefs.provider_id.as_deref(), Some("provider"));
             assert_eq!(prefs.model_id.as_deref(), Some("model"));
-            assert!(serde_json::to_value(&prefs)
-                .unwrap()
-                .get("permission")
-                .is_none());
+            assert!(
+                serde_json::to_value(&prefs)
+                    .unwrap()
+                    .get("permission")
+                    .is_none()
+            );
         }
         assert_eq!(
             serde_json::from_str::<ChatPrefs>("{}").unwrap(),

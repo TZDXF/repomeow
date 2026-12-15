@@ -239,6 +239,8 @@ export default {
     notify_send_failed: "通知发送失败",
     // AI
     ai_not_configured: "请先在设置页配置 AI 的 API Key",
+    ai_base_url_version_required:
+      "接口地址必须包含 API 版本路径（如 /v1、/v4 或 /v1beta），应用不会自动补充",
     ai_request_failed: "AI 请求失败",
     ai_auth_failed: "API Key 无效或无权限（服务商返回 401/403），请检查 Key 与所属平台是否匹配",
     ai_endpoint_not_found: "接口不存在（404），请检查 Base URL 是否少了或多了版本路径（如 /v1）",
@@ -2039,7 +2041,8 @@ export default {
     ai: {
       title: "AI 接入",
       baseUrl: "接口地址",
-      baseUrlPlaceholder: "https://api.deepseek.com/v1",
+      baseUrlPlaceholder: "https://api.example.com/v1",
+      baseUrlHint: "需包含版本路径（如 /v1、/v4、/v1beta）；所有协议均按填写地址请求，不自动补充",
       apiKey: "API Key",
       apiKeyPlaceholder: "sk-...",
       fetchModels: "获取模型列表",
@@ -2051,7 +2054,6 @@ export default {
       testing: "测试中...",
       testSuccess: "连接成功,模型可用",
       testFailed: "连接失败:{error}",
-      saved: "AI 配置已保存",
       concurrency: "并发数限制",
       concurrencyHint: "同时进行的 AI 请求数上限(1-5),接口限流时可调低",
       moreModelSettings: "更多模型设置",
@@ -2077,7 +2079,7 @@ export default {
       ccSwitchCurrent: "当前",
       ccSwitchNoKey: "缺密钥",
       ccSwitchImport: "导入({count})",
-      ccSwitchImported: "已导入 {count} 个厂商,点「保存」后生效;缺密钥的厂商请补齐 API Key",
+      ccSwitchImported: "已导入 {count} 个厂商;缺密钥的厂商请补齐 API Key",
       addProviderTitle: "添加厂商",
       addProviderDesc: "从内置目录选择厂商以自动填入接口地址与预置模型,或选择自定义手动填写",
       providerSelect: "厂商",
@@ -2127,8 +2129,6 @@ export default {
       modelCount: "{count} 模型",
       missingProviderId: "厂商 ID 不能为空",
       duplicateProviderId: "厂商 ID 重复:{id}",
-      configFile: "配置文件:",
-      openConfigDir: "打开所在目录",
     },
     usage: {
       title: "AI 用量",

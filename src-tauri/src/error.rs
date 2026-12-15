@@ -227,6 +227,8 @@ pub enum ErrorCode {
 
     // ── AI ────────────────────────────────────────────────────────────
     AiNotConfigured,
+    /// Base URL 未显式携带 API 版本路径(如 /v1、/v4、/v1beta)
+    AiBaseUrlVersionRequired,
     /// 传输层失败(DNS、拒绝连接、证书、代理等无 status 的错误)
     AiRequestFailed,
     /// 服务商拒绝鉴权:API Key 无效或无权限(HTTP 401/403)
@@ -417,6 +419,7 @@ impl ErrorCode {
             Self::NotifySendFailed => "notify_send_failed",
             // AI
             Self::AiNotConfigured => "ai_not_configured",
+            Self::AiBaseUrlVersionRequired => "ai_base_url_version_required",
             Self::AiRequestFailed => "ai_request_failed",
             Self::AiAuthFailed => "ai_auth_failed",
             Self::AiEndpointNotFound => "ai_endpoint_not_found",
@@ -543,6 +546,10 @@ mod tests {
         );
         assert_eq!(ErrorCode::InvalidPath.as_str(), "invalid_path");
         assert_eq!(ErrorCode::AiNotConfigured.as_str(), "ai_not_configured");
+        assert_eq!(
+            ErrorCode::AiBaseUrlVersionRequired.as_str(),
+            "ai_base_url_version_required"
+        );
         // AI 失败细分:前端 i18n key 依赖这些值,重构时不能手抖
         assert_eq!(ErrorCode::AiAuthFailed.as_str(), "ai_auth_failed");
         assert_eq!(

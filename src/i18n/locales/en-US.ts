@@ -262,6 +262,8 @@ export default {
     notify_send_failed: "Failed to send the notification",
     // AI
     ai_not_configured: "Configure the AI API key in Settings first",
+    ai_base_url_version_required:
+      "The Base URL must include an API version path (e.g. /v1, /v4, or /v1beta); it is not added automatically",
     ai_request_failed: "AI request failed",
     ai_auth_failed:
       "API key invalid or not authorized (provider returned 401/403). Check the key and that it matches this platform",
@@ -2141,7 +2143,9 @@ export default {
     ai: {
       title: "AI integration",
       baseUrl: "Base URL",
-      baseUrlPlaceholder: "https://api.deepseek.com/v1",
+      baseUrlPlaceholder: "https://api.example.com/v1",
+      baseUrlHint:
+        "Include a version path (e.g. /v1, /v4, /v1beta). Every API uses the URL exactly as entered; no version is added automatically",
       apiKey: "API Key",
       apiKeyPlaceholder: "sk-...",
       fetchModels: "Fetch models",
@@ -2154,7 +2158,6 @@ export default {
       testing: "Testing...",
       testSuccess: "Connection succeeded, model is available",
       testFailed: "Connection failed: {error}",
-      saved: "AI settings saved",
       concurrency: "Concurrency limit",
       concurrencyHint: "Maximum concurrent AI requests (1-5). Lower this if the API rate-limits.",
       moreModelSettings: "More model settings",
@@ -2182,7 +2185,7 @@ export default {
       ccSwitchNoKey: "No key",
       ccSwitchImport: "Import ({count})",
       ccSwitchImported:
-        "Imported {count} provider(s). Click Save to apply; fill in the API key for providers without one",
+        "Imported {count} provider(s); fill in the API key for providers without one",
       addProviderTitle: "Add provider",
       addProviderDesc:
         "Pick a provider from the built-in catalog to prefill the endpoint and preset models, or choose Custom to fill everything manually",
@@ -2235,8 +2238,6 @@ export default {
       modelCount: "{count} models",
       missingProviderId: "Provider ID is required",
       duplicateProviderId: "Duplicate provider ID: {id}",
-      configFile: "Config file:",
-      openConfigDir: "Open folder",
     },
     usage: {
       title: "AI Usage",

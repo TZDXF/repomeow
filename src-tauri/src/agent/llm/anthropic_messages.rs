@@ -3,7 +3,7 @@
 //! 组成:
 //! - [`build_request_body`]:纯函数,把 [`Model`] + [`Context`] + [`SimpleStreamOptions`]
 //!   序列化为 Anthropic Messages 请求体(messages/system/tools/thinking/cache_control)。
-//! - [`stream_anthropic_messages`]:流式入口,reqwest POST `{baseUrl}/v1/messages`,
+//! - [`stream_anthropic_messages`]:流式入口,reqwest POST `{baseUrl}/messages`,
 //!   手工解码 SSE(message/content_block 事件),聚合为 [`AssistantMessageEvent`]
 //!   推入 [`EventStreamWriter`];失败/中止编码进流(stopReason error/aborted +
 //!   errorMessage),不 panic、不抛出。
@@ -28,22 +28,24 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
-use super::tool_arguments::repair_json;
-use super::adapter_utils::{calculate_cost, new_assistant_message, replace_images_with_placeholder};
-use super::estimate::clamp_max_tokens_to_context;
-use super::sse::next_line;
-use super::event_stream::{event_stream, EventStreamWriter};
-use super::types::{
-    user_agent, AssistantContent, AssistantMessage, AssistantMessageEvent,
-    AssistantMessageEventStream, CacheRetention, Context, InputKind, Message, Model,
-    ProviderResponse, SimpleStreamOptions, StopReason, TextOrImageContent, ThinkingBudgets,
-    ThinkingLevel, Tool, ToolCall, ToolChoice, ToolResultMessage, UserContent,
+use super::adapter_utils::{
+    calculate_cost, new_assistant_message, replace_images_with_placeholder,
 };
+use super::estimate::clamp_max_tokens_to_context;
+use super::event_stream::{EventStreamWriter, event_stream};
+use super::sse::next_line;
+use super::tool_arguments::repair_json;
 #[cfg(test)]
 use super::types::Usage;
+use super::types::{
+    AssistantContent, AssistantMessage, AssistantMessageEvent, AssistantMessageEventStream,
+    CacheRetention, Context, InputKind, Message, Model, ProviderResponse, SimpleStreamOptions,
+    StopReason, TextOrImageContent, ThinkingBudgets, ThinkingLevel, Tool, ToolCall, ToolChoice,
+    ToolResultMessage, UserContent, user_agent,
+};
 use crate::time_util::now_ts_nanos;
 
 // ── 常量 ─────────────────────────────────────────────────────────────
@@ -254,7 +256,6 @@ fn get_cache_control(
 }
 
 // ── 上下文预算估算(TS utils/estimate.ts,与 openai 移植同源) ─────────
-
 
 // ── thinking 预算(TS api/simple-options.ts) ─────────────────────────
 
@@ -1107,9 +1108,9 @@ fn build_request_headers(
     headers
 }
 
-/// SDK 行为:POST `{baseUrl}/v1/messages`。
+/// SDK 行为:POST `{baseUrl}/messages`;baseUrl 必须显式包含版本路径。
 fn request_url(model: &Model) -> String {
-    format!("{}/v1/messages", model.base_url.trim_end_matches('/'))
+    format!("{}/messages", model.base_url.trim_end_matches('/'))
 }
 
 fn build_http_client(_options: Option<&SimpleStreamOptions>) -> Result<reqwest::Client, String> {
@@ -1210,9 +1211,8 @@ fn parse_float_prefix(text: &str) -> Option<f64> {
 fn http_date_delay_ms(value: &str) -> f64 {
     let parsed = chrono::DateTime::parse_from_rfc2822(value.trim()).ok();
     match parsed {
-        Some(date) => {
-            (date.with_timezone(&chrono::Utc) - crate::time_util::now_utc()).num_milliseconds() as f64
-        }
+        Some(date) => (date.with_timezone(&chrono::Utc) - crate::time_util::now_utc())
+            .num_milliseconds() as f64,
         None => 0.0,
     }
 }
@@ -3667,7 +3667,7 @@ mod tests {
         .concat();
         let server = spawn_mock_server(sse_response(String::from_utf8(body).unwrap()));
 
-        let model = anthropic_model(&server.base_url);
+        let model = anthropic_model(&format!("{}/v1", server.base_url));
         let options = SimpleStreamOptions {
             api_key: Some("test-key".to_string()),
             ..Default::default()

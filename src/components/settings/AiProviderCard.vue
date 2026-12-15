@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, reactive, type ComponentPublicInstance } from "vue";
 import { useI18n } from "vue-i18n";
-import { ChevronDown, Loader2, Plus, RefreshCw, Trash2 } from "@lucide/vue";
+import { ChevronDown, Loader2, Plug, Plus, RefreshCw, Trash2 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Input } from "@/components/ui/input";
@@ -15,7 +15,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { AI_API_TYPES, type AiApiType, isKnownAiApiType } from "@/lib/ai-config";
+import {
+  AI_API_TYPES,
+  type AiApiType,
+  hasAiBaseUrlVersion,
+  isKnownAiApiType,
+} from "@/lib/ai-config";
 import {
   draftModel,
   type ModelCompatDraft,
@@ -32,6 +37,8 @@ const props = defineProps<{
     isDefault: boolean;
     /** 正在拉取模型列表的厂商 key(全局锁,防并发拉取);null = 空闲 */
     fetchingKey: string | null;
+    /** 正在测试连接的厂商 key(全局锁);null = 空闲 */
+    testingKey: string | null;
     /** 本厂商最近一次「获取模型列表」拉到的模型 ID 候选 */
     fetchedModelIds: string[];
   }>(),
@@ -39,9 +46,11 @@ const props = defineProps<{
     "update:open": [open: boolean];
     remove: [];
     fetchModels: [];
+    test: [];
   }>(),
   { t } = useI18n(),
   fetching = computed(() => props.fetchingKey === props.draft.key),
+  testing = computed(() => props.testingKey === props.draft.key),
   providerApiOptions = computed(() =>
     isKnownAiApiType(props.draft.api) ? AI_API_TYPES : [props.draft.api, ...AI_API_TYPES],
   );
@@ -283,6 +292,16 @@ function pickModelId(model: ModelDraft, id: string) {
               :placeholder="t('settings.ai.baseUrlPlaceholder')"
               spellcheck="false"
             />
+            <p
+              class="text-xs"
+              :class="
+                draft.baseUrl.trim() && !hasAiBaseUrlVersion(draft.baseUrl)
+                  ? 'text-destructive'
+                  : 'text-muted-foreground'
+              "
+            >
+              {{ t("settings.ai.baseUrlHint") }}
+            </p>
           </div>
           <div class="flex flex-col gap-1">
             <label class="text-muted-foreground text-xs">{{ t("settings.ai.apiKey") }}</label>
@@ -295,6 +314,23 @@ function pickModelId(model: ModelDraft, id: string) {
               spellcheck="false"
             />
           </div>
+          <Button
+            variant="outline"
+            size="sm"
+            class="h-7 w-fit gap-1 text-xs"
+            :disabled="
+              testingKey !== null ||
+              !draft.id.trim() ||
+              !hasAiBaseUrlVersion(draft.baseUrl) ||
+              !draft.apiKey.trim() ||
+              !draft.models.some((model) => model.id.trim())
+            "
+            @click="emit('test')"
+          >
+            <Loader2 v-if="testing" class="h-3 w-3 animate-spin" />
+            <Plug v-else class="h-3 w-3" />
+            {{ testing ? t("settings.ai.testing") : t("settings.ai.test") }}
+          </Button>
 
           <!-- 模型行 -->
           <div class="flex flex-col gap-1.5">
@@ -304,7 +340,11 @@ function pickModelId(model: ModelDraft, id: string) {
                 variant="outline"
                 size="sm"
                 class="h-7 gap-1"
-                :disabled="fetchingKey !== null || !draft.baseUrl.trim() || !draft.apiKey.trim()"
+                :disabled="
+                  fetchingKey !== null ||
+                  !hasAiBaseUrlVersion(draft.baseUrl) ||
+                  !draft.apiKey.trim()
+                "
                 :title="t('settings.ai.fetchModelsHint')"
                 @click="emit('fetchModels')"
               >

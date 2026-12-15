@@ -194,7 +194,7 @@ export function fetchAiModels(baseURL: string, apiKey: string, api: AiApiType): 
   });
 }
 
-/** 使用当前已保存配置发送最小测试请求；测试连接不计入用量。 */
-export function testAiConnection(): Promise<void> {
-  return cmd<void>("ai_test_connection");
+/** 使用指定厂商发送最小测试请求；测试连接不计入用量。 */
+export function testAiConnection(providerId: string): Promise<void> {
+  return cmd<void>("ai_test_connection", { providerId });
 }
