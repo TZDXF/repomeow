@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, computed } from "vue";
+import { ref, computed, onBeforeUnmount } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import { VueDraggable } from "vue-draggable-plus";
+import type { SortableEvent } from "vue-draggable-plus";
 import {
   Archive,
   Boxes,
@@ -30,7 +31,7 @@ import { useTagsStore } from "@/stores/tags";
 import { useProjectsStore } from "@/stores/projects";
 import { visibleDirectories } from "@/lib/project-search";
 import { sortByOrder } from "@/lib/sidebar-order";
-import { setTagDrag } from "@/lib/tag-dnd";
+import { trackTagPointerDrag } from "@/lib/tag-dnd";
 import type { Library } from "@/composables/useProjectLibrary";
 
 const { t } = useI18n(),
@@ -112,11 +113,26 @@ function toggle<T>(list: T[], id: T) {
     list.splice(i, 1);
   }
 }
-function setTagSortData(data: DataTransfer, row: HTMLElement) {
-  setTagDrag(data, Number(row.dataset.tagId));
-  // 同一次原生拖拽既允许列表内 move 排序，也允许拖到项目上 copy 添加标签。
-  data.effectAllowed = "copyMove";
+let tagPointerDrag: ReturnType<typeof trackTagPointerDrag> | undefined;
+
+function tagDragOriginalEvent(event: SortableEvent): Event {
+  // vue-draggable-plus 运行时会透传 originalEvent，但其当前事件声明漏掉了该字段。
+  return (event as SortableEvent & { originalEvent?: Event }).originalEvent ?? event;
 }
+
+function startTagPointerDrag(event: SortableEvent) {
+  tagPointerDrag?.cancel();
+  const tagId = Number(event.item.dataset.tagId);
+  tagPointerDrag = Number.isSafeInteger(tagId)
+    ? trackTagPointerDrag(tagId, tagDragOriginalEvent(event))
+    : undefined;
+}
+function endTagPointerDrag(event: SortableEvent) {
+  const current = tagPointerDrag;
+  tagPointerDrag = undefined;
+  current?.finish(tagDragOriginalEvent(event));
+}
+onBeforeUnmount(() => tagPointerDrag?.cancel());
 function projectDragOver(e: DragEvent) {
   if (e.dataTransfer?.types.includes("application/x-repomeow-project")) {
     (e.currentTarget as HTMLElement).classList.add("bg-accent");
@@ -300,22 +316,24 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
           class="w-full rounded border bg-background px-2 py-1 text-xs"
           :placeholder="t('projects.home.filterTags')"
         />
-        <!-- 标签还需通过原生 DataTransfer 拖到项目，不能与其他列表一样强制 pointer 排序；
-             Sortable 会在触屏上自动回退到 pointer 拖拽。 -->
+        <!-- WebView2 原生 HTML5 dragover/drop 偶发丢失，排序统一走 pointer fallback。
+             拖到项目的标签 id 与落点由 tag-dnd 的指针事件桥接，不依赖 DataTransfer。 -->
         <VueDraggable
           v-model="sortableTags"
           :disabled="!!tagSearch.trim()"
           :animation="150"
+          :force-fallback="true"
+          :fallback-on-body="true"
           :fallback-tolerance="5"
-          :set-data="setTagSortData"
           ghost-class="opacity-40"
+          @start="startTagPointerDrag"
+          @end="endTagPointerDrag"
         >
           <div
             v-for="tag in sortableTags"
             :key="tag.id"
             class="sidebar-item sortable-item group"
             :data-tag-id="tag.id"
-            draggable="true"
             @dragover.prevent="projectDragOver"
             @dragleave="projectDragEnd"
             @drop.prevent="drop($event, undefined, tag.id)"

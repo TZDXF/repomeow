@@ -3,7 +3,7 @@ import { computed, defineAsyncComponent, ref, watch, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { toast } from "vue-sonner";
-import { useElementSize, useLocalStorage } from "@vueuse/core";
+import { useElementSize, useEventListener, useLocalStorage } from "@vueuse/core";
 import {
   Layers,
   ArrowDownUp,
@@ -42,7 +42,14 @@ import { useProjectsStore } from "@/stores/projects";
 import { useTagsStore } from "@/stores/tags";
 import { formatRelativeTime } from "@/lib/format";
 import { isMacOS } from "@/lib/platform";
-import { droppedTagId, isTagDrag, projectDropKey, type ProjectDropTarget } from "@/lib/tag-dnd";
+import {
+  droppedTagId,
+  isTagDrag,
+  projectDropKey,
+  TAG_POINTER_DRAG_EVENT,
+  type ProjectDropTarget,
+  type TagPointerDragDetail,
+} from "@/lib/tag-dnd";
 
 const WorkspaceActions = defineAsyncComponent(
     () => import("@/components/project/WorkspaceActions.vue"),
@@ -161,6 +168,9 @@ async function tagDrop(e: DragEvent, target: ProjectDropTarget) {
   }
   e.preventDefault();
   tagDropTarget.value = null;
+  await assignTagToProject(tagId, target);
+}
+async function assignTagToProject(tagId: number, target: ProjectDropTarget) {
   const project = store.getProjectById(target.projectId);
   if (!project || project.tags.some((tag) => tag.id === tagId)) {
     return;
@@ -172,6 +182,32 @@ async function tagDrop(e: DragEvent, target: ProjectDropTarget) {
     toast.error(String(error));
   }
 }
+
+function pointerProjectTarget(clientX: number, clientY: number): ProjectDropTarget | undefined {
+  const element = document
+    .elementFromPoint(clientX, clientY)
+    ?.closest<HTMLElement>("[data-tag-drop-area][data-project-id]");
+  if (!element) {
+    return undefined;
+  }
+  const area = element.dataset.tagDropArea,
+    projectId = Number(element.dataset.projectId);
+  return (area === "recent" || area === "results") &&
+    Number.isSafeInteger(projectId) &&
+    projectId > 0
+    ? { area, projectId }
+    : undefined;
+}
+
+useEventListener(window, TAG_POINTER_DRAG_EVENT, (event) => {
+  const { phase, tagId, clientX, clientY } = (event as CustomEvent<TagPointerDragDetail>).detail,
+    target = pointerProjectTarget(clientX, clientY);
+  tagDropTarget.value =
+    phase === "move" && target ? projectDropKey(target.area, target.projectId) : null;
+  if (phase === "end" && target) {
+    void assignTagToProject(tagId, target);
+  }
+});
 async function refresh() {
   checking.value = true;
   const queue = results.value.filter((p) => p.path_exists);
@@ -260,6 +296,7 @@ async function refresh() {
               class="min-w-0 flex-1 max-w-72 rounded-lg border bg-card p-3 text-left hover:border-primary/50 hover:bg-accent/40"
               :title="p.path"
               :data-project-id="p.id"
+              data-tag-drop-area="recent"
               draggable="true"
               :class="
                 tagDropTarget === projectDropKey('recent', p.id) &&
@@ -369,6 +406,7 @@ async function refresh() {
             :key="p.id"
             :project="p"
             :data-project-id="p.id"
+            data-tag-drop-area="results"
             :data-project-row="i"
             :data-selection-active="cursor === i"
             draggable="true"
