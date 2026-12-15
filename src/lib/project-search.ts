@@ -119,7 +119,7 @@ export function searchProjects(
     )
     .map((hit) => hit.p);
 }
-export const statuses = ["dirty", "ahead", "behind", "running", "missing", "stale"] as const;
+export const statuses = ["dirty", "ahead", "behind", "running", "missing"] as const;
 export function projectStatuses(
   p: Project,
   running: Set<number>,

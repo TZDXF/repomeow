@@ -599,6 +599,8 @@ export default {
     directories: "Browse by folder",
     pin: "Pin or unpin tag",
     smart: "Smart filters",
+    reorder: "Drag to reorder",
+    dragTagToProject: "Drag onto a project to add this tag",
     any: "Any selected status and all selected tags",
     dirty: "Uncommitted",
     ahead: "Unpushed",

@@ -25,7 +25,7 @@ import type { Project } from "@/types";
 const { t } = useI18n(),
   router = useRouter(),
   bench = useWorkbenchStore(),
-  props = defineProps<{ library: Library; active: number }>(),
+  props = defineProps<{ library: Library; active: number; tagDropTarget: number | null }>(),
   { results, openExternal, now } = props.library,
   shortcuts = [
     ["default", CodeXml],
@@ -69,9 +69,13 @@ function icon(p: Project) {
       v-for="(p, i) in results"
       :key="p.id"
       :data-project-row="i"
+      :data-project-id="p.id"
       draggable="true"
       class="group [content-visibility:auto] flex h-11 cursor-pointer items-center gap-2 rounded-md px-1 text-sm hover:bg-accent/60"
-      :class="active === i && 'bg-accent'"
+      :class="[
+        active === i && 'bg-accent',
+        tagDropTarget === p.id && 'bg-accent/60 ring-1 ring-primary/60',
+      ]"
       @dragstart="$event.dataTransfer?.setData('application/x-repomeow-project', String(p.id))"
       @click="router.push(`/projects/${p.id}`)"
     >

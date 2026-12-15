@@ -2,6 +2,7 @@
 import { ref, computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
+import { VueDraggable } from "vue-draggable-plus";
 import {
   Archive,
   Boxes,
@@ -20,8 +21,8 @@ import {
   ArrowDown,
   Play,
   FolderX,
-  History,
   Bookmark,
+  GripVertical,
 } from "@lucide/vue";
 import TagManager from "@/components/tags/TagManager.vue";
 import ScrollArea from "@/components/common/ScrollArea.vue";
@@ -30,6 +31,8 @@ import { copyFilters, useWorkbenchStore, type Workspace } from "@/stores/workben
 import { useTagsStore } from "@/stores/tags";
 import { useProjectsStore } from "@/stores/projects";
 import { visibleDirectories } from "@/lib/project-search";
+import { sortByOrder } from "@/lib/sidebar-order";
+import { setTagDrag } from "@/lib/tag-dnd";
 import type { Library } from "@/composables/useProjectLibrary";
 
 const { t } = useI18n(),
@@ -44,7 +47,6 @@ const { t } = useI18n(),
     behind: ArrowDown,
     running: Play,
     missing: FolderX,
-    stale: History,
   },
   editor = ref<{ group?: Workspace }>(),
   showAllTags = ref(false),
@@ -57,14 +59,53 @@ const { t } = useI18n(),
       ...s,
       expanded: s.branch && (searching.value || !closed.has(s.id)),
     }));
+  });
+
+type WorkspaceEntry = (typeof workspaces)["value"][number];
+type TagEntry = (typeof tagList)["value"][number];
+type CountEntry = (typeof counts)["value"][number];
+
+const sortableWorkspaces = computed<WorkspaceEntry[]>({
+    get: () =>
+      sortByOrder(
+        workspaces.value.filter((item) => item.id !== "ungrouped"),
+        bench.workspaceOrder,
+        (item) => item.id,
+      ),
+    set: (items) => {
+      bench.workspaceOrder = items.map((item) => item.id);
+    },
   }),
+  ungrouped = computed(() => workspaces.value.find((item) => item.id === "ungrouped")),
+  orderedTags = computed(() =>
+    sortByOrder(tagList.value, bench.tagOrder, (item) => String(item.id)),
+  ),
   visibleTags = computed(() => {
     const term = tagSearch.value.trim().toLowerCase();
     if (term) {
-      return tagList.value.filter((tag) => tag.name.toLowerCase().includes(term));
+      return orderedTags.value.filter((tag) => tag.name.toLowerCase().includes(term));
     }
-    return showAllTags.value ? tagList.value : tagList.value.slice(0, 8);
+    return showAllTags.value ? orderedTags.value : orderedTags.value.slice(0, 8);
+  }),
+  sortableTags = computed<TagEntry[]>({
+    get: () => visibleTags.value,
+    set: (items) => {
+      const visibleIds = new Set(visibleTags.value.map((item) => item.id));
+      bench.tagOrder = [
+        ...items.map((item) => String(item.id)),
+        ...orderedTags.value
+          .filter((item) => !visibleIds.has(item.id))
+          .map((item) => String(item.id)),
+      ];
+    },
+  }),
+  sortableCounts = computed<CountEntry[]>({
+    get: () => sortByOrder(counts.value, bench.statusOrder, (item) => item.key),
+    set: (items) => {
+      bench.statusOrder = items.map((item) => item.key);
+    },
   });
+
 function toggle<T>(list: T[], id: T) {
   const i = list.indexOf(id);
   if (i < 0) {
@@ -73,7 +114,19 @@ function toggle<T>(list: T[], id: T) {
     list.splice(i, 1);
   }
 }
+function startTagDrag(e: DragEvent, tagId: number) {
+  setTagDrag(e.dataTransfer, tagId);
+}
+function projectDragOver(e: DragEvent) {
+  if (e.dataTransfer?.types.includes("application/x-repomeow-project")) {
+    (e.currentTarget as HTMLElement).classList.add("bg-accent");
+  }
+}
+function projectDragEnd(e: DragEvent) {
+  (e.currentTarget as HTMLElement).classList.remove("bg-accent");
+}
 async function drop(e: DragEvent, scope?: string, tag?: number) {
+  projectDragEnd(e);
   const id = Number(e.dataTransfer?.getData("application/x-repomeow-project")),
     p = store.getProjectById(id);
   if (!p) {
@@ -99,16 +152,12 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
   <ScrollArea class="h-full w-52 shrink-0 border-r bg-muted/20">
     <nav class="space-y-4 px-2 py-3 text-[13px]">
       <section>
-        <button
-          v-for="(s, i) in primary"
-          :key="s.id"
-          class="row"
-          :aria-pressed="bench.filters.scope === s.id"
-          @click="select(s.id)"
-        >
-          <component :is="[Boxes, Star, Clock3][i]" /><span>{{ s.name }}</span
-          ><small>{{ s.ids.length }}</small>
-        </button>
+        <div v-for="(s, i) in primary" :key="s.id" class="sidebar-item">
+          <button class="row" :aria-pressed="bench.filters.scope === s.id" @click="select(s.id)">
+            <component :is="[Boxes, Star, Clock3][i]" /><span>{{ s.name }}</span>
+          </button>
+          <small class="count">{{ s.ids.length }}</small>
+        </div>
       </section>
       <section v-if="bench.saved.length">
         <h3>{{ t("workbench.saved") }}</h3>
@@ -129,41 +178,69 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
           {{ t("workbench.groups")
           }}<button class="tool" :title="t('workbench.new')" @click="editor = {}"><Plus /></button>
         </h3>
-        <div
-          v-for="s in workspaces"
-          :key="s.id"
-          class="group flex items-center rounded-md"
-          @dragover.prevent="($event.currentTarget as HTMLElement).classList.add('bg-accent')"
-          @dragleave="($event.currentTarget as HTMLElement).classList.remove('bg-accent')"
-          @drop.prevent="
-            ($event.currentTarget as HTMLElement).classList.remove('bg-accent');
-            drop($event, s.id);
-          "
+        <VueDraggable
+          v-model="sortableWorkspaces"
+          :animation="150"
+          :force-fallback="true"
+          :fallback-tolerance="5"
+          handle=".drag-handle"
+          ghost-class="opacity-40"
         >
+          <div
+            v-for="s in sortableWorkspaces"
+            :key="s.id"
+            class="sidebar-item group"
+            @dragover.prevent="projectDragOver"
+            @dragleave="projectDragEnd"
+            @drop.prevent.stop="drop($event, s.id)"
+          >
+            <GripVertical class="drag-handle" :title="t('workbench.reorder')" />
+            <button
+              class="row"
+              :aria-pressed="bench.filters.scope === s.id"
+              :title="s.name"
+              @click="select(s.id)"
+            >
+              <Folder /><span>{{ s.name }}</span>
+            </button>
+            <button
+              class="tool"
+              :title="t('workbench.edit')"
+              @click="editor = { group: bench.groups.find((g) => g.id === s.id) }"
+            >
+              <Settings2 />
+            </button>
+            <small class="count">{{ s.ids.length }}</small>
+          </div>
+        </VueDraggable>
+        <div
+          v-if="ungrouped"
+          class="sidebar-item"
+          @dragover.prevent="projectDragOver"
+          @dragleave="projectDragEnd"
+          @drop.prevent.stop="drop($event, ungrouped.id)"
+        >
+          <span class="drag-placeholder" />
           <button
             class="row"
-            :aria-pressed="bench.filters.scope === s.id"
-            :title="s.name"
-            @click="select(s.id)"
+            :aria-pressed="bench.filters.scope === ungrouped.id"
+            :title="ungrouped.name"
+            @click="select(ungrouped.id)"
           >
-            <Folder /><span>{{ s.name }}</span
-            ><small>{{ s.ids.length }}</small>
+            <Folder /><span>{{ ungrouped.name }}</span>
           </button>
-          <button
-            v-if="s.id !== 'ungrouped'"
-            class="tool"
-            :title="t('workbench.edit')"
-            @click="editor = { group: bench.groups.find((g) => g.id === s.id) }"
-          >
-            <Settings2 />
-          </button>
+          <small class="count">{{ ungrouped.ids.length }}</small>
         </div>
       </section>
       <details
+        class="group/directories"
         :open="bench.directoriesOpen"
         @toggle="bench.directoriesOpen = ($event.target as HTMLDetailsElement).open"
       >
-        <summary>{{ t("workbench.directories") }}</summary>
+        <summary class="flex items-center [&::-webkit-details-marker]:hidden">
+          <span>{{ t("workbench.directories") }}</span>
+          <ChevronRight class="summary-arrow ml-auto transition-transform" />
+        </summary>
         <input
           v-if="folders.length > 8 || dirSearch"
           v-model="dirSearch"
@@ -175,31 +252,34 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
         <div
           v-for="s in directories"
           :key="s.id"
-          class="flex items-center"
+          class="sidebar-item"
           :style="{ paddingLeft: `${Math.min(s.depth, 6) * 10}px` }"
         >
           <button
-            v-if="s.branch"
-            class="tool shrink-0"
-            :disabled="searching"
-            :aria-expanded="s.expanded"
-            :aria-label="`${t(!s.expanded ? 'common.expand' : 'common.collapse')} ${s.name}`"
+            class="tool directory-toggle"
+            :disabled="!s.branch || searching"
+            :tabindex="s.branch ? 0 : -1"
+            :aria-expanded="s.branch ? s.expanded : undefined"
+            :aria-label="
+              s.branch
+                ? `${t(!s.expanded ? 'common.expand' : 'common.collapse')} ${s.name}`
+                : undefined
+            "
             @click="toggle(bench.collapsedDirs, s.id)"
           >
-            <ChevronRight class="transition-transform" :class="{ 'rotate-90': s.expanded }" />
+            <FolderOpen v-if="s.expanded" /><Folder v-else />
           </button>
-          <span v-else class="w-[22px] shrink-0" />
           <button
             class="row directory"
             :aria-pressed="bench.filters.scope === s.id"
             :title="s.path"
             @click="select(s.id)"
           >
-            <FolderOpen v-if="s.expanded" /><Folder v-else />
             <span dir="rtl" class="text-left"
               ><bdi dir="ltr">{{ s.name }}</bdi></span
-            ><small>{{ s.ids.length }}</small>
+            >
           </button>
+          <small class="count">{{ s.ids.length }}</small>
         </div>
         <p v-if="searching && !directories.length" class="px-2 py-1 text-xs text-muted-foreground">
           {{ t("workbench.noDirectories") }}
@@ -218,35 +298,48 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
           class="w-full rounded border bg-background px-2 py-1 text-xs"
           :placeholder="t('projects.home.filterTags')"
         />
-        <div
-          v-for="tag in visibleTags"
-          :key="tag.id"
-          class="group flex items-center"
-          @dragover.prevent
-          @drop.prevent="drop($event, undefined, tag.id)"
+        <VueDraggable
+          v-model="sortableTags"
+          :disabled="!!tagSearch.trim()"
+          :animation="150"
+          :force-fallback="true"
+          :fallback-tolerance="5"
+          handle=".drag-handle"
+          ghost-class="opacity-40"
         >
-          <button
-            class="row"
-            :aria-pressed="bench.filters.tags.includes(tag.id)"
-            @click="toggle(bench.filters.tags, tag.id)"
+          <div
+            v-for="tag in sortableTags"
+            :key="tag.id"
+            class="sidebar-item group"
+            @dragover.prevent="projectDragOver"
+            @dragleave="projectDragEnd"
+            @drop.prevent.stop="drop($event, undefined, tag.id)"
           >
-            <i
-              class="size-2 shrink-0 rounded-full"
-              :style="{ backgroundColor: tag.color }"
-            /><span>{{ tag.name }}</span
-            ><Check v-if="bench.filters.tags.includes(tag.id)" /><small>{{
-              tag.count
-            }}</small></button
-          ><button
-            class="tool"
-            :class="!tag.pinned && 'opacity-0 group-hover:opacity-100'"
-            :aria-pressed="tag.pinned"
-            :title="t('workbench.pin')"
-            @click="toggle(bench.pinnedTags, tag.id)"
-          >
-            <Pin />
-          </button>
-        </div>
+            <GripVertical class="drag-handle" :title="t('workbench.reorder')" />
+            <button
+              class="row"
+              draggable="true"
+              :aria-pressed="bench.filters.tags.includes(tag.id)"
+              :title="t('workbench.dragTagToProject')"
+              @dragstart.stop="startTagDrag($event, tag.id)"
+              @click="toggle(bench.filters.tags, tag.id)"
+            >
+              <i class="size-2 shrink-0 rounded-full" :style="{ backgroundColor: tag.color }" />
+              <span>{{ tag.name }}</span>
+              <Check v-if="bench.filters.tags.includes(tag.id)" />
+            </button>
+            <button
+              class="tool"
+              :class="!tag.pinned && 'opacity-0 group-hover:opacity-100'"
+              :aria-pressed="tag.pinned"
+              :title="t('workbench.pin')"
+              @click="toggle(bench.pinnedTags, tag.id)"
+            >
+              <Pin />
+            </button>
+            <small class="count">{{ tag.count }}</small>
+          </div>
+        </VueDraggable>
         <button
           v-if="tagList.length > 8 && !tagSearch"
           class="row text-xs text-muted-foreground"
@@ -257,16 +350,26 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
       </section>
       <section>
         <h3 :title="t('workbench.any')">{{ t("workbench.smart") }}</h3>
-        <button
-          v-for="item in counts"
-          :key="item.key"
-          class="row"
-          :aria-pressed="bench.filters.statuses.includes(item.key)"
-          @click="toggle(bench.filters.statuses, item.key)"
+        <VueDraggable
+          v-model="sortableCounts"
+          :animation="150"
+          :force-fallback="true"
+          :fallback-tolerance="5"
+          handle=".drag-handle"
+          ghost-class="opacity-40"
         >
-          <component :is="icons[item.key]" /><span>{{ t(`workbench.${item.key}`) }}</span
-          ><small>{{ item.count }}</small>
-        </button>
+          <div v-for="item in sortableCounts" :key="item.key" class="sidebar-item">
+            <GripVertical class="drag-handle" :title="t('workbench.reorder')" />
+            <button
+              class="row"
+              :aria-pressed="bench.filters.statuses.includes(item.key)"
+              @click="toggle(bench.filters.statuses, item.key)"
+            >
+              <component :is="icons[item.key]" /><span>{{ t(`workbench.${item.key}`) }}</span>
+            </button>
+            <small class="count">{{ item.count }}</small>
+          </div>
+        </VueDraggable>
       </section>
       <RouterLink class="row" to="/settings?category=archive"
         ><Archive /><span>{{ t("settings.categories.archive") }}</span></RouterLink
@@ -277,11 +380,14 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
 </template>
 <style scoped>
 @reference '../../style.css';
+.sidebar-item {
+  @apply flex min-w-0 items-center rounded-md;
+}
 .row {
-  @apply flex min-w-0 w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent/60;
+  @apply flex min-w-0 w-full flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-accent/60;
 }
 .row.directory {
-  @apply gap-1.5 pl-1;
+  @apply gap-1.5 px-1;
 }
 .row[aria-pressed="true"] {
   @apply bg-primary/10 font-medium text-primary;
@@ -289,8 +395,8 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
 .row span {
   @apply flex-1 truncate;
 }
-.row small {
-  @apply text-xs tabular-nums text-muted-foreground;
+.count {
+  @apply w-8 shrink-0 pr-2 text-right text-xs tabular-nums text-muted-foreground;
 }
 svg {
   @apply size-3.5 shrink-0;
@@ -305,7 +411,21 @@ h3 {
 summary {
   @apply cursor-pointer;
 }
+.group\/directories[open] .summary-arrow {
+  @apply rotate-90;
+}
 .tool {
-  @apply rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground;
+  @apply shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground;
+}
+.drag-handle,
+.drag-placeholder {
+  @apply -ml-1 size-4 shrink-0;
+}
+.drag-handle {
+  /* 把手 touch-none 让触屏拖动不被滚动手势抢走。 */
+  @apply cursor-grab touch-none text-muted-foreground/50 active:cursor-grabbing;
+}
+.directory-toggle {
+  @apply -mr-1;
 }
 </style>

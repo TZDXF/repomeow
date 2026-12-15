@@ -560,6 +560,8 @@ export default {
     directories: "按目录浏览",
     pin: "置顶或取消置顶标签",
     smart: "智能筛选",
+    reorder: "拖拽排序",
+    dragTagToProject: "拖到项目上以添加此标签",
     any: "满足任一状态，匹配全部选中标签",
     dirty: "未提交修改",
     ahead: "未推送提交",
