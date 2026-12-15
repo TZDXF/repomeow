@@ -43,6 +43,8 @@ export default {
     // project
     project_not_found: "Project not found",
     project_name_required: "Name is required",
+    workspace_name_required: "Workspace name is required",
+    workspace_not_found: "Workspace not found",
     project_path_conflict: "A project already exists at this path",
     move_invalid_dir_name: "Invalid directory name",
     move_same_location: "New location is the same as the current one",

@@ -44,6 +44,8 @@ export default {
     // 项目
     project_not_found: "项目不存在",
     project_name_required: "名称不能为空",
+    workspace_name_required: "工作空间名称不能为空",
+    workspace_not_found: "工作空间不存在",
     project_path_conflict: "项目已存在",
     move_invalid_dir_name: "目录名不合法",
     move_same_location: "新位置与原位置相同",

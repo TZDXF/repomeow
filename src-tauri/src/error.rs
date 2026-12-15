@@ -20,6 +20,8 @@ pub enum ErrorCode {
     // ── 项目 ──────────────────────────────────────────────────────────
     ProjectNotFound,
     ProjectNameRequired,
+    WorkspaceNameRequired,
+    WorkspaceNotFound,
     ProjectPathConflict,
     MoveInvalidDirName,
     MoveSameLocation,
@@ -270,6 +272,8 @@ impl ErrorCode {
             // 项目
             Self::ProjectNotFound => "project_not_found",
             Self::ProjectNameRequired => "project_name_required",
+            Self::WorkspaceNameRequired => "workspace_name_required",
+            Self::WorkspaceNotFound => "workspace_not_found",
             Self::ProjectPathConflict => "project_path_conflict",
             Self::MoveInvalidDirName => "move_invalid_dir_name",
             Self::MoveSameLocation => "move_same_location",

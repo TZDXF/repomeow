@@ -26,3 +26,4 @@ pub mod usage;
 pub mod walk;
 pub mod wiki;
 pub mod window;
+pub mod workbench;

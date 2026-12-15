@@ -133,10 +133,15 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
     return;
   }
   if (scope) {
-    bench.assign(
-      [id],
-      bench.groups.find((g) => g.id === scope),
-    );
+    try {
+      // target 为空（未分组）时 assign 会把该项目从所有包含它的工作空间保存移除。
+      await bench.assign(
+        [id],
+        bench.groups.find((g) => g.id === scope),
+      );
+    } catch (err) {
+      toast.error(String(err));
+    }
   }
   if (tag !== undefined && !p.tags.some((item) => item.id === tag)) {
     try {

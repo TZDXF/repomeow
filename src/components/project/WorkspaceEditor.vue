@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { ref, computed } from "vue";
 import { useI18n } from "vue-i18n";
+import { toast } from "vue-sonner";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import { useProjectsStore } from "@/stores/projects";
-import { copyFilters, useWorkbenchStore, emptyFilters, type Workspace } from "@/stores/workbench";
+import { copyFilters, useWorkbenchStore, type Workspace } from "@/stores/workbench";
 
 const { t } = useI18n(),
   bench = useWorkbenchStore(),
@@ -17,6 +18,7 @@ const { t } = useI18n(),
   query = ref(""),
   ids = ref([...(props.group?.ids ?? [])]),
   deleting = ref(false),
+  busy = ref(false),
   visible = computed(() =>
     store.projects.filter((p) =>
       `${p.name} ${p.path}`.toLowerCase().includes(query.value.trim().toLowerCase()),
@@ -27,8 +29,8 @@ const { t } = useI18n(),
       (g) => g !== props.group && g.name === name.value.trim(),
     ),
   );
-function submit() {
-  if (!name.value.trim() || duplicate.value) {
+async function submit() {
+  if (!name.value.trim() || duplicate.value || busy.value) {
     return;
   }
   if (props.saveFilter) {
@@ -36,28 +38,41 @@ function submit() {
       name: name.value.trim(),
       filters: copyFilters(bench.filters),
     });
-  } else {
-    const group = props.group ?? { id: crypto.randomUUID(), name: "", ids: [] };
-    group.name = name.value.trim();
-    group.ids = [];
-    bench.assign(ids.value, group);
-    if (!props.group) {
-      bench.groups.push(group);
-    }
+    emit("close");
+    return;
   }
-  emit("close");
+  busy.value = true;
+  try {
+    // 创建时不带 id，由后端生成；编辑时把选中的完整成员列表交给后端（同时从其它组移出）。
+    await bench.saveWorkspace({
+      id: props.group?.id ?? null,
+      name: name.value.trim(),
+      projectIds: ids.value,
+    });
+    emit("close");
+  } catch (error) {
+    toast.error(String(error));
+  } finally {
+    busy.value = false;
+  }
 }
-function remove() {
+async function remove() {
   if (!deleting.value) {
     deleting.value = true;
     return;
   }
-  bench.groups = bench.groups.filter((g) => g !== props.group);
-  bench.saved = bench.saved.filter((s) => s.filters.scope !== props.group?.id);
-  if (bench.filters.scope === props.group?.id) {
-    bench.filters = emptyFilters();
+  if (busy.value || !props.group) {
+    return;
   }
-  emit("close");
+  busy.value = true;
+  try {
+    await bench.deleteWorkspace(props.group.id);
+    emit("close");
+  } catch (error) {
+    toast.error(String(error));
+  } finally {
+    busy.value = false;
+  }
 }
 </script>
 <template>
@@ -94,11 +109,17 @@ function remove() {
         ></template
       >
       <div class="flex justify-end gap-2">
-        <Button v-if="group" variant="destructive" class="mr-auto" @click="remove">{{
-          t(deleting ? "workbench.confirmDelete" : "workbench.remove")
+        <Button
+          v-if="group"
+          variant="destructive"
+          class="mr-auto"
+          :disabled="busy"
+          @click="remove"
+          >{{ t(deleting ? "workbench.confirmDelete" : "workbench.remove") }}</Button
+        ><Button variant="outline" :disabled="busy" @click="emit('close')">{{
+          t("common.cancel")
         }}</Button
-        ><Button variant="outline" @click="emit('close')">{{ t("common.cancel") }}</Button
-        ><Button :disabled="!name.trim() || duplicate" @click="submit">{{
+        ><Button :disabled="busy || !name.trim() || duplicate" @click="submit">{{
           t("common.save")
         }}</Button>
       </div>

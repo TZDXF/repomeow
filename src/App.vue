@@ -69,6 +69,7 @@ onCliDataChanged(["hidden", "script", "file"], () => {
   overviewStore.invalidate();
   assetsStore.invalidate();
 });
+onCliDataChanged(["workbench"], () => bench.reload());
 
 let syncTimer: ReturnType<typeof setTimeout> | undefined;
 let unlistenCli: UnlistenFn | undefined;
@@ -134,6 +135,9 @@ onMounted(async () => {
   if (unmounted) {
     return;
   }
+  // 首页工作空间与访问记录以 SQLite 为准：等 settings.init() 得到数据根后加载，
+  // 并在首页搜索/渲染前完成（旧 localStorage 迁移失败只记录，不阻断 App 其余初始化）。
+  await bench.init().catch((error) => console.warn("Failed to initialize workbench state", error));
   unlistenCli = await onListen<CliRevisions>("data://cli-changed", (revisions) => {
     if (!unmounted) {
       applyCliRevisions(revisions);

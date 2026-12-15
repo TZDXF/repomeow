@@ -10,10 +10,12 @@ const mocks = vi.hoisted(() => ({
   createShellSession: vi.fn(),
   restartCommandSession: vi.fn(),
   runInTerminal: vi.fn(),
+  cmd: vi.fn(async () => ({ at: Date.now(), count: 1 })),
   useSettingsStore: vi.fn(() => ({ embeddedTerminal: false })),
 }));
 
 vi.mock("@/lib/tauri", () => ({
+  cmd: mocks.cmd,
   runInTerminal: mocks.runInTerminal,
 }));
 
