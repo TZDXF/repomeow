@@ -125,7 +125,7 @@ function key(e: KeyboardEvent) {
     }
     return;
   }
-  if ((e.key === "ArrowDown" || e.key === "ArrowUp") && settings.projectsViewMode === "compact") {
+  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
     e.preventDefault();
     const start = cursor.value < 0 && e.key === "ArrowUp" ? 0 : cursor.value;
     cursor.value = (start + (e.key === "ArrowUp" ? -1 : 1) + n) % n;
@@ -381,11 +381,13 @@ async function refresh() {
           class="grid gap-3 px-4 pb-4 [grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr))]"
         >
           <ProjectCard
-            v-for="p in results"
+            v-for="(p, i) in results"
             :key="p.id"
             :project="p"
             :data-project-id="p.id"
+            :data-project-row="i"
             :data-project-drop-key="projectDropKey('results', p.id)"
+            :data-selection-active="cursor === i"
             draggable="true"
             :class="
               tagDropTarget === projectDropKey('results', p.id) &&
