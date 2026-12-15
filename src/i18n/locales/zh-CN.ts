@@ -1855,7 +1855,7 @@ export default {
       promptHint: "复制并粘贴到全局 AGENTS.md，让 AI 知道何时调用 RepoMeow 的项目终端。",
       copyPrompt: "复制提示词",
       promptText:
-        "## RepoMeow CLI 终端\n\n当任务需要运行、观察或交互操作项目终端时，通过 `repomeow-cli terminal` 调用 RepoMeow 桌面终端。适用场景：\n\n- 需要启动、停止或重启项目已发现的 npm scripts 或已登记的自定义命令，例如开发服务器、构建、测试和 lint。\n- 需要持续运行开发服务器等长驻进程，并保留终端会话供后续查看和操作。\n- 需要读取命令输出、跟踪日志、判断执行结果或排查报错。\n- 命令正在等待确认或其他输入，需要向运行中的 PTY 写入内容或回车。\n- 修改代码或配置后，需要重启关联进程使变更生效。\n\n调用前先列出现有终端并复用匹配的会话。命令已运行时读取输出或发送输入，需要应用变更时再重启。执行操作后检查终端输出，确认实际结果。终端仅支持 npm scripts 和自定义命令，由 RepoMeow 桌面应用执行。",
+        '## RepoMeow CLI 终端\n\n在 RepoMeow 已登记的项目中，运行开发服务器、构建、测试或 lint 时，优先用 `repomeow-cli terminal` 管理桌面终端。仅支持项目已发现的 npm scripts 和已登记的自定义命令，不接受任意 Shell 命令。\n\n1. 先用 `repomeow-cli terminal list -p <项目目录>` 按命令和工作目录匹配会话。以下子命令均接在 `repomeow-cli terminal` 后。\n2. 已在运行：用 `output --id <终端ID>` 查看日志，不要重复启动。仅在进程等待输入且已明确应答内容时，用 `input --id <终端ID> --text "<内容>" --enter` 回复。\n3. 已退出且需要重跑：用 `start --id <终端ID>`。没有匹配会话时才创建并启动：`create npm -p <项目目录> --name <脚本名>` 或 `create custom -p <项目目录> --id <自定义命令ID>`。\n4. 仅在变更无法热加载且需要生效时用 `restart`，明确需要停止时才用 `stop`，两者都传 `--id <终端ID>`。`stop` 会终止整棵进程树。\n5. 操作后复查状态和最新输出。构建、测试和 lint 要确认退出结果；开发服务器要确认已就绪。不要把 CLI 请求成功当作任务成功。',
       skillsTitle: "内置技能(Skills)",
       skillsHint:
         "将技能导入资源库后,可在「项目 → AI 资源」部署到各 agent 的 skills 目录,配置 PATH 并重启终端和 AI 工具后,agent 即可直接使用 repomeow-cli 调用 CLI;重复导入会同步最新技能内容,不写入本机程序路径。",
