@@ -312,6 +312,7 @@ async function locateSetting(entry = searchResults.value[selectedIndex.value]) {
             type="button"
             role="option"
             :aria-selected="selectedIndex === index"
+            :data-selection-active="selectedIndex === index"
             class="flex w-full flex-col rounded-sm px-3 py-2 text-left text-sm hover:bg-accent"
             :class="selectedIndex === index && 'bg-accent'"
             @click="locateSetting(result)"
@@ -338,6 +339,8 @@ async function locateSetting(entry = searchResults.value[selectedIndex.value]) {
           :key="c.id"
           type="button"
           class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          :data-selection-active="activeId === c.id"
+          :aria-current="activeId === c.id ? 'page' : undefined"
           :class="activeId === c.id && 'bg-accent font-medium text-foreground'"
           @click="activeId = c.id"
         >

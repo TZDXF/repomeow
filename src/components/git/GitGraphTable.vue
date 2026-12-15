@@ -205,6 +205,7 @@ function tagName(refName: string) {
       v-for="{ data: node, index } in visibleNodes"
       :key="node.commit.hash"
       class="absolute left-0 flex cursor-pointer items-center transition-colors hover:bg-accent/60"
+      :data-selection-active="selectedHash === node.commit.hash"
       :class="
         selectedHash === node.commit.hash
           ? 'bg-accent'

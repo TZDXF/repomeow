@@ -70,6 +70,7 @@ function icon(p: Project) {
       :key="p.id"
       :data-project-row="i"
       :data-project-id="p.id"
+      :data-selection-active="active === i"
       draggable="true"
       class="group [content-visibility:auto] flex h-11 cursor-pointer items-center gap-2 rounded-md px-1 text-sm hover:bg-accent/60"
       :class="[

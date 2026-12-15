@@ -327,6 +327,29 @@
     inset 0 0 0 3px var(--tab-active-inner-glow);
 }
 
+/* 列表、文件树与提交图谱等单选行沿用页签的香槟金令牌,但额外加左侧指示条。
+   这些行原来的 bg-accent 与 hover 只有透明度差异,叠在磨砂场景上很难辨认;
+   实色混合填充 + 完整内描边 + 主色指示条让选中态不再只依赖亮度。 */
+[data-theme="glassmorphism"] [data-selection-active="true"] {
+  background-color: var(--tab-active-surface);
+  color: var(--tab-active-foreground);
+  box-shadow:
+    inset 3px 0 0 var(--primary),
+    inset 0 0 0 1px var(--tab-active-ring),
+    inset 0 1px 0 var(--tab-active-highlight);
+}
+
+/* 选中行悬停时保留选中填充与指示条,仅加强描边,不退回普通 accent。 */
+[data-theme="glassmorphism"] [data-selection-active="true"]:not(:disabled):hover {
+  background-color: var(--tab-active-surface);
+  color: var(--tab-active-foreground);
+  box-shadow:
+    inset 3px 0 0 var(--primary),
+    inset 0 0 0 1px var(--tab-active-ring-hover),
+    inset 0 1px 0 var(--tab-active-highlight),
+    inset 0 0 0 3px var(--tab-active-inner-glow);
+}
+
 /* 高光阴影不应吞掉组件原来的键盘焦点提示。 */
 [data-theme="glassmorphism"] :is([data-slot="button"], [class~="group/button"]):focus-visible {
   outline: 2px solid var(--ring);

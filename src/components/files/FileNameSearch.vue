@@ -153,6 +153,7 @@ onClickOutside(box, close, { ignore: [trigger] });
           :key="file.path"
           type="button"
           class="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-sm"
+          :data-selection-active="index === activeIndex"
           :class="index === activeIndex ? 'bg-accent text-accent-foreground' : ''"
           :title="file.path"
           @mouseenter="activeIndex = index"
