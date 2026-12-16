@@ -264,6 +264,25 @@ async function toggleFavorite() {
   }
 }
 
+// --- 跟踪更新:按项目维度生效,与当前展示的主工作区或 worktree 无关 ---
+const trackingBusy = ref(false);
+
+async function toggleTracking() {
+  if (!project.value || trackingBusy.value) {
+    return;
+  }
+  trackingBusy.value = true;
+  const next = !project.value.auto_pull;
+  try {
+    await store.setAutoPull(project.value.id, next);
+    toast.success(t(next ? "git.tracking.enabled" : "git.tracking.disabled"));
+  } catch (e) {
+    toast.error(String(e));
+  } finally {
+    trackingBusy.value = false;
+  }
+}
+
 // --- 名称内联编辑 ---
 const editingName = ref(false),
   draftName = ref(""),
@@ -355,14 +374,6 @@ async function saveDesc() {
                     @click="startEditName"
                   >
                     <span class="truncate">{{ project.name }}</span>
-                    <span
-                      v-if="project.auto_pull"
-                      class="shrink-0"
-                      :title="t('git.tracking.hint')"
-                      @click.stop
-                    >
-                      <Radar class="h-3.5 w-3.5 text-muted-foreground" />
-                    </span>
                     <Pencil
                       class="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
                     />
@@ -392,6 +403,19 @@ async function saveDesc() {
                       class="h-4 w-4"
                       :class="project.favorited_at ? 'fill-yellow-400 text-yellow-400' : ''"
                     />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    class="h-7 w-7 shrink-0"
+                    :class="project.auto_pull ? 'text-emerald-600' : 'text-muted-foreground'"
+                    :title="t(project.auto_pull ? 'git.tracking.stop' : 'git.tracking.action')"
+                    :aria-label="t(project.auto_pull ? 'git.tracking.stop' : 'git.tracking.action')"
+                    :aria-pressed="project.auto_pull"
+                    :disabled="trackingBusy"
+                    @click="toggleTracking"
+                  >
+                    <Radar class="h-4 w-4" />
                   </Button>
                   <GitRemoteLink
                     v-if="project.path_exists && project.git?.is_repo"
