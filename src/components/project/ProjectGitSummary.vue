@@ -7,7 +7,9 @@ const { t } = useI18n();
 </script>
 <template>
   <span
-    v-if="git?.is_repo"
+    v-if="
+      git?.is_repo && (git.staged || git.modified || git.untracked || git.ahead || git.remote_ahead)
+    "
     class="inline-flex min-w-0 items-center gap-1 truncate text-xs tabular-nums"
   >
     <span v-if="git.staged" :title="t('git.staged')" class="text-emerald-600"
@@ -22,11 +24,6 @@ const { t } = useI18n();
     >
     <span v-if="git.remote_ahead" :title="t('projects.summary.remoteAhead')" class="text-amber-600"
       >↓{{ git.remote_ahead }}</span
-    >
-    <span
-      v-if="!(git.staged || git.modified || git.untracked || git.ahead || git.remote_ahead)"
-      class="text-muted-foreground"
-      >{{ t("projects.summary.clean") }}</span
     >
   </span>
 </template>

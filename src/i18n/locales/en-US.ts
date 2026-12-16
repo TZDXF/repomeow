@@ -643,7 +643,6 @@ export default {
     },
     summary: {
       tags: "Tags",
-      clean: "Clean",
       unpushed: "Unpushed commits",
       remoteAhead: "Remote ahead",
     },
@@ -2809,3 +2808,4 @@ export default {
     },
   },
 };
+

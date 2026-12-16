@@ -603,7 +603,6 @@ export default {
     },
     summary: {
       tags: "标签",
-      clean: "干净",
       unpushed: "未推送提交",
       remoteAhead: "远端领先",
     },
@@ -2669,3 +2668,4 @@ export default {
     },
   },
 };
+
