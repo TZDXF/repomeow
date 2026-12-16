@@ -1664,6 +1664,7 @@ export default {
     entry: "文件预览",
     back: "返回项目",
     searchPlaceholder: "搜索文件...",
+    clearSearch: "清除文件搜索",
     empty: "没有可展示的文件",
     noMatch: "没有匹配的文件",
     searchLimited: "仅显示前 {count} 条匹配",

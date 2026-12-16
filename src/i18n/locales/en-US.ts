@@ -1746,6 +1746,7 @@ export default {
     entry: "Files",
     back: "Back to Project",
     searchPlaceholder: "Search files...",
+    clearSearch: "Clear file search",
     empty: "No files to show",
     noMatch: "No matching files",
     searchLimited: "Showing first {count} matches",

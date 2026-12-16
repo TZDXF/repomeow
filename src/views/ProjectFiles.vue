@@ -19,7 +19,6 @@ import type { ControlsConfig } from "vue-stream-markdown";
 import SafeMarkdown from "@/components/markdown/SafeMarkdown.vue";
 import { Button } from "@/components/ui/button";
 import CodeViewer from "@/components/files/CodeViewer.vue";
-import FileNameSearch from "@/components/files/FileNameSearch.vue";
 import FindBar from "@/components/files/FindBar.vue";
 import ProjectFilesSidebar from "@/components/files/ProjectFilesSidebar.vue";
 import MdImage from "@/components/markdown/MdImage.vue";
@@ -480,7 +479,7 @@ onCliDataChanged(["file"], async () => {
 
 <template>
   <div v-if="project" class="flex h-full flex-col">
-    <header class="relative flex shrink-0 items-center gap-2 border-b px-4 py-3">
+    <header class="flex shrink-0 items-center gap-2 border-b px-4 py-3">
       <Button
         variant="ghost"
         size="icon"
@@ -494,7 +493,6 @@ onCliDataChanged(["file"], async () => {
       <span class="min-w-0 flex-1 truncate text-sm font-medium" :title="rootPath">
         {{ project.name }}
       </span>
-      <FileNameSearch :root="rootPath" @open="openFileFromSearch" />
     </header>
 
     <div class="flex min-h-0 flex-1">
@@ -513,6 +511,7 @@ onCliDataChanged(["file"], async () => {
           :rows="visibleRows"
           :selected="selected"
           @open="onSearchOpen"
+          @open-file="openFileFromSearch"
           @select="(path) => (selected = path)"
           @toggle="toggleFolder"
         />
