@@ -75,9 +75,8 @@ async function toggleWiki(enabled: boolean) {
          默认关闭后「全关」是常态,标记点元素连同只为它存在的 i18n 文案一起移除(TZD-236)。 -->
     <PopoverTrigger as-child>
       <Button
-        variant="outline"
-        size="icon"
-        class="relative h-8 w-8 shrink-0"
+        variant="ghost"
+        size="icon-sm"
         :title="t('projects.notify.title')"
         :aria-label="t('projects.notify.title')"
       >

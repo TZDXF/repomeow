@@ -47,7 +47,7 @@ async function removeTag(tagId: number) {
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center gap-1.5">
+  <div class="flex min-w-0 flex-wrap items-center gap-1.5">
     <Badge
       v-for="tag in project.tags"
       :key="tag.id"
@@ -55,7 +55,7 @@ async function removeTag(tagId: number) {
       class="gap-1 pr-1"
       :style="{ backgroundColor: tag.color + '22', color: tag.color }"
     >
-      {{ tag.name }}
+      <span class="max-w-32 truncate" :title="tag.name">{{ tag.name }}</span>
       <button
         type="button"
         class="rounded-full p-0.5 hover:bg-black/10"
@@ -67,7 +67,7 @@ async function removeTag(tagId: number) {
     </Badge>
     <DropdownMenu>
       <DropdownMenuTrigger as-child>
-        <Button variant="outline" size="sm" class="h-6 gap-1 px-2 text-xs">
+        <Button variant="ghost" size="xs" class="text-muted-foreground">
           <Tags class="h-3 w-3" />
           {{ t("tags.picker.add") }}
         </Button>

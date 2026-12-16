@@ -6,6 +6,7 @@ import { toast } from "vue-sonner";
 import {
   BookOpenText,
   Bot,
+  FolderOpen,
   FolderSync,
   FolderTree,
   Layers,
@@ -334,110 +335,110 @@ async function saveDesc() {
     <div class="flex min-h-0 min-w-0 flex-1 overflow-hidden">
       <div class="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <header class="shrink-0 border-b px-4 py-3">
-            <div class="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-              <div class="flex min-w-0 flex-1 basis-48 items-center gap-2">
-                <Input
-                  v-if="editingName"
-                  ref="nameInput"
-                  v-model="draftName"
-                  class="h-8 w-72 max-w-full rounded-md px-2 text-lg font-semibold md:text-lg"
-                  @keydown.enter.prevent="saveName"
-                  @keydown.esc="editingName = false"
-                  @blur="saveName"
-                />
-                <h1
-                  v-else
-                  class="group flex min-w-0 cursor-pointer items-center gap-1.5 text-lg font-semibold"
-                  :title="t('projects.detail.editName')"
-                  @click="startEditName"
-                >
-                  <span class="truncate">{{ project.name }}</span>
-                  <span
-                    v-if="project.auto_pull"
-                    class="shrink-0"
-                    :title="t('git.tracking.hint')"
-                    @click.stop
+          <header class="@container shrink-0 border-b px-4 py-3">
+            <div class="flex flex-wrap items-start gap-x-4 gap-y-2">
+              <div class="flex min-w-0 flex-1 basis-48 flex-wrap items-center gap-x-3 gap-y-1.5">
+                <div class="flex min-w-0 max-w-full items-center gap-1">
+                  <Input
+                    v-if="editingName"
+                    ref="nameInput"
+                    v-model="draftName"
+                    class="h-8 w-72 max-w-full rounded-md px-2 text-lg font-semibold md:text-lg"
+                    @keydown.enter.prevent="saveName"
+                    @keydown.esc="editingName = false"
+                    @blur="saveName"
+                  />
+                  <h1
+                    v-else
+                    class="group flex min-w-0 cursor-pointer items-center gap-1.5 text-lg font-semibold"
+                    :title="`${project.name} · ${t('projects.detail.editName')}`"
+                    @click="startEditName"
                   >
-                    <Radar class="h-3.5 w-3.5 text-muted-foreground" />
-                  </span>
-                  <Pencil
-                    class="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
-                  />
-                </h1>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  class="h-7 w-7 shrink-0 text-muted-foreground"
-                  :title="
-                    t(
-                      project.favorited_at
-                        ? 'projects.actions.unfavorite'
-                        : 'projects.actions.favorite',
-                    )
-                  "
-                  :aria-label="
-                    t(
-                      project.favorited_at
-                        ? 'projects.actions.unfavorite'
-                        : 'projects.actions.favorite',
-                    )
-                  "
-                  :aria-pressed="!!project.favorited_at"
-                  @click="toggleFavorite"
-                >
-                  <Star
-                    class="h-4 w-4"
-                    :class="project.favorited_at ? 'fill-yellow-400 text-yellow-400' : ''"
-                  />
-                </Button>
-                <!-- 打开远程仓库与工作区切换:跟随项目名展示(remote 为仓库级配置,与当前工作区无关) -->
-                <template v-if="project.path_exists && project.git?.is_repo">
-                  <GitRemoteLink :project="project" />
-                  <WorktreeSwitcher
-                    ref="switcherRef"
-                    v-model:path="activeWorktreePath"
+                    <span class="truncate">{{ project.name }}</span>
+                    <span
+                      v-if="project.auto_pull"
+                      class="shrink-0"
+                      :title="t('git.tracking.hint')"
+                      @click.stop
+                    >
+                      <Radar class="h-3.5 w-3.5 text-muted-foreground" />
+                    </span>
+                    <Pencil
+                      class="h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
+                    />
+                  </h1>
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    class="h-7 w-7 shrink-0 text-muted-foreground"
+                    :title="
+                      t(
+                        project.favorited_at
+                          ? 'projects.actions.unfavorite'
+                          : 'projects.actions.favorite',
+                      )
+                    "
+                    :aria-label="
+                      t(
+                        project.favorited_at
+                          ? 'projects.actions.unfavorite'
+                          : 'projects.actions.favorite',
+                      )
+                    "
+                    :aria-pressed="!!project.favorited_at"
+                    @click="toggleFavorite"
+                  >
+                    <Star
+                      class="h-4 w-4"
+                      :class="project.favorited_at ? 'fill-yellow-400 text-yellow-400' : ''"
+                    />
+                  </Button>
+                  <GitRemoteLink
+                    v-if="project.path_exists && project.git?.is_repo"
                     :project="project"
-                    @manage="worktreeOpen = true"
                   />
-                </template>
-              </div>
-              <div class="flex max-w-full flex-wrap items-center gap-3">
-                <div class="flex items-center gap-0.5 rounded-lg border bg-muted/30 p-0.5">
-                  <!-- 项目级配置,与工作目录是否存在无关:路径失效(目录被移走)时也要能改通知开关 -->
-                  <ProjectNotifySettings :project="project" />
-                  <template v-if="project.path_exists">
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      class="h-8"
-                      :title="t('files.entry')"
-                      @click="router.push(`/projects/${project.id}/files`)"
-                    >
-                      <FolderTree class="h-4 w-4" />
-                      {{ t("files.entry") }}
-                    </Button>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      class="h-8"
-                      :title="t('wiki.entry')"
-                      @click="router.push(`/projects/${project.id}/wiki`)"
-                    >
-                      <BookOpenText class="h-4 w-4" />
-                      {{ t("wiki.entry") }}
-                    </Button>
-                    <OpenWithMenu :project="worktreeProject ?? project" />
-                  </template>
                 </div>
+                <TagPicker :project="project" />
+              </div>
+              <div class="ml-auto flex max-w-full flex-wrap items-center gap-1">
+                <template v-if="project.path_exists">
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    class="px-2"
+                    :title="t('files.entry')"
+                    @click="router.push(`/projects/${project.id}/files`)"
+                  >
+                    <FolderTree class="h-4 w-4" />
+                    <span class="sr-only @min-[36rem]:not-sr-only">{{ t("files.entry") }}</span>
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    class="px-2"
+                    :title="t('wiki.entry')"
+                    @click="router.push(`/projects/${project.id}/wiki`)"
+                  >
+                    <BookOpenText class="h-4 w-4" />
+                    <span class="sr-only @min-[36rem]:not-sr-only">{{ t("wiki.entry") }}</span>
+                  </Button>
+                </template>
+                <!-- 路径失效时仍允许修改项目通知。 -->
+                <ProjectNotifySettings :project="project" />
+                <OpenWithMenu
+                  v-if="project.path_exists"
+                  class="ml-1"
+                  :project="worktreeProject ?? project"
+                />
               </div>
             </div>
 
             <p
-              class="mt-1 truncate text-sm text-muted-foreground"
+              class="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"
               :title="(worktreeProject ?? project).path"
             >
-              {{ (worktreeProject ?? project).path }}
+              <FolderOpen class="size-3.5 shrink-0" />
+              <span class="truncate select-text">{{ (worktreeProject ?? project).path }}</span>
             </p>
 
             <div
@@ -466,33 +467,44 @@ async function saveDesc() {
               />
               <p
                 v-else
-                class="group flex w-fit cursor-pointer items-center gap-1.5 text-sm"
+                class="group flex w-fit max-w-full cursor-pointer items-center gap-1.5 text-sm"
                 :class="project.description ? '' : 'text-muted-foreground'"
-                :title="t('projects.detail.editDesc')"
+                :title="project.description || t('projects.detail.editDesc')"
                 @click="startEditDesc"
               >
-                {{ project.description || t("projects.detail.addDesc") }}
+                <span class="line-clamp-2 wrap-anywhere">{{
+                  project.description || t("projects.detail.addDesc")
+                }}</span>
                 <Pencil
                   class="h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
                 />
               </p>
             </div>
 
-            <div class="mt-2.5 flex flex-wrap items-center gap-x-6 gap-y-2">
+            <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border/60 pt-2.5">
               <ProjectWorkspaceMenu :key="project.id" :project-id="project.id" />
-              <TagPicker :project="project" />
               <template v-if="project.path_exists">
-                <GitStatusBar :project="worktreeProject ?? project" />
-                <Button
-                  v-if="project.git?.is_repo"
-                  variant="outline"
-                  size="xs"
-                  @click="router.push(`/projects/${project.id}/graph`)"
-                >
-                  <Waypoints class="h-3.5 w-3.5" />
-                  {{ t("git.graph.title") }}
-                </Button>
-                <div class="ml-auto flex items-center gap-3">
+                <div class="flex min-w-0 flex-wrap items-center gap-2">
+                  <WorktreeSwitcher
+                    v-if="project.git?.is_repo"
+                    ref="switcherRef"
+                    v-model:path="activeWorktreePath"
+                    :project="project"
+                    @manage="worktreeOpen = true"
+                  />
+
+                  <GitStatusBar :project="worktreeProject ?? project" />
+                  <Button
+                    v-if="project.git?.is_repo"
+                    variant="outline"
+                    size="xs"
+                    @click="router.push(`/projects/${project.id}/graph`)"
+                  >
+                    <Waypoints class="h-3.5 w-3.5" />
+                    {{ t("git.graph.title") }}
+                  </Button>
+                </div>
+                <div class="ml-auto flex items-center">
                   <!-- 视图切换:执行(卡片网格)/ AI(全宽非卡片),固定在头部右下角。
                        「执行」已选中时再次点击,切换「简化 / 全部」命令视图(图标随之变化) -->
                   <div class="segmented-control view-toggle flex gap-1 rounded-lg bg-muted p-1">

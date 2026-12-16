@@ -56,7 +56,9 @@ const { t } = useI18n(),
           >
             <Loader2 v-if="op" class="h-3 w-3 animate-spin" />
             <GitBranch v-else class="h-3 w-3" />
-            {{ git.branch ?? t("git.unknownBranch") }}
+            <span class="max-w-40 truncate" :title="git.branch ?? undefined">{{
+              git.branch ?? t("git.unknownBranch")
+            }}</span>
             <!-- 远端更新(领先/落后)与未提交变更标记,点开下拉可执行对应操作 -->
             <GitBranchTrackBadges :ahead="ahead" :behind="behind" />
             <span
