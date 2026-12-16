@@ -1,11 +1,22 @@
 <script setup lang="ts">
 import { toggleInSet } from "@/lib/utils";
 import Dialog from "@/components/common/ProjectDialog.vue";
+import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import { useLocalStorage } from "@vueuse/core";
-import { ChevronDown, FileDiff, FolderTree, List, Loader2, Sparkles, Square } from "@lucide/vue";
+import {
+  ChevronDown,
+  FileDiff,
+  FolderTree,
+  List,
+  Loader2,
+  ShieldAlert,
+  Sparkles,
+  Square,
+  TriangleAlert,
+} from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import {
@@ -17,8 +28,10 @@ import {
 } from "@/components/ui/dialog";
 import FileTreeList from "@/components/common/FileTreeList.vue";
 import DiffViewer from "@/components/git/DiffViewer.vue";
+import GitFileActions from "@/components/git/GitFileActions.vue";
 import { generateCommitMessage } from "@/lib/ai";
 import { statusClass } from "@/lib/git-status";
+import { formatBytes } from "@/lib/format";
 import {
   buildFileTree,
   flatFileRows,
@@ -33,16 +46,22 @@ import { useGitDiffLoader } from "@/composables/git/useGitDiffLoader";
 import { useCommitAndPush } from "@/composables/git/useCommitAndPush";
 import { useProjectsStore } from "@/stores/projects";
 import { useSettingsStore } from "@/stores/settings";
+import { commitDialogMessages } from "@/components/git/CommitDialog.locale";
+import { hasCommitRisk, type GitCommitPreflight } from "@/components/git/commit-dialog";
 import type { GitWorktreeFile, Project } from "@/types";
 
-const { t } = useI18n(),
+type RiskAction = "commit" | "push";
+
+const { t } = useI18n({ inheritLocale: true, messages: commitDialogMessages }),
   props = defineProps<{ project: Project }>(),
   open = defineModel<boolean>("open", { required: true }),
+  stagedMode = ref(false),
   store = useProjectsStore(),
   settings = useSettingsStore(),
   message = ref(""),
   submitting = ref(false),
   submittingAndPushing = ref(false),
+  checking = ref(false),
   generating = ref(false);
 let generateController: AbortController | null = null;
 // 未跟踪文件默认勾选纳入本次提交
@@ -51,6 +70,9 @@ const includeUntracked = ref(true),
   untrackedCount = computed(() => git.value?.untracked ?? 0),
   // --- 变更预览:默认折叠,点击展开后加载文件清单与单文件 diff(相对 HEAD,含未跟踪文件) ---
   showChanges = ref(false),
+  preflight = ref<GitCommitPreflight | null>(null),
+  riskConfirmOpen = ref(false),
+  pendingRiskAction = ref<RiskAction | null>(null),
   files = ref<GitWorktreeFile[]>([]),
   filesLoading = ref(false),
   filesError = ref(""),
@@ -72,6 +94,10 @@ const includeUntracked = ref(true),
   /** 用户主动取消勾选的路径:收起再展开重新拉取清单时保留取消意图(新出现的文件默认勾选) */
   deselectedPaths = ref(new Set<string>());
 
+const hasConflicts = computed(
+  () => (preflight.value?.conflicts.length ?? 0) > 0 || (git.value?.conflicted ?? 0) > 0,
+);
+
 /** 未勾选"包含未跟踪文件"时未跟踪文件不可提交(勾选框禁用) */
 function fileCommittable(file: GitWorktreeFile) {
   return !file.untracked || includeUntracked.value;
@@ -89,6 +115,12 @@ const committableFiles = computed(() => files.value.filter(fileCommittable)),
   someChecked = computed(() => checkedFiles.value.length > 0),
   /** 本次实际会提交的变更数:展开过预览(清单已加载)时按勾选数计,否则按状态计数 */
   committable = computed(() => {
+    if (filesLoading.value || filesError.value) {
+      return 0;
+    }
+    if (stagedMode.value) {
+      return files.value.length;
+    }
     if (files.value.length) {
       return checkedFiles.value.length;
     }
@@ -101,7 +133,7 @@ const committableFiles = computed(() => files.value.filter(fileCommittable)),
   }),
   /** 勾选子集时提交的路径清单(重命名新旧路径一并传入);全选 / 未展开为 null,走后端全量语义 */
   checkedPayload = computed<string[] | null>(() => {
-    if (!files.value.length || allChecked.value) {
+    if (stagedMode.value || !files.value.length || allChecked.value) {
       return null;
     }
     const out: string[] = [];
@@ -116,6 +148,7 @@ const committableFiles = computed(() => files.value.filter(fileCommittable)),
 
 /** 勾选 / 取消一组路径,并同步记录取消意图(供重新加载清单时恢复) */
 function setChecked(paths: string[], checked: boolean) {
+  preflight.value = null;
   const nextChecked = new Set(checkedPaths.value),
     nextDeselected = new Set(deselectedPaths.value);
   for (const p of paths) {
@@ -145,6 +178,7 @@ function toggleAllChecked() {
 // "包含未跟踪文件"勾选联动:未跟踪文件随之取消 / 恢复;
 // 取消不算用户主动反选(不记 deselected),恢复时仅补回未被主动取消的
 watch(includeUntracked, (v) => {
+  preflight.value = null;
   if (!files.value.length) {
     return;
   }
@@ -258,19 +292,28 @@ const selectedFile = computed(() => files.value.find((f) => f.path === selectedP
   filesRequest = useLatestRequest();
 
 async function loadChanges() {
-  const isCurrent = filesRequest.begin();
+  const isCurrent = filesRequest.begin(),
+    previousPath = selectedPath.value;
   filesLoading.value = true;
   filesError.value = "";
+  preflight.value = null;
   files.value = [];
   selectedPath.value = null;
   resetDiff();
   try {
-    const result = await cmd<GitWorktreeFile[]>("git_worktree_files", {
-      path: props.project.path,
-    });
+    const staged = stagedMode.value
+      ? await cmd<GitCommitPreflight>("git_commit_preflight", {
+          path: props.project.path,
+          stagedOnly: true,
+        })
+      : null;
+    const result =
+      staged?.files ??
+      (await cmd<GitWorktreeFile[]>("git_worktree_files", { path: props.project.path }));
     if (!isCurrent()) {
       return;
     }
+    preflight.value = staged;
     files.value = result;
     // 可提交文件默认勾选;保留用户之前主动取消的选择(收起再展开不丢),新出现的文件默认勾选
     checkedPaths.value = new Set(
@@ -278,7 +321,7 @@ async function loadChanges() {
     );
     // 默认选中第一个文件,直接展示 diff
     if (files.value.length) {
-      void selectFile(files.value[0]);
+      void selectFile(files.value.find((file) => file.path === previousPath) ?? files.value[0]);
     }
   } catch (e) {
     if (isCurrent()) {
@@ -291,13 +334,22 @@ async function loadChanges() {
   }
 }
 
+/** 文件操作可能同时改变工作区和索引，原清单、Diff 与预检结论都必须重取。 */
+async function handleFilesChanged() {
+  await loadChanges();
+  await store
+    .refreshGitStatus(props.project, { force: true, recheck: true })
+    .catch((e) => toast.error(String(e)));
+}
+
 async function selectFile(file: GitWorktreeFile, force = false) {
   if (!force && selectedPath.value === file.path && diff.value) {
     return;
   }
   selectedPath.value = file.path;
   await loadDiff(() =>
-    cmd("git_worktree_file_diff", {
+    cmd(stagedMode.value ? "git_layer_diff" : "git_worktree_file_diff", {
+      staged: stagedMode.value,
       path: props.project.path,
       filePath: file.path,
       oldPath: file.old_path,
@@ -339,12 +391,17 @@ function toggleChanges() {
 // 每次打开时重置为初始状态(清空预览清单与取消记录,避免上次的勾选状态影响提交计数);
 // message 不在此清空:AI 生成或手动输入的提交信息在关闭再打开后保留,仅提交成功后清空
 watch(open, (v) => {
+  riskConfirmOpen.value = false;
+  pendingRiskAction.value = null;
+  preflight.value = null;
   if (!v) {
     filesRequest.invalidate();
     resetDiff();
     filesLoading.value = false;
   }
   if (v) {
+    stagedMode.value = false;
+    filesError.value = "";
     includeUntracked.value = true;
     showChanges.value = false;
     files.value = [];
@@ -353,7 +410,13 @@ watch(open, (v) => {
   }
 });
 
-async function submit() {
+function switchMode() {
+  stagedMode.value = !stagedMode.value;
+  showChanges.value = true;
+  void loadChanges();
+}
+
+async function performSubmit() {
   if (!message.value.trim() || committable.value === 0 || submitting.value) {
     return;
   }
@@ -364,6 +427,7 @@ async function submit() {
       message.value.trim(),
       includeUntracked.value,
       checkedPayload.value,
+      stagedMode.value,
     );
     toast.success(t("git.commit.success"));
     message.value = "";
@@ -375,6 +439,66 @@ async function submit() {
   }
 }
 
+async function checkAndSubmit(push: boolean) {
+  if (submitting.value || checking.value) {
+    return;
+  }
+  if (push && pendingPush.value) {
+    await performSubmitAndPush();
+    return;
+  }
+  if (!message.value.trim() || committable.value === 0 || hasConflicts.value) {
+    return;
+  }
+  checking.value = true;
+  const target = props.project.path,
+    branch = git.value?.branch,
+    selection = checkedPayload.value;
+  try {
+    const result = await cmd<GitCommitPreflight>("git_commit_preflight", {
+      path: props.project.path,
+      stagedOnly: stagedMode.value,
+      includeUntracked: includeUntracked.value,
+      paths: selection,
+    });
+    if (
+      !open.value ||
+      props.project.path !== target ||
+      git.value?.branch !== branch ||
+      selection !== checkedPayload.value
+    ) {
+      return;
+    }
+    preflight.value = result;
+    if (result.conflicts.length) {
+      toast.error(t("commitDialog.conflictTitle"));
+      return;
+    }
+    if (!result.files.length) {
+      toast.error(t(stagedMode.value ? "commitDialog.noStaged" : "commitDialog.noChanges"));
+      return;
+    }
+    if (hasCommitRisk(result)) {
+      pendingRiskAction.value = push ? "push" : "commit";
+      riskConfirmOpen.value = true;
+      return;
+    }
+    if (push) {
+      await performSubmitAndPush();
+    } else {
+      await performSubmit();
+    }
+  } catch (e) {
+    toast.error(String(e));
+  } finally {
+    checking.value = false;
+  }
+}
+
+async function submit() {
+  await checkAndSubmit(false);
+}
+
 const { pendingPush, run: commitAndPush } = useCommitAndPush(
   async (target) => {
     await store.commitChanges(
@@ -382,6 +506,7 @@ const { pendingPush, run: commitAndPush } = useCommitAndPush(
       message.value.trim(),
       includeUntracked.value,
       checkedPayload.value,
+      stagedMode.value,
     );
     // 本地提交已落盘，即使推送失败也不能保留旧的提交信息和文件选择。
     message.value = "";
@@ -390,6 +515,7 @@ const { pendingPush, run: commitAndPush } = useCommitAndPush(
     deselectedPaths.value = new Set();
     selectedPath.value = null;
     diff.value = null;
+    preflight.value = null;
     showChanges.value = false;
   },
   (target) => store.pushRepository(target.project, target.branch ?? undefined),
@@ -400,7 +526,7 @@ const { pendingPush, run: commitAndPush } = useCommitAndPush(
   }),
 );
 
-async function submitAndPush() {
+async function performSubmitAndPush() {
   if (submitting.value) {
     return;
   }
@@ -423,6 +549,20 @@ async function submitAndPush() {
   } finally {
     submitting.value = false;
     submittingAndPushing.value = false;
+  }
+}
+
+async function submitAndPush() {
+  await checkAndSubmit(true);
+}
+
+async function confirmRiskSubmit() {
+  const action = pendingRiskAction.value;
+  pendingRiskAction.value = null;
+  if (action === "push") {
+    await performSubmitAndPush();
+  } else if (action === "commit") {
+    await performSubmit();
   }
 }
 
@@ -465,11 +605,46 @@ function cancelGenerate() {
     <DialogContent :class="showChanges ? 'sm:max-w-4xl' : ''">
       <DialogHeader>
         <DialogTitle>{{ t("git.commit.title") }}</DialogTitle>
-        <DialogDescription>{{ t("git.commit.description") }}</DialogDescription>
+        <div class="flex items-center justify-between gap-3">
+          <DialogDescription>{{
+            t(stagedMode ? "commitDialog.description" : "git.commit.description")
+          }}</DialogDescription>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            :disabled="generating || checking || submitting || filesLoading"
+            @click="switchMode"
+          >
+            {{ t(stagedMode ? "commitDialog.allChangesMode" : "commitDialog.stagedMode") }}
+          </Button>
+        </div>
       </DialogHeader>
       <!-- min-w-0:DialogContent 是 grid,表单子项默认按 min-content 撑宽,
            diff 长行会把内容顶出对话框;置 0 后收缩链路生效(预览区 overflow-hidden,diff 自滚动) -->
       <form class="flex min-w-0 flex-col gap-4" @submit.prevent="submit">
+        <div
+          v-if="hasConflicts"
+          class="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm"
+          role="alert"
+        >
+          <div class="flex items-start gap-2">
+            <TriangleAlert class="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+            <div class="min-w-0">
+              <p class="font-medium text-destructive">{{ t("commitDialog.conflictTitle") }}</p>
+              <p class="mt-1 text-xs text-muted-foreground">
+                {{ t("commitDialog.conflictHint") }}
+              </p>
+              <ul
+                v-if="preflight?.conflicts.length"
+                class="mt-1 max-h-20 overflow-auto font-mono text-xs"
+              >
+                <li v-for="path in preflight.conflicts" :key="path">{{ path }}</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+
         <div v-if="git" class="flex items-center gap-3 text-xs text-muted-foreground">
           <span>
             {{ t("git.staged") }}
@@ -491,7 +666,7 @@ function cancelGenerate() {
           >
             <FileDiff class="h-3.5 w-3.5" />
             {{ t(showChanges ? "git.commit.hideChanges" : "git.commit.showChanges") }}
-            <span v-if="files.length && !allChecked">
+            <span v-if="!stagedMode && files.length && !allChecked">
               ({{ checkedFiles.length }}/{{ committableFiles.length }})
             </span>
             <ChevronDown
@@ -507,6 +682,7 @@ function cancelGenerate() {
           <div class="flex w-60 shrink-0 flex-col border-r">
             <div class="flex shrink-0 items-center gap-2 border-b px-3 py-1.5">
               <input
+                v-if="!stagedMode"
                 type="checkbox"
                 class="h-3 w-3 shrink-0 accent-primary"
                 :checked="allChecked"
@@ -536,7 +712,7 @@ function cancelGenerate() {
                 {{ t("git.graph.detail.filesLoadFailed") }}:{{ filesError }}
               </p>
               <p v-else-if="!files.length" class="px-3 py-2 text-xs text-muted-foreground">
-                {{ t("git.graph.detail.emptyFiles") }}
+                {{ t(stagedMode ? "commitDialog.noStaged" : "git.graph.detail.emptyFiles") }}
               </p>
 
               <!-- 平铺:只显示文件名,完整路径放 title -->
@@ -550,6 +726,7 @@ function cancelGenerate() {
               >
                 <template #leading="{ row }">
                   <input
+                    v-if="!stagedMode"
                     type="checkbox"
                     class="h-3 w-3 shrink-0 accent-primary"
                     :checked="checkedPaths.has(row.data!.path)"
@@ -592,7 +769,7 @@ function cancelGenerate() {
               >
                 <template #leading="{ row }">
                   <input
-                    v-if="row.isDir"
+                    v-if="row.isDir && !stagedMode"
                     type="checkbox"
                     class="h-3 w-3 shrink-0 accent-primary"
                     :checked="folderInfo.get(row.fullPath)?.all ?? false"
@@ -605,8 +782,9 @@ function cancelGenerate() {
                     @click.stop
                     @change="toggleFolderChecked(row.fullPath)"
                   />
-                  <template v-else>
+                  <template v-else-if="!row.isDir">
                     <input
+                      v-if="!stagedMode"
                       type="checkbox"
                       class="h-3 w-3 shrink-0 accent-primary"
                       :checked="checkedPaths.has(row.data!.path)"
@@ -643,23 +821,32 @@ function cancelGenerate() {
             </ScrollArea>
           </div>
 
-          <!-- diff 区:与提交详情面板共用的 DiffViewer(解析/着色/折叠/并排/导航全在其内) -->
-          <DiffViewer
-            v-model:ignore-ws="ignoreWs"
-            :diff="diff"
-            :file-path="selectedPath"
-            :loading="diffLoading"
-            :error="diffError"
-            :split-applicable="splitApplicable"
-            :can-open-ide="canOpenInIde"
-            @open-ide="selectedFile && openFile(selectedFile)"
-          />
+          <div class="flex min-w-0 flex-1 flex-col">
+            <div v-if="selectedFile" class="flex shrink-0 justify-end border-b px-2 py-1">
+              <GitFileActions
+                :root="project.path"
+                :file="selectedFile"
+                @changed="handleFilesChanged"
+              />
+            </div>
+            <DiffViewer
+              v-model:ignore-ws="ignoreWs"
+              :diff="diff"
+              :file-path="selectedPath"
+              :loading="diffLoading"
+              :error="diffError"
+              :split-applicable="splitApplicable"
+              :can-open-ide="canOpenInIde"
+              @open-ide="selectedFile && openFile(selectedFile)"
+            />
+          </div>
         </div>
 
         <div class="flex flex-col gap-1.5">
           <div class="flex items-center justify-between">
             <label class="text-sm font-medium">{{ t("git.commit.messageLabel") }}</label>
             <Button
+              v-if="!stagedMode"
               type="button"
               variant="ghost"
               size="icon"
@@ -682,6 +869,7 @@ function cancelGenerate() {
           />
         </div>
         <label
+          v-if="!stagedMode"
           class="flex w-fit items-center gap-2 text-sm"
           :class="untrackedCount === 0 ? 'cursor-not-allowed opacity-50' : 'cursor-pointer'"
         >
@@ -701,7 +889,11 @@ function cancelGenerate() {
           <Button
             type="button"
             variant="outline"
-            :disabled="submitting || (!pendingPush && (!message.trim() || committable === 0))"
+            :disabled="
+              submitting ||
+              checking ||
+              (!pendingPush && (!message.trim() || committable === 0 || hasConflicts))
+            "
             @click="submitAndPush"
           >
             {{
@@ -714,7 +906,12 @@ function cancelGenerate() {
                   : t("git.commit.submitAndPush")
             }}
           </Button>
-          <Button type="submit" :disabled="!message.trim() || committable === 0 || submitting">
+          <Button
+            type="submit"
+            :disabled="
+              !message.trim() || committable === 0 || hasConflicts || submitting || checking
+            "
+          >
             {{
               submitting && !submittingAndPushing
                 ? t("git.commit.submitting")
@@ -725,4 +922,37 @@ function cancelGenerate() {
       </form>
     </DialogContent>
   </Dialog>
+
+  <ConfirmDialog
+    v-model:open="riskConfirmOpen"
+    :title="t('commitDialog.riskConfirmTitle')"
+    :description="t('commitDialog.riskConfirmDescription')"
+    :confirm-text="
+      t(pendingRiskAction === 'push' ? 'commitDialog.confirmPush' : 'commitDialog.confirmCommit')
+    "
+    @confirm="confirmRiskSubmit"
+  >
+    <div v-if="preflight" class="max-h-48 space-y-3 overflow-auto text-xs">
+      <div v-if="preflight.sensitive_files.length">
+        <p class="mb-1 font-medium">
+          <ShieldAlert class="mr-1 inline h-3.5 w-3.5 text-amber-600" />
+          {{ t("commitDialog.sensitiveFiles") }}
+        </p>
+        <ul class="space-y-0.5 font-mono text-muted-foreground">
+          <li v-for="path in preflight.sensitive_files" :key="path">{{ path }}</li>
+        </ul>
+      </div>
+      <div v-if="preflight.large_files.length">
+        <p class="mb-1 font-medium">
+          {{ t("commitDialog.largeFiles") }}
+          (≥ {{ formatBytes(preflight.large_file_threshold) }})
+        </p>
+        <ul class="space-y-0.5 font-mono text-muted-foreground">
+          <li v-for="file in preflight.large_files" :key="file.path">
+            {{ file.path }} ({{ formatBytes(file.size) }})
+          </li>
+        </ul>
+      </div>
+    </div>
+  </ConfirmDialog>
 </template>

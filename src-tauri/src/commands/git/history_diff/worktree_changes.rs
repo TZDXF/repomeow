@@ -140,9 +140,57 @@ pub(crate) fn worktree_file_diff_blocking(
             opts.pathspec(old);
         }
     })?;
+    render_patch(&diff)
+}
+
+/// 按暂存区分层读取，不能用 HEAD → 工作区的净差异代替两段差异。
+pub(crate) fn layer_diff(
+    path: &str,
+    file_path: &str,
+    old_path: Option<&str>,
+    ignore_ws: Option<&str>,
+    staged: bool,
+) -> AppResult<GitCommitFileDiff> {
+    let repo = open_repo(path)?.ok_or_else(not_a_repo)?;
+    if file_path.is_empty()
+        || file_path.contains('\0')
+        || old_path.is_some_and(|p| p.is_empty() || p.contains('\0'))
+    {
+        return Err(AppError::coded(ErrorCode::GitPathsRequired, ""));
+    }
+    let mut opts = DiffOptions::new();
+    opts.disable_pathspec_match(true)
+        .pathspec(file_path)
+        .include_typechange(true);
+    apply_display_opts(&mut opts, ignore_ws);
+    let mut diff = if staged {
+        if let Some(old) = old_path {
+            opts.pathspec(old);
+        }
+        let tree = match repo.head() {
+            Ok(head) => Some(head.peel_to_tree().map_err(git_err)?),
+            Err(e) if e.code() == git2::ErrorCode::UnbornBranch => None,
+            Err(e) => return Err(git_err(e)),
+        };
+        repo.diff_tree_to_index(tree.as_ref(), None, Some(&mut opts))
+    } else {
+        opts.include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .show_untracked_content(true);
+        repo.diff_index_to_workdir(None, Some(&mut opts))
+    }
+    .map_err(git_err)?;
+    if staged && old_path.is_some() {
+        diff.find_similar(Some(&mut DiffFindOptions::new().renames(true)))
+            .map_err(git_err)?;
+    }
+    render_patch(&diff)
+}
+
+fn render_patch(diff: &git2::Diff<'_>) -> AppResult<GitCommitFileDiff> {
     let mut text = String::new();
     for (idx, _) in diff.deltas().enumerate() {
-        if let Ok(Some(mut patch)) = Patch::from_diff(&diff, idx) {
+        if let Ok(Some(mut patch)) = Patch::from_diff(diff, idx) {
             if let Ok(buf) = patch.to_buf() {
                 text.push_str(&String::from_utf8_lossy(&buf));
             }

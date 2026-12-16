@@ -7,9 +7,11 @@ import {
   ChevronRight,
   Folder,
   GitBranch,
+  GitMerge,
   Globe,
   Loader2,
   LogIn,
+  SquarePen,
   Trash2,
 } from "@lucide/vue";
 import {
@@ -53,6 +55,8 @@ const { t } = useI18n(),
   emit = defineEmits<{
     toggleFolder: [key: string];
     checkout: [branch: string, remote: boolean];
+    merge: [branch: string];
+    rename: [branch: string];
     pull: [branch: string];
     push: [branch: string];
     remove: [branch: string, remote: boolean];
@@ -141,6 +145,14 @@ function onSubOpenUpdate(key: string, open: boolean) {
           <LogIn class="h-3.5 w-3.5" />
           {{ t("git.branch.checkout") }}
         </DropdownMenuItem>
+        <DropdownMenuItem
+          class="gap-2 text-xs"
+          :disabled="locked || !!branchOp || !currentBranch || node.branch === currentBranch"
+          @click="emit('merge', node.branch!)"
+        >
+          <GitMerge class="h-3.5 w-3.5" />
+          {{ t("git.branch.merge") }}
+        </DropdownMenuItem>
         <template v-if="!remote">
           <DropdownMenuItem
             class="gap-2 text-xs"
@@ -159,6 +171,14 @@ function onSubOpenUpdate(key: string, open: boolean) {
             <Loader2 v-if="opOf(node.branch, 'push')" class="h-3.5 w-3.5 animate-spin" />
             <ArrowUpToLine v-else class="h-3.5 w-3.5" />
             {{ t("git.actions.push") }}
+          </DropdownMenuItem>
+          <DropdownMenuItem
+            class="gap-2 text-xs"
+            :disabled="locked || !!branchOp"
+            @click="emit('rename', node.branch!)"
+          >
+            <SquarePen class="h-3.5 w-3.5" />
+            {{ t("git.branch.rename") }}
           </DropdownMenuItem>
         </template>
         <!-- 当前检出分支不可删除(git 会拒绝),直接禁用 -->
@@ -201,6 +221,8 @@ function onSubOpenUpdate(key: string, open: boolean) {
       :collapsed="collapsed"
       @toggle-folder="(k) => emit('toggleFolder', k)"
       @checkout="(b, r) => emit('checkout', b, r)"
+      @merge="(b) => emit('merge', b)"
+      @rename="(b) => emit('rename', b)"
       @pull="(b) => emit('pull', b)"
       @push="(b) => emit('push', b)"
       @remove="(b, r) => emit('remove', b, r)"

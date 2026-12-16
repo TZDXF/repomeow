@@ -1,3 +1,8 @@
+import gitTagAdmin from "./git-tag-admin.en-US";
+import { gitIdentityEnUS } from "./git-identity";
+import gitCompare from "./git-compare.en-US";
+import branchAdmin from "./git-branch-admin.en-US";
+import { gitRemoteAdminEnUS } from "./git-remote-admin";
 // English (US) translations
 export default {
   app: {
@@ -765,7 +770,50 @@ export default {
         'These switches only control pushing; they do not affect auto-pull or automatic wiki updates. Configure channels under "Settings → Notification channels".',
     },
   },
+  gitFiles: {
+    revert: "Revert commit",
+    reverted: "Revert commit created",
+    revertHint:
+      "Create a new commit on {branch} to reverse “{commit}”. Requires a clean worktree and a non-merge commit on this branch. Nothing will be pushed.",
+    history: "File history",
+    resolved: "Mark as resolved",
+    resolvedHint:
+      "Confirm you have resolved and saved this file. Its current contents or deletion will be staged. Check for remaining conflict markers first.",
+    merge: "Merge in progress",
+    rebase: "Rebase in progress",
+    conflicts: "Unresolved files: {count}",
+    resume: "Continue",
+    abort: "Abort",
+    resumeHint:
+      "Continue with the staged changes and the default Git commit message. Review the index first.",
+    abortHint: "Aborting may discard edits made while resolving conflicts.",
+    lastCommit: "Manage last commit",
+    changes: "Git changes",
+    count: "Files: {count}",
+    clean: "No pending changes",
+    index: "Staged",
+    worktree: "Unstaged",
+    untracked: "Untracked",
+    conflicted: "Conflicts",
+    preview: "Preview",
+    actions: "Manage Git changes",
+    stage: "Stage",
+    unstage: "Unstage",
+    ignore: "Add to .gitignore",
+    discard: "Discard unstaged changes",
+    discardHint:
+      "Restore these files from the index. Unstaged changes will be lost permanently. Staged changes are preserved.",
+    stageHint:
+      "Stage all current changes in these files, replacing their previously staged versions.",
+    ignoreHint: "Add these paths to the root .gitignore without deleting any files.",
+    resolve: "Resolve conflicts first",
+    done: "Completed: {action}",
+  },
   git: {
+    compare: gitCompare,
+    tagAdmin: gitTagAdmin,
+    identity: gitIdentityEnUS,
+    remoteAdmin: gitRemoteAdminEnUS,
     unshallow: {
       action: "Convert to full clone",
       loading: "Fetching full history…",
@@ -837,6 +885,7 @@ export default {
       disabled: "Update tracking disabled",
     },
     branch: {
+      ...branchAdmin,
       switch: "Switch branch",
       local: "Local",
       remote: "Remote",
@@ -1746,6 +1795,7 @@ export default {
     entry: "Files",
     back: "Back to Project",
     searchPlaceholder: "Search files...",
+    clearSearch: "Clear file search",
     empty: "No files to show",
     noMatch: "No matching files",
     searchLimited: "Showing first {count} matches",
@@ -1919,7 +1969,7 @@ export default {
     categories: {
       general: "General",
       tags: "Tag manager",
-      tracking: "Update tracking",
+      tracking: "Project management",
       devEnv: "Dev environment",
       archive: "Archived projects",
       cli: "CLI",
@@ -2788,9 +2838,8 @@ export default {
       loadFailed: "Failed to load archived projects: {error}",
     },
     tracking: {
-      title: "Update tracking",
       description:
-        "Tracked projects are checked periodically and fast-forward pulled automatically when the remote has updates; if fast-forward isn't possible (diverged or local changes may conflict), the pull is silently canceled.",
+        "Favorites sync with home page stars independently of updates and notifications. Tracking checks the remote periodically and pulls only when a fast-forward is possible.",
       wikiAutoUpdateLabel: "Auto-update wiki",
       wikiAutoUpdateHint:
         "Checks wiki sources after local code changes and incrementally updates only affected pages. When on, applies to all projects; when off, only to the projects selected below.",
@@ -2798,9 +2847,22 @@ export default {
       wikiToggleGloballyOn:
         "Global switch is on: every project with a wiki is auto-updated, no per-project checkbox needed",
       searchPlaceholder: "Search name, description, path, or tag...",
-      trackedCount: "{count} project(s) tracked",
+      count: "Favorites: {count} / {total}",
+      batch: "Bulk edit",
+      selectVisible: "Select all results ({count})",
+      batchHint:
+        "Select projects and adjust favorites, updates, and notifications. Each setting stays unchanged by default.",
+      unchanged: "Keep",
+      enable: "Turn on",
+      disable: "Turn off",
+      selected: "Selected: {count}",
+      needsTracking: "Some projects need tracking enabled before they can send code notifications.",
+      needsWiki:
+        "Some projects need automatic wiki updates enabled before they can send wiki notifications.",
+      global: "On globally",
       toggleHint: "Toggle update tracking for this project",
       columns: {
+        favorite: "Favorite",
         project: "Project",
         description: "Description",
         tags: "Tags",

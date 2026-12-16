@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { ChevronDown, FolderGit2, GitBranch, Loader2 } from "@lucide/vue";
+import { ChevronDown, FolderGit2, GitBranch, Loader2, Settings2, UserRoundCog } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import GitBranchMenu from "@/components/git/GitBranchMenu.vue";
 import GitBranchTrackBadges from "@/components/git/GitBranchTrackBadges.vue";
 import GitInitDialog from "@/components/git/GitInitDialog.vue";
 import GitStashDialog from "@/components/git/GitStashDialog.vue";
+import GitRemoteManager from "@/components/git/GitRemoteManager.vue";
+import GitIdentityManager from "@/components/git/GitIdentityManager.vue";
 import type { Project } from "@/types";
 
 const { t } = useI18n(),
@@ -16,6 +18,8 @@ const { t } = useI18n(),
   /** 非 git 仓库时展示「初始化仓库」配置对话框 */
   initDialogOpen = ref(false),
   stashDialogOpen = ref(false),
+  remoteManagerOpen = ref(false),
+  identityManagerOpen = ref(false),
   ahead = computed(() => git.value?.ahead ?? 0),
   behind = computed(() => git.value?.behind ?? 0),
   /** 未提交变更总数(已暂存 + 已修改 + 未跟踪) */
@@ -56,7 +60,9 @@ const { t } = useI18n(),
           >
             <Loader2 v-if="op" class="h-3 w-3 animate-spin" />
             <GitBranch v-else class="h-3 w-3" />
-            {{ git.branch ?? t("git.unknownBranch") }}
+            <span class="max-w-40 truncate" :title="git.branch ?? undefined">{{
+              git.branch ?? t("git.unknownBranch")
+            }}</span>
             <!-- 远端更新(领先/落后)与未提交变更标记,点开下拉可执行对应操作 -->
             <GitBranchTrackBadges :ahead="ahead" :behind="behind" />
             <span
@@ -69,6 +75,26 @@ const { t } = useI18n(),
         </template>
       </GitBranchMenu>
       <GitStashDialog v-model:open="stashDialogOpen" :project="project" />
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        :title="t('git.remoteAdmin.title')"
+        :aria-label="t('git.remoteAdmin.title')"
+        @click="remoteManagerOpen = true"
+      >
+        <Settings2 class="h-3.5 w-3.5" />
+      </Button>
+      <GitRemoteManager v-model:open="remoteManagerOpen" :project="project" />
+      <Button
+        variant="ghost"
+        size="icon-xs"
+        :title="t('git.identity.action')"
+        :aria-label="t('git.identity.action')"
+        @click="identityManagerOpen = true"
+      >
+        <UserRoundCog class="h-3.5 w-3.5" />
+      </Button>
+      <GitIdentityManager v-model:open="identityManagerOpen" :project="project" />
     </template>
   </div>
 </template>

@@ -31,6 +31,7 @@ import {
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import AddProjectDialog from "@/components/project/AddProjectDialog.vue";
 import ProjectGitSummary from "@/components/project/ProjectGitSummary.vue";
+import GitBatchSyncButton from "@/components/git/GitBatchSyncButton.vue";
 import ProjectCard from "@/components/project/ProjectCard.vue";
 import ProjectCompact from "@/components/project/ProjectCompact.vue";
 import ProjectSidebar from "@/components/project/ProjectSidebar.vue";
@@ -394,6 +395,7 @@ async function refresh() {
             {{ isMacOS() ? "⌘ K" : "Ctrl K" }}
           </button>
         </div>
+        <GitBatchSyncButton :projects="store.projects" />
         <AddProjectDialog
           ><Button size="sm"><Plus />{{ t("projects.home.addProject") }}</Button></AddProjectDialog
         >

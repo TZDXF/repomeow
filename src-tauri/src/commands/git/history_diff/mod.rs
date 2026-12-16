@@ -165,3 +165,26 @@ pub(crate) fn run_git_current_user(path: &str) -> AppResult<GitUser> {
         email: read("user.email")?,
     })
 }
+
+#[tauri::command]
+pub async fn git_layer_diff(
+    path: String,
+    file_path: String,
+    old_path: Option<String>,
+    ignore_ws: Option<String>,
+    staged: bool,
+) -> AppResult<GitCommitFileDiff> {
+    run_blocking(move || {
+        worktree_changes::layer_diff(
+            &path,
+            &file_path,
+            old_path.as_deref(),
+            ignore_ws.as_deref(),
+            staged,
+        )
+    })
+    .await
+}
+
+#[cfg(test)]
+pub(crate) use worktree_changes::layer_diff;

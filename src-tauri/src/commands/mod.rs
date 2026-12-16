@@ -5,6 +5,7 @@ pub mod chat;
 pub mod cli;
 pub mod docker;
 pub mod editor_icon;
+pub mod file_history;
 pub mod files;
 pub mod git;
 pub mod hidden;

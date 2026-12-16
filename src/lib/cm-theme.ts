@@ -41,11 +41,18 @@ export const cmViewerTheme = EditorView.theme({
     cursor: "pointer",
     display: "flex",
     alignItems: "center",
-    justifyContent: "center",
-    padding: "0 3px",
+    justifyContent: "flex-end",
+    padding: "0 7px 0 4px",
+    pointerEvents: "auto",
   },
-  // 折叠箭头(空心 SVG)默认隐藏,悬停整个左侧槽区(行号 + 折叠槽)显现;
-  // 已折叠的常显以便找回
+  // 折叠槽不再独占一列,而是覆盖在行号槽上;空行区域不拦截行号的指针事件。
+  ".cm-foldGutter": {
+    position: "absolute",
+    inset: "0 auto auto 0",
+    width: "100%",
+    pointerEvents: "none",
+  },
+  // 折叠箭头(空心 SVG)默认隐藏,悬停整个行号列时全部显现;已折叠的常显以便找回。
   ".cm-fold-marker": {
     display: "flex",
     opacity: "0",
@@ -54,6 +61,11 @@ export const cmViewerTheme = EditorView.theme({
   ".cm-gutters:hover .cm-fold-marker, .cm-fold-marker.cm-fold-closed": {
     opacity: "0.8",
   },
+  // 箭头覆盖数字时用 gutter 同底色遮住下面的行号,避免两者叠字。
+  ".cm-gutters:hover .cm-foldGutter .cm-gutterElement, .cm-foldGutter .cm-gutterElement:has(.cm-fold-closed)":
+    {
+      backgroundColor: "var(--color-background)",
+    },
   ".cm-foldGutter .cm-gutterElement:hover .cm-fold-marker": {
     opacity: "1",
     color: "var(--color-foreground)",

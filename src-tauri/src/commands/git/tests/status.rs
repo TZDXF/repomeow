@@ -276,3 +276,89 @@ async fn initial_status_rechecks_remote_config_even_on_cache_hit() {
     invalidate_status(path);
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn file_states_keep_both_sides_even_when_worktree_matches_head() {
+    let dir = temp_dir("file-states");
+    init_repo(&dir);
+    fs::write(dir.join("a"), "base").unwrap();
+    fs::write(dir.join("old"), "rename").unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-m", "base"]);
+    fs::write(dir.join("a"), "index").unwrap();
+    git(&dir, &["add", "a"]);
+    fs::write(dir.join("a"), "base").unwrap();
+    git(&dir, &["mv", "old", "new"]);
+    fs::create_dir(dir.join("sub")).unwrap();
+    fs::write(dir.join("sub/文件"), "new").unwrap();
+    let staged = layer_diff(dir.to_str().unwrap(), "a", None, None, true).unwrap();
+    let local = layer_diff(dir.to_str().unwrap(), "a", None, None, false).unwrap();
+    assert!(staged.diff.contains("+index") && staged.diff.contains("-base"));
+    assert!(local.diff.contains("-index") && local.diff.contains("+base"));
+    let files = file_states_blocking(dir.to_str().unwrap())
+        .unwrap()
+        .unwrap();
+    let get = |name: &str| files.files.iter().find(|f| f.path == name).unwrap();
+    assert_eq!((get("a").index, get("a").worktree), (Some('M'), Some('M')));
+    assert_eq!(get("new").old_path.as_deref(), Some("old"));
+    assert_eq!(get("sub/文件").worktree, Some('?'));
+    assert!(file_states_blocking(dir.join("sub").to_str().unwrap())
+        .unwrap()
+        .is_none());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn continue_merge_requires_resolution_and_does_not_stage_other_changes() {
+    let dir = temp_dir("continue-merge");
+    let root = dir.to_str().unwrap();
+    init_repo(&dir);
+    let write = |text: &str| fs::write(dir.join("冲突 文件"), text).unwrap();
+    write("base");
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-m", "base"]);
+    git(&dir, &["checkout", "-b", "side"]);
+    write("side");
+    git(&dir, &["commit", "-am", "side"]);
+    git(&dir, &["checkout", "main"]);
+    write("main");
+    git(&dir, &["commit", "-am", "main"]);
+    assert!(run_git(root, &["merge", "side"]).is_err());
+    let snapshot = file_states_blocking(root).unwrap().unwrap();
+    assert_eq!(snapshot.operation, Some("merge"));
+    assert!(snapshot.files[0].conflicted);
+    assert_eq!(unmerged_files(root), ["冲突 文件"]);
+    assert!(continue_blocking(root, "merge").is_err());
+    write("resolved");
+    git(&dir, &["add", "."]);
+    fs::write(dir.join("not-staged"), "local").unwrap();
+    assert!(continue_blocking(root, "rebase").is_err());
+    assert_eq!(continue_blocking(root, "merge").unwrap().untracked, 1);
+    assert!(file_states_blocking(root)
+        .unwrap()
+        .unwrap()
+        .operation
+        .is_none());
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn revert_creates_a_new_commit_and_refuses_a_dirty_or_switched_branch() {
+    let dir = temp_dir("revert");
+    let root = dir.to_str().unwrap();
+    init_repo(&dir);
+    fs::write(dir.join("a"), "base").unwrap();
+    git(&dir, &["add", "."]);
+    git(&dir, &["commit", "-m", "base"]);
+    fs::write(dir.join("a"), "modified").unwrap();
+    git(&dir, &["commit", "-am", "edit"]);
+    let hash = rev_parse(&dir, "HEAD");
+    assert!(revert_blocking(root, &hash, "other").is_err());
+    fs::write(dir.join("a"), "local").unwrap();
+    assert!(revert_blocking(root, &hash, "main").is_err());
+    fs::write(dir.join("a"), "modified").unwrap();
+    revert_blocking(root, &hash, "main").unwrap();
+    assert_eq!(rev_parse(&dir, "HEAD^"), hash);
+    assert_eq!(fs::read_to_string(dir.join("a")).unwrap(), "base");
+    let _ = fs::remove_dir_all(dir);
+}

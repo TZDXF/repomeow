@@ -1,3 +1,8 @@
+import gitTagAdmin from "./git-tag-admin.zh-CN";
+import { gitIdentityZhCN } from "./git-identity";
+import gitCompare from "./git-compare.zh-CN";
+import branchAdmin from "./git-branch-admin.zh-CN";
+import { gitRemoteAdminZhCN } from "./git-remote-admin";
 // 简体中文词条库
 // 命名规范:{域}.{模块}.{语义},全小写,点号分层
 export default {
@@ -720,7 +725,47 @@ export default {
         "这两个开关只决定推送,不影响是否自动拉取或自动更新 Wiki;渠道本身在「设置 → 通知渠道」配置。",
     },
   },
+  gitFiles: {
+    revert: "还原此提交",
+    reverted: "已创建反向提交",
+    revertHint:
+      "在 {branch} 上创建反向提交，抵消「{commit}」的改动。仅支持干净工作区和当前分支历史中的普通提交，不会推送。",
+    history: "文件历史",
+    resolved: "标记为已解决",
+    resolvedHint:
+      "确认已手动处理以下文件中的冲突并保存。将暂存当前文件内容（含删除），请先检查是否还有冲突标记。",
+    merge: "合并进行中",
+    rebase: "变基进行中",
+    conflicts: "还有 {count} 个冲突文件",
+    resume: "继续",
+    abort: "中止",
+    resumeHint: "将用已暂存的内容和 Git 默认提交说明继续。请先检查暂存区。",
+    abortHint: "将中止当前操作，冲突处理期间的修改可能丢失。",
+    lastCommit: "管理上次提交",
+    changes: "Git 变动",
+    count: "{count} 个文件",
+    clean: "没有待处理的变动",
+    index: "已暂存",
+    worktree: "未暂存",
+    untracked: "未跟踪",
+    conflicted: "冲突",
+    preview: "预览",
+    actions: "管理 Git 变动",
+    stage: "暂存",
+    unstage: "取消暂存",
+    ignore: "加入 .gitignore",
+    discard: "丢弃未暂存修改",
+    discardHint: "将使用暂存区版本恢复以下文件。未暂存的修改无法撤销，已暂存内容不受影响。",
+    stageHint: "将以下文件当前的全部修改写入暂存区，覆盖这些文件之前的暂存版本。",
+    ignoreHint: "将以下路径写入仓库根目录的 .gitignore，不删除文件。",
+    resolve: "请先解决冲突",
+    done: "已完成：{action}",
+  },
   git: {
+    compare: gitCompare,
+    tagAdmin: gitTagAdmin,
+    identity: gitIdentityZhCN,
+    remoteAdmin: gitRemoteAdminZhCN,
     unshallow: {
       action: "转为完整克隆",
       loading: "正在补全历史…",
@@ -792,6 +837,7 @@ export default {
       disabled: "已取消跟踪更新",
     },
     branch: {
+      ...branchAdmin,
       switch: "切换分支",
       local: "本地",
       remote: "远程",
@@ -1664,6 +1710,7 @@ export default {
     entry: "文件预览",
     back: "返回项目",
     searchPlaceholder: "搜索文件...",
+    clearSearch: "清除文件搜索",
     empty: "没有可展示的文件",
     noMatch: "没有匹配的文件",
     searchLimited: "仅显示前 {count} 条匹配",
@@ -1836,7 +1883,7 @@ export default {
     categories: {
       general: "通用",
       tags: "标签管理",
-      tracking: "跟踪更新",
+      tracking: "项目管理",
       devEnv: "开发环境",
       archive: "归档项目",
       cli: "CLI",
@@ -2649,23 +2696,33 @@ export default {
       loadFailed: "加载归档项目失败:{error}",
     },
     tracking: {
-      title: "跟踪更新",
       description:
-        "开启后会定时检查远端更新并自动快进拉取;无法快进(分叉或本地可能冲突)时自动取消,不做提醒",
+        "收藏与首页星标同步，不影响更新或通知。开启跟踪更新后会定时检查远端并自动快进拉取，无法快进时自动取消。",
       wikiAutoUpdateLabel: "自动更新 Wiki",
       wikiAutoUpdateHint:
         "本地代码变化后检查 Wiki 来源,仅在相关文件受影响时增量更新;开启后作用于所有项目,关闭后只作用于下方已勾选的项目",
       wikiToggleHint: "开启/关闭该项目的 Wiki 自动增量更新",
       wikiToggleGloballyOn: "全局开关已开启:所有有 Wiki 的项目均自动更新,无需单独勾选",
       searchPlaceholder: "搜索名称、简介、路径或标签...",
-      trackedCount: "已跟踪 {count} 个项目",
+      count: "已收藏 {count} / {total} 个项目",
+      batch: "批量设置",
+      selectVisible: "全选当前结果 ({count})",
+      batchHint: "选择项目，分别设置收藏、更新和通知。默认保留各项目的原有设置。",
+      unchanged: "不修改",
+      enable: "开启",
+      disable: "关闭",
+      selected: "已选 {count} 个项目",
+      needsTracking: "部分项目未开启跟踪更新，开启后才能收到代码更新通知。",
+      needsWiki: "部分项目未开启 Wiki 自动更新，开启后才能收到 Wiki 更新通知。",
+      global: "全局已开启",
       toggleHint: "开启/关闭该项目的跟踪更新",
       columns: {
+        favorite: "收藏",
         project: "项目",
         description: "简介",
         tags: "标签",
         wiki: "Wiki 更新",
-        tracking: "追踪更新",
+        tracking: "跟踪更新",
         notifyGit: "代码通知",
         notifyGitHint: "该项目跟踪更新拉取到新提交时是否推送通知",
         notifyWiki: "Wiki 通知",

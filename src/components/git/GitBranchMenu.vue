@@ -9,12 +9,11 @@ import {
   ArchiveRestore,
   ArrowDownToLine,
   ArrowUpToLine,
-  Check,
   GitBranchPlus,
   GitCommitHorizontal,
+  History,
   GitMerge,
   Loader2,
-  Radar,
 } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import { DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -39,8 +38,10 @@ import { buildBranchTree, type BranchTreeNode } from "@/lib/branch-tree";
 import { cmd } from "@/lib/tauri";
 import { toForwardSlash } from "@/lib/path";
 import { useProjectsStore } from "@/stores/projects";
+import LastCommitDialog from "./LastCommitDialog.vue";
 import CommitDialog from "@/components/git/CommitDialog.vue";
 import ConflictDialog from "@/components/git/ConflictDialog.vue";
+import GitBranchAdminDialogs from "@/components/git/GitBranchAdminDialogs.vue";
 import GitBranchDeleteDialog from "@/components/git/GitBranchDeleteDialog.vue";
 import GitBranchTreeItems from "@/components/git/GitBranchTreeItems.vue";
 import WorktreeOpsDialogs from "@/components/git/WorktreeOpsDialogs.vue";
@@ -69,6 +70,7 @@ const { t } = useI18n(),
   // --- 当前分支操作(提交/拉取/推送,从原 GitActions 并入) ---
   busy = ref<Op>(""),
   commitOpen = ref(false),
+  lastCommitOpen = ref(false),
   conflictOpen = ref(false),
   conflicts = ref<string[]>([]),
   staged = computed(() => git.value?.staged ?? 0),
@@ -309,27 +311,6 @@ async function pullThenPush() {
   }
 }
 
-// --- 跟踪更新:开启后后台定时检查远端更新并自动快进拉取(无法快进即取消,不提醒) ---
-/** 主工作区下 props.project 即 store 中的对象,切换后就地更新、此处响应式跟随 */
-const tracked = computed(() => props.project.auto_pull),
-  trackingBusy = ref(false);
-
-async function toggleTracking() {
-  if (trackingBusy.value) {
-    return;
-  }
-  trackingBusy.value = true;
-  const next = !tracked.value;
-  try {
-    await store.setAutoPull(props.project.id, next);
-    toast.success(t(next ? "git.tracking.enabled" : "git.tracking.disabled"));
-  } catch (e) {
-    toast.error(String(e));
-  } finally {
-    trackingBusy.value = false;
-  }
-}
-
 // --- 指定分支:拉取 / 推送(非当前分支由后端快进更新或直接推送,不切换工作区) ---
 const branchOp = ref<{ branch: string; op: "pull" | "push" } | null>(null);
 
@@ -431,6 +412,22 @@ async function confirmDeleteBranch() {
   }
 }
 
+// --- 普通分支:合并到当前分支 / 本地重命名 ---
+const branchAdminRef = ref<InstanceType<typeof GitBranchAdminDialogs> | null>(null);
+
+function openMergeBranch(name: string) {
+  branchAdminRef.value?.openMerge(name);
+}
+
+function openRenameBranch(name: string) {
+  branchAdminRef.value?.openRename(name);
+}
+
+function onBranchAdminChanged() {
+  loadBranches();
+  loadWorktrees();
+}
+
 // --- worktree 模式:合回 / 变基(确认对话框与执行逻辑在 WorktreeOpsDialogs) ---
 const opsRef = ref<InstanceType<typeof WorktreeOpsDialogs> | null>(null);
 
@@ -499,6 +496,13 @@ function onOpsChanged() {
             </DropdownMenuItem>
             <DropdownMenuItem
               class="gap-2 text-xs"
+              :disabled="opsLocked || !git.last_commit_at"
+              @click="lastCommitOpen = true"
+            >
+              <History class="size-3.5" /> {{ t("gitFiles.lastCommit") }}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              class="gap-2 text-xs"
               :disabled="opsLocked"
               :title="behind > 0 ? t('git.behind') : undefined"
               @click="pull"
@@ -543,18 +547,6 @@ function onOpsChanged() {
             >
               <ArchiveRestore class="h-3.5 w-3.5" />
               {{ t("git.stash.manage") }}
-            </DropdownMenuItem>
-            <!-- 跟踪更新:按项目维度生效(worktree 视图隐藏,避免误以为只跟踪当前工作区) -->
-            <DropdownMenuItem
-              v-if="!currentWorktree"
-              class="gap-2 text-xs"
-              :disabled="opsLocked || trackingBusy"
-              :title="t('git.tracking.hint')"
-              @click="toggleTracking"
-            >
-              <Radar class="h-3.5 w-3.5" />
-              {{ tracked ? t("git.tracking.stop") : t("git.tracking.action") }}
-              <Check v-if="tracked" class="ml-auto h-3.5 w-3.5 text-emerald-600" />
             </DropdownMenuItem>
             <DropdownMenuSeparator />
           </template>
@@ -611,6 +603,8 @@ function onOpsChanged() {
                   :collapsed="collapsedFolders"
                   @toggle-folder="toggleFolder"
                   @checkout="checkoutBranch"
+                  @merge="openMergeBranch"
+                  @rename="openRenameBranch"
                   @pull="pullBranch"
                   @push="pushBranch"
                   @remove="askDeleteBranch"
@@ -628,6 +622,8 @@ function onOpsChanged() {
                   :collapsed="collapsedFolders"
                   @toggle-folder="toggleFolder"
                   @checkout="checkoutBranch"
+                  @merge="openMergeBranch"
+                  @rename="openRenameBranch"
                   @pull="pullBranch"
                   @push="pushBranch"
                   @remove="askDeleteBranch"
@@ -640,6 +636,8 @@ function onOpsChanged() {
     </DropdownMenuContent>
   </DropdownMenu>
 
+  <GitBranchAdminDialogs ref="branchAdminRef" :project="project" @changed="onBranchAdminChanged" />
+  <LastCommitDialog v-model:open="lastCommitOpen" :path="project.path" @updated="onOpsChanged" />
   <CommitDialog v-model:open="commitOpen" :project="project" />
   <ConflictDialog v-model:open="conflictOpen" :project="project" :conflicts="conflicts" />
   <!-- worktree 模式的合回/变基确认对话框(与 WorktreePanel 共用) -->

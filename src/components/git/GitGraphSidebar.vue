@@ -8,11 +8,14 @@ import {
   ChevronRight,
   Folder,
   GitBranch,
+  GitCompareArrows,
+  GitMerge,
   Globe,
   Loader2,
   PanelLeftClose,
   PanelLeftOpen,
   RefreshCw,
+  SquarePen,
   Tag as TagIcon,
   Trash2,
 } from "@lucide/vue";
@@ -42,6 +45,10 @@ const props = defineProps<{
     locateTag: [tag: string];
     pullBranch: [name: string];
     pushBranch: [name: string];
+    compareBranch: [name: string];
+    compareTag: [name: string];
+    mergeBranch: [name: string];
+    renameBranch: [name: string];
     deleteBranch: [name: string];
     fetchRemoteBranch: [name: string];
     fetchAllRemoteBranches: [];
@@ -176,7 +183,22 @@ function onBranchRowClick(prefix: string, row: BranchTreeRow) {
                   </span>
                 </button>
               </ContextMenuTrigger>
-              <ContextMenuContent v-if="row.node.branch" class="w-40">
+              <ContextMenuContent v-if="row.node.branch" class="w-44">
+                <ContextMenuItem
+                  class="gap-2 text-xs"
+                  @click="emit('compareBranch', row.node.branch!)"
+                >
+                  <GitCompareArrows class="h-3.5 w-3.5" />
+                  {{ t("git.compare.action") }}
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="gap-2 text-xs"
+                  :disabled="!!branchOp || !currentBranch || row.node.branch === currentBranch"
+                  @click="emit('mergeBranch', row.node.branch!)"
+                >
+                  <GitMerge class="h-3.5 w-3.5" />
+                  {{ t("git.branch.merge") }}
+                </ContextMenuItem>
                 <ContextMenuItem
                   class="gap-2 text-xs"
                   :disabled="!!branchOp"
@@ -192,6 +214,14 @@ function onBranchRowClick(prefix: string, row: BranchTreeRow) {
                 >
                   <ArrowUpToLine class="h-3.5 w-3.5" />
                   {{ t("git.actions.push") }}
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="gap-2 text-xs"
+                  :disabled="!!branchOp"
+                  @click="emit('renameBranch', row.node.branch!)"
+                >
+                  <SquarePen class="h-3.5 w-3.5" />
+                  {{ t("git.branch.rename") }}
                 </ContextMenuItem>
                 <ContextMenuItem
                   class="gap-2 text-xs"
@@ -277,6 +307,21 @@ function onBranchRowClick(prefix: string, row: BranchTreeRow) {
               <ContextMenuContent v-if="row.node.branch" class="w-44">
                 <ContextMenuItem
                   class="gap-2 text-xs"
+                  @click="emit('compareBranch', row.node.branch!)"
+                >
+                  <GitCompareArrows class="h-3.5 w-3.5" />
+                  {{ t("git.compare.action") }}
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="gap-2 text-xs"
+                  :disabled="!!branchOp || !currentBranch"
+                  @click="emit('mergeBranch', row.node.branch!)"
+                >
+                  <GitMerge class="h-3.5 w-3.5" />
+                  {{ t("git.branch.merge") }}
+                </ContextMenuItem>
+                <ContextMenuItem
+                  class="gap-2 text-xs"
                   :disabled="!!branchOp"
                   @click="emit('fetchRemoteBranch', row.node.branch!)"
                 >
@@ -309,15 +354,27 @@ function onBranchRowClick(prefix: string, row: BranchTreeRow) {
             {{ t("git.graph.tags") }}
           </button>
           <template v-if="!collapsedSections.has('tags')">
-            <button
-              v-for="tag in tags"
-              :key="tag"
-              class="flex items-center gap-1.5 rounded-sm px-2 py-1 text-left text-xs transition-colors hover:bg-accent"
-              @click="emit('locateTag', tag)"
-            >
-              <TagIcon class="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />
-              <span class="truncate">{{ tag }}</span>
-            </button>
+            <ContextMenu v-for="tag in tags" :key="tag">
+              <ContextMenuTrigger as-child>
+                <button
+                  class="flex w-full items-center gap-1.5 rounded-sm px-2 py-1 text-left text-xs transition-colors hover:bg-accent"
+                  @click="emit('locateTag', tag)"
+                >
+                  <TagIcon class="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span class="truncate">{{ tag }}</span>
+                </button>
+              </ContextMenuTrigger>
+              <ContextMenuContent class="w-44">
+                <ContextMenuItem class="gap-2 text-xs" @click="emit('locateTag', tag)">
+                  <TagIcon class="h-3.5 w-3.5" />
+                  {{ t("git.compare.locateTag") }}
+                </ContextMenuItem>
+                <ContextMenuItem class="gap-2 text-xs" @click="emit('compareTag', tag)">
+                  <GitCompareArrows class="h-3.5 w-3.5" />
+                  {{ t("git.compare.action") }}
+                </ContextMenuItem>
+              </ContextMenuContent>
+            </ContextMenu>
           </template>
         </template>
       </div>

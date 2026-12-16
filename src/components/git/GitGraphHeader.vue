@@ -11,12 +11,14 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
+import GitTagManager from "./GitTagManager.vue";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import { cn } from "@/lib/utils";
 import type { GitGraphCommit } from "@/types";
 
 defineProps<{
   projectName: string;
+  projectPath: string;
   searchResults: GitGraphCommit[];
   filterLabel: string;
   resolvedFilterBranch: string;
@@ -78,8 +80,8 @@ function shortHash(hash: string) {
     </div>
 
     <!-- 右侧操作区:搜索/筛选仅作用于图谱视图 -->
-    <div class="ml-auto flex shrink-0 items-center gap-2">
-      <div v-if="isGraph" class="relative w-60 shrink-0">
+    <div class="ml-auto flex min-w-0 items-center gap-2">
+      <div v-if="isGraph" class="relative min-w-24 w-60">
         <Search
           class="absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
         />
@@ -141,7 +143,11 @@ function shortHash(hash: string) {
         </DropdownMenuContent>
       </DropdownMenu>
 
-      <span v-if="isGraph && totalCount" class="shrink-0 text-xs text-muted-foreground">
+      <GitTagManager v-if="isGraph" :path="projectPath" @changed="emit('refresh')" />
+      <span
+        v-if="isGraph && totalCount"
+        class="hidden shrink-0 text-xs text-muted-foreground xl:inline"
+      >
         {{ t("git.graph.commitsCount", { count: totalCount }) }}
       </span>
       <Button

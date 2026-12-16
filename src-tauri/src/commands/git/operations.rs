@@ -44,6 +44,7 @@ pub async fn git_init(
             if url.starts_with('-') {
                 return Err(AppError::coded(ErrorCode::GitCloneUrlRequired, ""));
             }
+            validate_clone_url(url)?;
             // 先查 origin 是否存在:已存在走 set-url,不存在走 add,保证幂等
             if run_git(&path, &["remote", "get-url", "origin"]).is_ok() {
                 run_git(&path, &["remote", "set-url", "origin", url])?;
@@ -90,7 +91,12 @@ pub(super) fn checkout_blocking(
     start_point: Option<&str>,
 ) -> AppResult<GitStatus> {
     let branch = branch.trim();
-    if branch.is_empty() || branch.starts_with('-') || start_point.map(str::trim).is_some_and(|s| s.starts_with('-')) {
+    if branch.is_empty()
+        || branch.starts_with('-')
+        || start_point
+            .map(str::trim)
+            .is_some_and(|s| s.starts_with('-'))
+    {
         return Err(AppError::coded(ErrorCode::GitBranchNameRequired, ""));
     }
     if create {
@@ -169,12 +175,272 @@ pub async fn git_commit(
     message: String,
     include_untracked: bool,
     paths: Option<Vec<String>>,
+    staged_only: Option<bool>,
 ) -> AppResult<GitStatus> {
     let event_path = path.clone();
-    let status =
-        run_blocking(move || commit_blocking(&path, &message, include_untracked, paths)).await?;
+    let status = run_blocking(move || {
+        if staged_only.unwrap_or(false) {
+            commit_staged_blocking(&path, &message)
+        } else {
+            commit_blocking(&path, &message, include_untracked, paths)
+        }
+    })
+    .await?;
     publish_write_status(&app, &event_path, &status, "commit", true);
     Ok(status)
+}
+
+/// 仅提交当前索引，不读取工作区来补暂存，也不接受路径子集。
+/// 冲突检查必须放在写入口：前端提示可能被绕过，且预览后索引仍可能变化。
+pub(crate) fn commit_staged_blocking(path: &str, message: &str) -> AppResult<GitStatus> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Err(AppError::coded(ErrorCode::GitCommitMessageRequired, ""));
+    }
+    if open_repo(path)?
+        .ok_or_else(not_a_repo)?
+        .index()
+        .map_err(git_err)?
+        .has_conflicts()
+    {
+        return Err(AppError::coded(
+            ErrorCode::GitCommandFailed,
+            "Unresolved merge conflicts must be resolved and staged before committing.",
+        ));
+    }
+    let repo = open_repo(path)?.ok_or_else(not_a_repo)?;
+    if commit_diff(&repo, true, false, None)?.deltas().len() == 0 {
+        return Err(AppError::coded(ErrorCode::GitPathsRequired, ""));
+    }
+    run_git(path, &["commit", "-m", message])?;
+    let st = status(path)?;
+    cache_status(path, &st);
+    Ok(st)
+}
+
+/// 超大文件提示阈值；仅暂存模式读索引 blob，普通模式读将提交的工作区文件。
+pub(crate) const COMMIT_LARGE_FILE_THRESHOLD: u64 = 10 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct GitLargeFile {
+    pub path: String,
+    pub size: u64,
+}
+
+/// 提交对话框的一次性范围快照：文件清单与风险提示来自同一轮检查。
+#[derive(Debug, Clone, Serialize)]
+pub struct GitCommitPreflight {
+    pub files: Vec<GitWorktreeFile>,
+    pub conflicts: Vec<String>,
+    pub sensitive_files: Vec<String>,
+    pub large_files: Vec<GitLargeFile>,
+    pub large_file_threshold: u64,
+}
+
+#[tauri::command]
+pub async fn git_commit_preflight(
+    path: String,
+    staged_only: Option<bool>,
+    include_untracked: Option<bool>,
+    paths: Option<Vec<String>>,
+) -> AppResult<GitCommitPreflight> {
+    run_blocking(move || {
+        commit_preflight_with_threshold(
+            &path,
+            staged_only.unwrap_or(false),
+            include_untracked.unwrap_or(false),
+            paths,
+            COMMIT_LARGE_FILE_THRESHOLD,
+        )
+    })
+    .await
+}
+
+fn commit_diff<'a>(
+    repo: &'a Repository,
+    staged_only: bool,
+    include_untracked: bool,
+    paths: Option<&[String]>,
+) -> AppResult<git2::Diff<'a>> {
+    if paths.is_some_and(<[String]>::is_empty) {
+        return Err(AppError::coded(ErrorCode::GitPathsRequired, ""));
+    }
+    let head_tree = repo.head().ok().and_then(|head| head.peel_to_tree().ok());
+    let mut opts = DiffOptions::new();
+    opts.include_typechange(true);
+    if !staged_only {
+        opts.include_untracked(include_untracked)
+            .recurse_untracked_dirs(include_untracked)
+            .show_untracked_content(include_untracked);
+    }
+    if let Some(paths) = paths {
+        opts.disable_pathspec_match(true);
+        for path in paths {
+            opts.pathspec(path);
+        }
+    }
+    let mut diff = if staged_only {
+        repo.diff_tree_to_index(head_tree.as_ref(), None, Some(&mut opts))
+    } else {
+        repo.diff_tree_to_workdir_with_index(head_tree.as_ref(), Some(&mut opts))
+    }
+    .map_err(git_err)?;
+    diff.find_similar(Some(&mut DiffFindOptions::new().renames(true)))
+        .map_err(git_err)?;
+    Ok(diff)
+}
+
+fn sensitive_path(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    if matches!(
+        name.as_str(),
+        ".env"
+            | ".npmrc"
+            | ".pypirc"
+            | ".netrc"
+            | ".git-credentials"
+            | "id_rsa"
+            | "id_dsa"
+            | "id_ecdsa"
+            | "id_ed25519"
+            | "credentials"
+            | "credentials.json"
+            | "secret.json"
+            | "secrets.json"
+    ) {
+        return true;
+    }
+    if (name.starts_with(".env.")
+        && !matches!(
+            name.as_str(),
+            ".env.example" | ".env.sample" | ".env.template"
+        ))
+        || name.ends_with(".env")
+    {
+        return true;
+    }
+    [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx"]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+}
+
+fn commit_preflight_with_threshold(
+    path: &str,
+    staged_only: bool,
+    include_untracked: bool,
+    paths: Option<Vec<String>>,
+    large_file_threshold: u64,
+) -> AppResult<GitCommitPreflight> {
+    let Some(repo) = open_repo(path)? else {
+        return Err(not_a_repo());
+    };
+    let diff = commit_diff(&repo, staged_only, include_untracked, paths.as_deref())?;
+    let index = repo.index().map_err(git_err)?;
+    let workdir = repo
+        .workdir()
+        .map(|value| value.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string());
+    let mut nested_cache = HashSet::new();
+    let mut files = Vec::new();
+    let mut sensitive_files = Vec::new();
+    let mut large_files = Vec::new();
+    let odb = repo.odb().map_err(git_err)?;
+
+    for (idx, delta) in diff.deltas().enumerate() {
+        let status = match delta.status() {
+            Delta::Added | Delta::Untracked => 'A',
+            Delta::Copied => 'C',
+            Delta::Deleted => 'D',
+            Delta::Modified => 'M',
+            Delta::Renamed => 'R',
+            Delta::Typechange => 'T',
+            _ => continue,
+        };
+        let file_path = delta
+            .new_file()
+            .path()
+            .or_else(|| delta.old_file().path())
+            .map(|value| crate::path_util::forward_separators(&value.to_string_lossy()))
+            .unwrap_or_default();
+        if file_path.is_empty() {
+            continue;
+        }
+        if !staged_only && is_nested_repo_cached(&workdir, &file_path, &mut nested_cache) {
+            continue;
+        }
+        let untracked =
+            !staged_only && status == 'A' && index.get_path(Path::new(&file_path), 0).is_none();
+        let old_path = if matches!(status, 'R' | 'C') {
+            delta
+                .old_file()
+                .path()
+                .map(|value| crate::path_util::forward_separators(&value.to_string_lossy()))
+        } else {
+            None
+        };
+        // 预检不读取大文件内容。普通模式已经有工作区预览，只有暂存模式需要行数。
+        let mut line_counts = (None, None);
+        let mut large = false;
+        // 删除敏感/大文件是在降低风险，不再对即将移除的内容报警。
+        if status != 'D' {
+            if sensitive_path(&file_path) {
+                sensitive_files.push(file_path.clone());
+            }
+            let size = if staged_only {
+                odb.read_header(delta.new_file().id())
+                    .ok()
+                    .map(|(size, _)| size as u64)
+                    .unwrap_or_else(|| delta.new_file().size())
+            } else {
+                std::fs::symlink_metadata(Path::new(&workdir).join(&file_path))
+                    .map(|metadata| metadata.len())
+                    .unwrap_or_else(|_| delta.new_file().size())
+            };
+            large = size >= large_file_threshold;
+            if large {
+                large_files.push(GitLargeFile {
+                    path: file_path.clone(),
+                    size,
+                });
+            }
+        }
+        if staged_only && !large {
+            if let Ok(Some(patch)) = Patch::from_diff(&diff, idx) {
+                if let Ok((_, added, deleted)) = patch.line_stats() {
+                    line_counts = (Some(added as u32), Some(deleted as u32));
+                }
+            }
+        }
+        let (additions, deletions) = line_counts;
+        files.push(GitWorktreeFile {
+            path: file_path,
+            old_path,
+            status: status.to_string(),
+            additions,
+            deletions,
+            untracked,
+        });
+    }
+    Ok(GitCommitPreflight {
+        files,
+        conflicts: unmerged_files(path),
+        sensitive_files,
+        large_files,
+        large_file_threshold,
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn staged_commit_preflight_blocking(path: &str) -> AppResult<GitCommitPreflight> {
+    commit_preflight_with_threshold(path, true, false, None, COMMIT_LARGE_FILE_THRESHOLD)
+}
+
+#[cfg(test)]
+fn staged_commit_preflight_with_threshold(
+    path: &str,
+    large_file_threshold: u64,
+) -> AppResult<GitCommitPreflight> {
+    commit_preflight_with_threshold(path, true, false, None, large_file_threshold)
 }
 
 pub(crate) fn commit_blocking(
@@ -186,6 +452,17 @@ pub(crate) fn commit_blocking(
     let message = message.trim();
     if message.is_empty() {
         return Err(AppError::coded(ErrorCode::GitCommitMessageRequired, ""));
+    }
+    if open_repo(path)?
+        .ok_or_else(not_a_repo)?
+        .index()
+        .map_err(git_err)?
+        .has_conflicts()
+    {
+        return Err(AppError::coded(
+            ErrorCode::GitCommandFailed,
+            "Unresolved merge conflicts must be resolved before committing.",
+        ));
     }
     if let Some(paths) = paths {
         // 部分提交(提交对话框勾选了文件子集):只暂存并提交这些路径,
@@ -523,3 +800,7 @@ pub(super) fn unshallow_blocking(path: &str) -> AppResult<GitStatus> {
     cache_status(path, &st);
     Ok(st)
 }
+
+#[cfg(test)]
+#[path = "operations_staged_commit_tests.rs"]
+mod staged_commit_tests;
