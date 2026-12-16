@@ -555,6 +555,7 @@ export default {
     wiki: "项目 Wiki",
     chat: "AI 对话",
     sidebar: "切换侧栏",
+    resizeSidebar: "拖拽调整操作栏宽度，双击恢复默认宽度",
     seeAll: "查看全部",
     groups: "工作空间",
     ungrouped: "未分组",

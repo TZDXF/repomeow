@@ -594,6 +594,7 @@ export default {
     wiki: "Project wiki",
     chat: "AI chat",
     sidebar: "Toggle sidebar",
+    resizeSidebar: "Drag to resize the sidebar; double-click to reset",
     seeAll: "See all",
     groups: "Workspaces",
     ungrouped: "Ungrouped",

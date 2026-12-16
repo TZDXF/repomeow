@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref, watch, nextTick } from "vue";
+import { computed, defineAsyncComponent, onUnmounted, ref, watch, nextTick } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { toast } from "vue-sonner";
@@ -43,6 +43,13 @@ import { useTagsStore } from "@/stores/tags";
 import { formatRelativeTime } from "@/lib/format";
 import { isMacOS } from "@/lib/platform";
 import {
+  clampHomeSidebarWidth,
+  HOME_SIDEBAR_DEFAULT_WIDTH,
+  HOME_SIDEBAR_MAX_WIDTH,
+  HOME_SIDEBAR_MIN_WIDTH,
+  homeSidebarBounds,
+} from "@/lib/home-sidebar";
+import {
   droppedTagId,
   isTagDrag,
   projectDropKey,
@@ -68,6 +75,18 @@ const WorkspaceActions = defineAsyncComponent(
   library = useProjectLibrary(),
   { scope, tagList, results, recent, filtered, select, now } = library,
   sidebar = useLocalStorage("repomeow:home-sidebar", true),
+  sidebarWidth = useLocalStorage("repomeow:home-sidebar-width", HOME_SIDEBAR_DEFAULT_WIDTH),
+  homeLayout = ref<HTMLElement>(),
+  sidebarPanel = ref<HTMLElement>(),
+  { width: homeWidth } = useElementSize(homeLayout),
+  { width: renderedSidebarWidth } = useElementSize(sidebarPanel),
+  sidebarBounds = computed(() => homeSidebarBounds(homeWidth.value)),
+  sidebarStyle = computed(() => ({
+    width: `${sidebarWidth.value}px`,
+    minWidth: `min(${HOME_SIDEBAR_MIN_WIDTH}px, calc(100% - min(480px, 50%)))`,
+    maxWidth: `min(${HOME_SIDEBAR_MAX_WIDTH}px, calc(100% - min(480px, 50%)))`,
+  })),
+  resizingSidebar = ref(false),
   expanded = useLocalStorage("repomeow:home-recent", true),
   saving = ref(false),
   checking = ref(false),
@@ -101,6 +120,93 @@ const WorkspaceActions = defineAsyncComponent(
       remove: () => (bench.filters.statuses = bench.filters.statuses.filter((v) => v !== key)),
     })),
   ]);
+let stopSidebarResize: (() => void) | undefined;
+
+function startSidebarResize(event: PointerEvent) {
+  const handle = event.currentTarget as HTMLElement,
+    container = homeLayout.value,
+    panel = sidebarPanel.value;
+  if (event.button !== 0 || !container || !panel) {
+    return;
+  }
+  event.preventDefault();
+  stopSidebarResize?.();
+  const startX = event.clientX,
+    startWidth = panel.getBoundingClientRect().width,
+    previousCursor = document.body.style.cursor,
+    previousUserSelect = document.body.style.userSelect;
+  resizingSidebar.value = true;
+  document.body.style.cursor = "col-resize";
+  document.body.style.userSelect = "none";
+  handle.setPointerCapture(event.pointerId);
+  const onMove = (moveEvent: PointerEvent) => {
+      sidebarWidth.value = clampHomeSidebarWidth(
+        startWidth + moveEvent.clientX - startX,
+        container.clientWidth,
+      );
+    },
+    onUp = () => {
+      resizingSidebar.value = false;
+      document.body.style.cursor = previousCursor;
+      document.body.style.userSelect = previousUserSelect;
+      handle.removeEventListener("pointermove", onMove);
+      handle.removeEventListener("pointerup", onUp);
+      handle.removeEventListener("pointercancel", onUp);
+      handle.removeEventListener("lostpointercapture", onUp);
+      if (handle.hasPointerCapture(event.pointerId)) {
+        handle.releasePointerCapture(event.pointerId);
+      }
+      stopSidebarResize = undefined;
+    };
+  stopSidebarResize = onUp;
+  handle.addEventListener("pointermove", onMove);
+  handle.addEventListener("pointerup", onUp);
+  handle.addEventListener("pointercancel", onUp);
+  handle.addEventListener("lostpointercapture", onUp);
+}
+
+function resizeSidebarWithKeyboard(event: KeyboardEvent) {
+  const containerWidth = homeLayout.value?.clientWidth ?? 0;
+  if (!containerWidth) {
+    return;
+  }
+  const currentWidth = renderedSidebarWidth.value || sidebarWidth.value,
+    { min, max } = homeSidebarBounds(containerWidth);
+  let nextWidth: number;
+  switch (event.key) {
+    case "ArrowLeft":
+      nextWidth = currentWidth - 16;
+      break;
+    case "ArrowRight":
+      nextWidth = currentWidth + 16;
+      break;
+    case "Home":
+      nextWidth = min;
+      break;
+    case "End":
+      nextWidth = max;
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  sidebarWidth.value = clampHomeSidebarWidth(nextWidth, containerWidth);
+}
+
+function resetSidebarWidth() {
+  const containerWidth = homeLayout.value?.clientWidth ?? 0;
+  if (containerWidth) {
+    sidebarWidth.value = clampHomeSidebarWidth(HOME_SIDEBAR_DEFAULT_WIDTH, containerWidth);
+  }
+}
+
+watch(sidebar, (open) => {
+  if (!open) {
+    stopSidebarResize?.();
+  }
+});
+onUnmounted(() => stopSidebarResize?.());
+
 watch(
   () => bench.filters,
   () => {
@@ -226,8 +332,27 @@ async function refresh() {
 }
 </script>
 <template>
-  <div class="flex h-full">
-    <ProjectSidebar v-if="sidebar" :library="library" />
+  <div ref="homeLayout" class="flex h-full">
+    <template v-if="sidebar">
+      <div ref="sidebarPanel" class="shrink-0" :style="sidebarStyle">
+        <ProjectSidebar :library="library" />
+      </div>
+      <div
+        role="separator"
+        tabindex="0"
+        class="w-1.5 shrink-0 cursor-col-resize touch-none select-none outline-none transition-colors hover:bg-primary/40 focus-visible:bg-primary/50"
+        :class="{ 'bg-primary/50': resizingSidebar }"
+        :title="t('workbench.resizeSidebar')"
+        :aria-label="t('workbench.resizeSidebar')"
+        aria-orientation="vertical"
+        :aria-valuemin="sidebarBounds.min"
+        :aria-valuemax="sidebarBounds.max"
+        :aria-valuenow="Math.round(renderedSidebarWidth || sidebarWidth)"
+        @pointerdown="startSidebarResize"
+        @keydown="resizeSidebarWithKeyboard"
+        @dblclick="resetSidebarWidth"
+      />
+    </template>
     <div class="flex min-w-0 flex-1 flex-col">
       <header class="flex items-center gap-2 border-b px-4 py-3">
         <Button

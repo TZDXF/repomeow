@@ -170,7 +170,7 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
 }
 </script>
 <template>
-  <ScrollArea class="h-full w-52 shrink-0 border-r bg-muted/20">
+  <ScrollArea class="h-full w-full shrink-0 border-r bg-muted/20">
     <nav class="space-y-4 px-2 py-3 text-[13px]">
       <section>
         <div v-for="(s, i) in primary" :key="s.id" class="sidebar-item">
