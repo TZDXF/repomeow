@@ -530,9 +530,8 @@ export default {
   workbench: {
     batch: "批量操作",
     openTabs: "在标签页中打开全部",
-    commands: "常用命令 · 仅运行勾选项",
-    run: "运行所选命令",
-    started: "已启动 {count} 条命令",
+    batchDescription: "以下筛选结果将参与本次批量操作",
+    batchProjects: "项目列表",
 
     all: "全部项目",
     favorites: "我的收藏",

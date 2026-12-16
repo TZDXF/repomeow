@@ -569,9 +569,8 @@ export default {
   workbench: {
     batch: "Batch actions",
     openTabs: "Open all in tabs",
-    commands: "Pinned commands · only checked items will run",
-    run: "Run selected commands",
-    started: "Started {count} commands",
+    batchDescription: "These filtered projects will be included in the batch action",
+    batchProjects: "Projects",
 
     all: "All projects",
     favorites: "Favorites",
