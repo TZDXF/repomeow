@@ -549,7 +549,8 @@ mod tests {
         let dir = temp_dir("ignore-literal");
         init_repo(&dir);
         fs::create_dir(dir.join("build")).unwrap();
-        let name = "build/[id] #1!*.txt";
+        // Windows 文件名不允许 * ? 等字符，这里用两侧都合法的特殊字符验证转义。
+        let name = "build/[id] #1!.txt";
         fs::write(dir.join(name), "ignored").unwrap();
         fs::write(dir.join(".gitignore"), "# existing without newline").unwrap();
 
@@ -559,7 +560,7 @@ mod tests {
         let content = fs::read_to_string(dir.join(".gitignore")).unwrap();
         assert_eq!(
             content,
-            "# existing without newline\n/build/\\[id\\]\\ \\#1\\!\\*.txt\n"
+            "# existing without newline\n/build/\\[id\\]\\ \\#1\\!.txt\n"
         );
         // check-ignore 不支持 --literal-pathspecs；这里仅验证生成规则确实命中。
         let output = git_command(root)
