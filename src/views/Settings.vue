@@ -120,7 +120,8 @@ const categories: Category[] = [
   ],
   route = useRoute(),
   // 支持从子页(如技能预览页)带 ?category=resources 回跳,直接落在原分类
-  initialCategory = String(route.query.category ?? ""),
+  initialCategory =
+    route.query.category === "favorites" ? "tracking" : String(route.query.category ?? ""),
   activeId = ref(
     categories.some((c) => c.id === initialCategory) ? initialCategory : categories[0].id,
   ),
@@ -356,7 +357,7 @@ async function locateSetting(entry = searchResults.value[selectedIndex.value]) {
           ref="content"
           tabindex="-1"
           class="settings-content flex h-full flex-col p-6 outline-none"
-          :class="activeId === 'resources' ? 'max-w-4xl' : 'max-w-xl'"
+          :class="activeId === 'resources' || activeId === 'tracking' ? 'max-w-4xl' : 'max-w-xl'"
         >
           <ResourceLibrarySettings v-if="activeId === 'resources'" ref="resourceLibrary" />
           <component v-else :is="active.component" />

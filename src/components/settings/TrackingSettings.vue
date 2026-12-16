@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
-import { Search } from "@lucide/vue";
+import { Star, Search } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import { Switch } from "@/components/ui/switch";
-import { cmd } from "@/lib/tauri";
-import { matchesTrackingProject } from "@/lib/tracking";
+import { Button } from "@/components/ui/button";
+import TrackingProjectPicker from "./TrackingProjectPicker.vue";
+import { useTrackingProjects } from "@/composables/useTrackingProjects";
+import { favoritesFirst, matchesTrackingProject, type TrackingChange } from "@/lib/tracking";
 import { useProjectsStore } from "@/stores/projects";
 import { useSettingsStore } from "@/stores/settings";
 import type { Project } from "@/types";
@@ -16,29 +18,14 @@ import type { Project } from "@/types";
 const { t } = useI18n(),
   store = useProjectsStore(),
   settings = useSettingsStore(),
-  /**
-   * 本页独立维护全量项目列表,不走 store.projects:
-   * 后者会被首页的搜索/标签筛选裁剪(筛选条件在 fetchProjects 时随 list_projects 下发),
-   * 跟踪更新配置需要看到全部项目,与首页筛选互不影响。
-   */
-  allProjects = ref<Project[]>([]);
-
-onMounted(async () => {
-  try {
-    allProjects.value = await cmd<Project[]>("list_projects", { query: null, tagIds: null });
-  } catch (e) {
-    toast.error(e instanceof Error ? e.message : String(e));
-  }
-});
-
-/** 搜索关键字,匹配名称/描述/路径/标签 */
-const searchInput = ref(""),
-  filteredProjects = computed(() => {
-    return allProjects.value.filter((project) =>
-      matchesTrackingProject(project, searchInput.value),
-    );
-  }),
-  trackedCount = computed(() => allProjects.value.filter((p) => p.auto_pull).length),
+  { projects: allProjects, loading, saving, save } = useTrackingProjects(),
+  pickerOpen = ref(false),
+  searchInput = ref(""),
+  projects = computed(() => favoritesFirst(allProjects.value)),
+  favoriteCount = computed(() => allProjects.value.filter((p) => p.favorited_at != null).length),
+  filteredProjects = computed(() =>
+    projects.value.filter((p) => matchesTrackingProject(p, searchInput.value)),
+  ),
   /**
    * 逐项目切换中的 pending 集合:只用来挡住连点(命令乱序),**不绑定 `disabled`**。
    * `Switch` 的 `disabled:cursor-not-allowed` / `opacity-50` 会让「关一下」看起来像
@@ -132,11 +119,18 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
     toast.error(e instanceof Error ? e.message : String(e));
   }
 }
+async function saveProjects(changes: TrackingChange[]) {
+  if (await save(changes)) {
+    pickerOpen.value = false;
+  }
+}
 </script>
 
 <template>
   <section class="flex h-full flex-col">
-    <h2 class="text-base font-semibold">{{ t("settings.tracking.title") }}</h2>
+    <h2 class="text-base font-semibold">
+      {{ t("settings.categories.tracking") }}
+    </h2>
     <p class="mt-1 text-sm text-muted-foreground">
       {{ t("settings.tracking.description") }}
     </p>
@@ -157,43 +151,51 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
       />
     </div>
 
-    <div class="relative mt-4 w-80 max-w-full">
-      <Search
-        class="absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-      />
-      <Input
-        v-model="searchInput"
-        :placeholder="t('settings.tracking.searchPlaceholder')"
-        class="h-8 pl-8 text-sm"
-      />
+    <div class="mt-4 flex flex-wrap items-center gap-2">
+      <span class="text-xs text-muted-foreground">{{
+        t("settings.tracking.count", { count: favoriteCount, total: projects.length })
+      }}</span>
+      <div class="relative min-w-40 flex-1">
+        <Search class="absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <Input
+          v-model="searchInput"
+          :placeholder="t('settings.tracking.searchPlaceholder')"
+          class="h-8 pl-8 text-sm"
+        />
+      </div>
+      <Button v-if="projects.length" size="sm" @click="pickerOpen = true">{{
+        t("settings.tracking.batch")
+      }}</Button>
     </div>
+    <TrackingProjectPicker
+      v-if="pickerOpen"
+      :projects="projects"
+      :saving="saving"
+      @close="pickerOpen = false"
+      @save="saveProjects"
+    />
 
-    <p v-if="trackedCount" class="mt-3 text-xs text-muted-foreground">
-      {{ t("settings.tracking.trackedCount", { count: trackedCount }) }}
-    </p>
-
-    <!-- 表格区跟随窗口高度:切换开关仅更新当前行,不改变后端名称排序 -->
-    <ScrollArea class="mt-3 min-h-0 flex-1 rounded-md border">
+    <ScrollArea class="project-list mt-3 min-h-0 flex-1 rounded-md border">
       <table class="w-full table-fixed text-sm">
         <thead class="sticky top-0 z-10 bg-background">
           <tr class="border-b text-left text-xs text-muted-foreground">
             <th class="px-3 py-2 font-medium">
               {{ t("settings.tracking.columns.project") }}
             </th>
-            <th class="w-24 px-3 py-2 text-center font-medium">
-              {{ t("settings.tracking.columns.wiki") }}
-            </th>
-            <th class="w-24 px-3 py-2 text-center font-medium">
+            <th class="w-20 px-1 py-2 text-center font-medium">
               {{ t("settings.tracking.columns.tracking") }}
             </th>
+            <th class="w-20 px-1 py-2 text-center font-medium">
+              {{ t("settings.tracking.columns.wiki") }}
+            </th>
             <th
-              class="w-24 px-3 py-2 text-center font-medium"
+              class="w-20 px-1 py-2 text-center font-medium"
               :title="t('settings.tracking.columns.notifyGitHint')"
             >
               {{ t("settings.tracking.columns.notifyGit") }}
             </th>
             <th
-              class="w-24 px-3 py-2 text-center font-medium"
+              class="w-20 px-1 py-2 text-center font-medium"
               :title="t('settings.tracking.columns.notifyWikiHint')"
             >
               {{ t("settings.tracking.columns.notifyWiki") }}
@@ -204,34 +206,84 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
           <tr
             v-for="p in filteredProjects"
             :key="p.id"
-            class="border-b transition-colors last:border-0 hover:bg-accent/60"
+            class="project-row border-b transition-colors last:border-0 hover:bg-accent/60"
           >
             <td class="px-3 py-2">
-              <div class="flex items-center gap-1.5">
-                <p class="truncate font-medium" :title="p.name">{{ p.name }}</p>
-                <div v-if="p.tags.length" class="flex min-w-0 items-center gap-1 overflow-hidden">
-                  <Badge
-                    v-for="tag in p.tags"
-                    :key="tag.id"
-                    variant="secondary"
-                    class="shrink-0 px-1.5 py-0 text-[11px]"
-                    :style="{ backgroundColor: tag.color + '22', color: tag.color }"
+              <div class="flex items-start gap-1.5">
+                <button
+                  type="button"
+                  class="shrink-0 rounded p-1 hover:bg-accent"
+                  :title="
+                    t(
+                      p.favorited_at != null
+                        ? 'projects.actions.unfavorite'
+                        : 'projects.actions.favorite',
+                    )
+                  "
+                  :aria-label="`${t(p.favorited_at != null ? 'projects.actions.unfavorite' : 'projects.actions.favorite')}: ${p.name}`"
+                  @click="
+                    save([{ project: p, field: 'favorite', enabled: p.favorited_at == null }])
+                  "
+                >
+                  <Star
+                    class="size-4"
+                    :class="
+                      p.favorited_at != null
+                        ? 'fill-yellow-400 text-yellow-500'
+                        : 'text-muted-foreground'
+                    "
+                  />
+                </button>
+                <div class="min-w-0 flex-1">
+                  <div class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
+                    <p
+                      class="max-w-full font-medium leading-6 [overflow-wrap:anywhere]"
+                      :title="p.path"
+                    >
+                      {{ p.name }}
+                    </p>
+                    <Badge
+                      v-for="tag in p.tags"
+                      :key="tag.id"
+                      variant="secondary"
+                      class="h-auto min-h-5 max-w-full whitespace-normal px-1.5 py-0 text-[11px] [overflow-wrap:anywhere]"
+                      :style="{ backgroundColor: tag.color + '22', color: tag.color }"
+                    >
+                      {{ tag.name }}
+                    </Badge>
+                  </div>
+                  <p
+                    v-if="p.description"
+                    class="mt-0.5 truncate text-xs text-muted-foreground"
+                    :title="p.description"
                   >
-                    {{ tag.name }}
-                  </Badge>
+                    {{ p.description }}
+                  </p>
                 </div>
               </div>
-              <p
-                class="mt-0.5 truncate text-xs text-muted-foreground"
-                :title="p.description || undefined"
-              >
-                {{ p.description || "-" }}
-              </p>
             </td>
             <td class="px-3 py-2">
-              <div class="flex justify-center">
+              <div class="project-option flex items-center justify-center gap-1.5">
+                <span class="hidden text-xs text-muted-foreground">{{
+                  t("settings.tracking.columns.tracking")
+                }}</span>
+                <Switch
+                  :aria-label="`${p.name}: ${t('settings.tracking.columns.tracking')}`"
+                  :model-value="p.auto_pull"
+                  :aria-busy="pendingIds.has(p.id)"
+                  :title="t('settings.tracking.toggleHint')"
+                  @update:model-value="toggle(p, $event)"
+                />
+              </div>
+            </td>
+            <td class="px-3 py-2">
+              <div class="project-option flex items-center justify-center gap-1.5">
+                <span class="hidden text-xs text-muted-foreground">{{
+                  t("settings.tracking.columns.wiki")
+                }}</span>
                 <!-- 全局已开启时项目值被忽略:这个 disabled 是语义需要,与切换中的 pending 无关 -->
                 <Switch
+                  :aria-label="`${p.name}: ${t('settings.tracking.columns.wiki')}`"
                   :model-value="p.wiki_auto_update"
                   :disabled="settings.wikiAutoUpdate"
                   :aria-busy="wikiPendingIds.has(p.id)"
@@ -241,18 +293,12 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
               </div>
             </td>
             <td class="px-3 py-2">
-              <div class="flex justify-center">
+              <div class="project-option flex items-center justify-center gap-1.5">
+                <span class="hidden text-xs text-muted-foreground">{{
+                  t("settings.tracking.columns.notifyGit")
+                }}</span>
                 <Switch
-                  :model-value="p.auto_pull"
-                  :aria-busy="pendingIds.has(p.id)"
-                  :title="t('settings.tracking.toggleHint')"
-                  @update:model-value="toggle(p, $event)"
-                />
-              </div>
-            </td>
-            <td class="px-3 py-2">
-              <div class="flex justify-center">
-                <Switch
+                  :aria-label="`${p.name}: ${t('settings.tracking.columns.notifyGit')}`"
                   :model-value="p.notify_git_update"
                   :aria-busy="gitNotifyPendingIds.has(p.id)"
                   :title="t('settings.tracking.notifyGitHint')"
@@ -261,8 +307,12 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
               </div>
             </td>
             <td class="px-3 py-2">
-              <div class="flex justify-center">
+              <div class="project-option flex items-center justify-center gap-1.5">
+                <span class="hidden text-xs text-muted-foreground">{{
+                  t("settings.tracking.columns.notifyWiki")
+                }}</span>
                 <Switch
+                  :aria-label="`${p.name}: ${t('settings.tracking.columns.notifyWiki')}`"
                   :model-value="p.notify_wiki_update"
                   :aria-busy="wikiNotifyPendingIds.has(p.id)"
                   :title="t('settings.tracking.notifyWikiHint')"
@@ -274,7 +324,11 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
           <tr v-if="!filteredProjects.length">
             <td colspan="5" class="py-8 text-center text-xs text-muted-foreground">
               {{
-                allProjects.length ? t("settings.tracking.noMatch") : t("settings.tracking.empty")
+                loading
+                  ? t("common.loading")
+                  : !allProjects.length
+                    ? t("settings.tracking.empty")
+                    : t("settings.tracking.noMatch")
               }}
             </td>
           </tr>
@@ -283,3 +337,45 @@ async function toggleWikiAutoUpdate(enabled: boolean) {
     </ScrollArea>
   </section>
 </template>
+
+<style scoped>
+.project-list {
+  container-type: inline-size;
+}
+
+/* 设置侧栏占宽可变，按列表实际宽度切换布局，而非按窗口宽度。 */
+@container (width < 38rem) {
+  table,
+  tbody {
+    display: block;
+  }
+  thead {
+    display: none;
+  }
+  .project-row {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    padding: 0.75rem;
+    gap: 0.625rem 0.5rem;
+  }
+  .project-row > td {
+    min-width: 0;
+    padding: 0;
+  }
+  .project-row > td:first-child {
+    grid-column: 1 / -1;
+  }
+  .project-option > span {
+    display: block;
+  }
+}
+
+@container (width < 30rem) {
+  .project-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .project-option {
+    justify-content: space-between;
+  }
+}
+</style>

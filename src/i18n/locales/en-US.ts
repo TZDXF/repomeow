@@ -1920,7 +1920,7 @@ export default {
     categories: {
       general: "General",
       tags: "Tag manager",
-      tracking: "Update tracking",
+      tracking: "Project management",
       devEnv: "Dev environment",
       archive: "Archived projects",
       cli: "CLI",
@@ -2789,9 +2789,8 @@ export default {
       loadFailed: "Failed to load archived projects: {error}",
     },
     tracking: {
-      title: "Update tracking",
       description:
-        "Tracked projects are checked periodically and fast-forward pulled automatically when the remote has updates; if fast-forward isn't possible (diverged or local changes may conflict), the pull is silently canceled.",
+        "Favorites sync with home page stars independently of updates and notifications. Tracking checks the remote periodically and pulls only when a fast-forward is possible.",
       wikiAutoUpdateLabel: "Auto-update wiki",
       wikiAutoUpdateHint:
         "Checks wiki sources after local code changes and incrementally updates only affected pages. When on, applies to all projects; when off, only to the projects selected below.",
@@ -2799,9 +2798,22 @@ export default {
       wikiToggleGloballyOn:
         "Global switch is on: every project with a wiki is auto-updated, no per-project checkbox needed",
       searchPlaceholder: "Search name, description, path, or tag...",
-      trackedCount: "{count} project(s) tracked",
+      count: "Favorites: {count} / {total}",
+      batch: "Bulk edit",
+      selectVisible: "Select all results ({count})",
+      batchHint:
+        "Select projects and adjust favorites, updates, and notifications. Each setting stays unchanged by default.",
+      unchanged: "Keep",
+      enable: "Turn on",
+      disable: "Turn off",
+      selected: "Selected: {count}",
+      needsTracking: "Some projects need tracking enabled before they can send code notifications.",
+      needsWiki:
+        "Some projects need automatic wiki updates enabled before they can send wiki notifications.",
+      global: "On globally",
       toggleHint: "Toggle update tracking for this project",
       columns: {
+        favorite: "Favorite",
         project: "Project",
         description: "Description",
         tags: "Tags",

@@ -393,7 +393,9 @@ export const useProjectsStore = defineStore("projects", () => {
   /** 设置/取消收藏:成功后就地更新 favorited_at,列表排序由 computed 响应 */
   async function setFavorite(id: number, favorite: boolean) {
     await cmd("set_project_favorite", { id, favorite });
-    patchProject(id, { favorited_at: favorite ? Math.floor(Date.now() / 1000) : null });
+    const favoritedAt = favorite ? Math.floor(Date.now() / 1000) : null;
+    patchProject(id, { favorited_at: favoritedAt });
+    return favoritedAt;
   }
 
   /** 设置/取消「跟踪更新」:开启后远端有更新时后台自动快进拉取(无法快进即取消,不提醒) */
