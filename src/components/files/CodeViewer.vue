@@ -13,6 +13,7 @@ import { codeFolding, foldGutter, syntaxHighlighting } from "@codemirror/languag
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import { cmViewerHighlight, cmViewerTheme } from "@/lib/cm-theme";
 import { resolveCmLanguage } from "@/lib/cm-languages";
+import { wholeLineMouseSelection } from "@/lib/cm-line-selection";
 import { buildFindRegExp, collectMatches, type FindQuery, type TextRange } from "@/lib/text-search";
 
 // ── 任务描述 ─────────────────────────────────────────────────────────────────
@@ -209,6 +210,7 @@ onMounted(() => {
         foldGutter({ markerDOM: foldMarkerDOM }),
         codeFolding(),
         drawSelection(),
+        wholeLineMouseSelection,
         editableConf.of([
           EditorState.readOnly.of(!props.editable),
           EditorView.editable.of(props.editable),
