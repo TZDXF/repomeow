@@ -578,7 +578,17 @@ export default {
     saveHint: "保存当前范围、关键词、标签和状态，自动匹配新项目。",
     edit: "编辑工作空间",
     new: "新建工作空间",
-    groupHint: "勾选项目或拖入侧栏分组。每个项目只属于一个工作空间，不会移动磁盘文件。",
+    groupHint: "每个项目只能属于一个工作空间。更改归属不会移动磁盘文件。",
+    workspaceName: "工作空间名称",
+    filterName: "筛选名称",
+    membership: "工作空间：{name}",
+    members: "包含项目",
+    selectedCount: "已选 {count} 项",
+    searchMembers: "搜索项目名称或路径",
+    clearSearch: "清除搜索",
+    noMatches: "没有匹配的项目",
+    noProjects: "暂无项目，可先创建空工作空间",
+    transferHint: "保存后，{count} 个项目将从其他工作空间转入。",
     name: "输入名称",
     duplicate: "名称已存在",
     selectAll: "全选匹配项",
@@ -2668,4 +2678,3 @@ export default {
     },
   },
 };
-

@@ -36,6 +36,7 @@ import ProjectNotifySettings from "@/components/project/ProjectNotifySettings.vu
 import CommandCards from "@/components/scripts/CommandCards.vue";
 import CustomCommands from "@/components/scripts/CustomCommands.vue";
 import PackageScripts from "@/components/scripts/PackageScripts.vue";
+import ProjectWorkspaceMenu from "@/components/project/ProjectWorkspaceMenu.vue";
 import TagPicker from "@/components/tags/TagPicker.vue";
 import TerminalPanel from "@/components/terminal/TerminalPanel.vue";
 import { useGitFocusRefresh } from "@/composables/git/useGitFocusRefresh";
@@ -478,6 +479,7 @@ async function saveDesc() {
             </div>
 
             <div class="mt-2.5 flex flex-wrap items-center gap-x-6 gap-y-2">
+              <ProjectWorkspaceMenu :key="project.id" :project-id="project.id" />
               <TagPicker :project="project" />
               <template v-if="project.path_exists">
                 <GitStatusBar :project="worktreeProject ?? project" />

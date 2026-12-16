@@ -618,7 +618,17 @@ export default {
     edit: "Edit workspace",
     new: "New workspace",
     groupHint:
-      "Select projects here or drag them into a sidebar group. Each project belongs to one workspace. Files stay in place.",
+      "Each project can belong to one workspace. Changing workspaces leaves files in place.",
+    workspaceName: "Workspace name",
+    filterName: "Filter name",
+    membership: "Workspace: {name}",
+    members: "Projects",
+    selectedCount: "{count} selected",
+    searchMembers: "Search by project name or path",
+    clearSearch: "Clear search",
+    noMatches: "No matching projects",
+    noProjects: "No projects yet. You can create an empty workspace.",
+    transferHint: "Projects moving from other workspaces when you save: {count}",
     name: "Enter a name",
     duplicate: "Name already exists",
     selectAll: "Select matches",
@@ -2808,4 +2818,3 @@ export default {
     },
   },
 };
-
