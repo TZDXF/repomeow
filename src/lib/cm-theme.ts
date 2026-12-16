@@ -52,19 +52,20 @@ export const cmViewerTheme = EditorView.theme({
     width: "100%",
     pointerEvents: "none",
   },
-  // 折叠箭头(空心 SVG)默认隐藏,悬停对应可折叠行时显现;已折叠的常显以便找回。
+  // 折叠箭头(空心 SVG)默认隐藏,悬停整个行号列时全部显现;已折叠的常显以便找回。
   ".cm-fold-marker": {
     display: "flex",
     opacity: "0",
     transition: "opacity 0.12s ease",
   },
-  ".cm-foldGutter .cm-gutterElement:hover .cm-fold-marker, .cm-fold-marker.cm-fold-closed": {
+  ".cm-gutters:hover .cm-fold-marker, .cm-fold-marker.cm-fold-closed": {
     opacity: "0.8",
   },
   // 箭头覆盖数字时用 gutter 同底色遮住下面的行号,避免两者叠字。
-  ".cm-foldGutter .cm-gutterElement:hover, .cm-foldGutter .cm-gutterElement:has(.cm-fold-closed)": {
-    backgroundColor: "var(--color-background)",
-  },
+  ".cm-gutters:hover .cm-foldGutter .cm-gutterElement, .cm-foldGutter .cm-gutterElement:has(.cm-fold-closed)":
+    {
+      backgroundColor: "var(--color-background)",
+    },
   ".cm-foldGutter .cm-gutterElement:hover .cm-fold-marker": {
     opacity: "1",
     color: "var(--color-foreground)",

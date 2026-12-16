@@ -52,7 +52,7 @@ async function applyLanguage() {
 
 // ── 折叠槽箭头 ────────────────────────────────────────────────────────────────
 // 空心描边 chevron(同 lucide 图形),比文字三角更大更清晰;开/合各挂一个 class,
-// 布局、显隐与配色交给 cm-theme(折叠槽覆盖行号槽,悬停对应行时箭头替换数字,
+// 布局、显隐与配色交给 cm-theme(折叠槽覆盖行号槽,悬停行号列时全部箭头替换数字,
 // 已折叠的常显以便发现)
 const FOLD_ICON_OPEN =
     '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>',
