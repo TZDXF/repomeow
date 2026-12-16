@@ -162,7 +162,7 @@ fn file_history_blocking(
             "--follow",
             "--name-status",
             "-z",
-            &format,
+            format,
             "-n",
             &limit.to_string(),
             "--",

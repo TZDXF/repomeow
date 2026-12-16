@@ -1,9 +1,9 @@
 use super::*;
 
-/// 已有仓库的 remote 与分支 upstream 管理。
-///
-/// 写操作继续走本机 git CLI,与 push/fetch 共用凭证、insteadOf 等用户配置;
-/// 所有参数均以独立 argv 传递,并在进入 CLI 前拒绝空值与选项注入。
+// 已有仓库的 remote 与分支 upstream 管理。
+//
+// 写操作继续走本机 git CLI,与 push/fetch 共用凭证、insteadOf 等用户配置;
+// 所有参数均以独立 argv 传递,并在进入 CLI 前拒绝空值与选项注入。
 
 fn remote_name(name: &str) -> AppResult<&str> {
     let name = name.trim();
