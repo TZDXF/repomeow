@@ -1,3 +1,8 @@
+import gitTagAdmin from "./git-tag-admin.zh-CN";
+import { gitIdentityZhCN } from "./git-identity";
+import gitCompare from "./git-compare.zh-CN";
+import branchAdmin from "./git-branch-admin.zh-CN";
+import { gitRemoteAdminZhCN } from "./git-remote-admin";
 // 简体中文词条库
 // 命名规范:{域}.{模块}.{语义},全小写,点号分层
 export default {
@@ -720,7 +725,47 @@ export default {
         "这两个开关只决定推送,不影响是否自动拉取或自动更新 Wiki;渠道本身在「设置 → 通知渠道」配置。",
     },
   },
+  gitFiles: {
+    revert: "还原此提交",
+    reverted: "已创建反向提交",
+    revertHint:
+      "在 {branch} 上创建反向提交，抵消「{commit}」的改动。仅支持干净工作区和当前分支历史中的普通提交，不会推送。",
+    history: "文件历史",
+    resolved: "标记为已解决",
+    resolvedHint:
+      "确认已手动处理以下文件中的冲突并保存。将暂存当前文件内容（含删除），请先检查是否还有冲突标记。",
+    merge: "合并进行中",
+    rebase: "变基进行中",
+    conflicts: "还有 {count} 个冲突文件",
+    resume: "继续",
+    abort: "中止",
+    resumeHint: "将用已暂存的内容和 Git 默认提交说明继续。请先检查暂存区。",
+    abortHint: "将中止当前操作，冲突处理期间的修改可能丢失。",
+    lastCommit: "管理上次提交",
+    changes: "Git 变动",
+    count: "{count} 个文件",
+    clean: "没有待处理的变动",
+    index: "已暂存",
+    worktree: "未暂存",
+    untracked: "未跟踪",
+    conflicted: "冲突",
+    preview: "预览",
+    actions: "管理 Git 变动",
+    stage: "暂存",
+    unstage: "取消暂存",
+    ignore: "加入 .gitignore",
+    discard: "丢弃未暂存修改",
+    discardHint: "将使用暂存区版本恢复以下文件。未暂存的修改无法撤销，已暂存内容不受影响。",
+    stageHint: "将以下文件当前的全部修改写入暂存区，覆盖这些文件之前的暂存版本。",
+    ignoreHint: "将以下路径写入仓库根目录的 .gitignore，不删除文件。",
+    resolve: "请先解决冲突",
+    done: "已完成：{action}",
+  },
   git: {
+    compare: gitCompare,
+    tagAdmin: gitTagAdmin,
+    identity: gitIdentityZhCN,
+    remoteAdmin: gitRemoteAdminZhCN,
     unshallow: {
       action: "转为完整克隆",
       loading: "正在补全历史…",
@@ -792,6 +837,7 @@ export default {
       disabled: "已取消跟踪更新",
     },
     branch: {
+      ...branchAdmin,
       switch: "切换分支",
       local: "本地",
       remote: "远程",

@@ -1,8 +1,11 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
-import { FolderTree, Search, X } from "@lucide/vue";
+import { GitPullRequest, FolderTree, Search, X } from "@lucide/vue";
 import { Icon } from "@iconify/vue";
+import GitChangeList from "./GitChangeList.vue";
+import { fileBadge, type GitFileState, type GitLayer } from "@/lib/git-file-state";
+import { statusClass } from "@/lib/git-status";
 import FileTreeList from "@/components/common/FileTreeList.vue";
 import TextSearchPanel from "@/components/files/TextSearchPanel.vue";
 import { Button } from "@/components/ui/button";
@@ -17,6 +20,11 @@ import type { ProjectFileEntry } from "@/types";
 
 const FILE_SEARCH_LIMIT = 50,
   props = defineProps<{
+    changes: GitFileState[] | null;
+    byPath: Map<string, GitFileState>;
+    gitLoading: boolean;
+    gitError: string;
+    layer: GitLayer | null;
     empty: boolean;
     error: boolean;
     loading: boolean;
@@ -26,12 +34,15 @@ const FILE_SEARCH_LIMIT = 50,
   }>();
 
 const emit = defineEmits<{
+    gitSelect: [path: string, layer: GitLayer | null];
+    gitRefresh: [];
+    gitChanged: [];
     open: [path: string, line: number, query: FindQuery];
     openFile: [path: string];
     select: [path: string];
     toggle: [path: string];
   }>(),
-  view = defineModel<"tree" | "search">("view", { required: true }),
+  view = defineModel<"tree" | "search" | "git">("view", { required: true }),
   { t } = useI18n(),
   searchPanel = ref<InstanceType<typeof TextSearchPanel> | null>(null),
   fileQuery = ref(""),
@@ -137,7 +148,7 @@ async function focusSearch() {
 
 defineExpose({ focusSearch });
 
-function setView(next: "tree" | "search") {
+function setView(next: "tree" | "search" | "git") {
   view.value = next;
 }
 </script>
@@ -167,7 +178,7 @@ function setView(next: "tree" | "search") {
       </Button>
     </div>
     <span v-else class="min-w-0 flex-1 truncate text-xs font-medium text-muted-foreground">
-      {{ t("files.textSearchTitle") }}
+      {{ t(view === "git" ? "gitFiles.changes" : "files.textSearchTitle") }}
     </span>
     <div class="flex shrink-0 items-center gap-0.5">
       <Button
@@ -189,6 +200,17 @@ function setView(next: "tree" | "search") {
         @click="setView('search')"
       >
         <Search class="h-3.5 w-3.5" />
+      </Button>
+      <Button
+        v-if="changes !== null"
+        variant="ghost"
+        size="icon"
+        class="h-7 w-7"
+        :class="view === 'git' ? 'bg-accent' : ''"
+        :title="t('gitFiles.changes')"
+        @click="setView('git')"
+      >
+        <GitPullRequest class="size-3.5" />
       </Button>
     </div>
   </div>
@@ -240,10 +262,35 @@ function setView(next: "tree" | "search") {
           :selected="selected"
           @select="(row) => emit('select', row.fullPath)"
           @toggle="(row) => emit('toggle', row.fullPath)"
-        />
+        >
+          <template #trailing="{ row }">
+            <span
+              v-if="byPath.has(row.fullPath)"
+              class="font-mono text-xs font-semibold"
+              :class="
+                statusClass(
+                  byPath.get(row.fullPath)?.worktree ?? byPath.get(row.fullPath)?.index ?? 'D',
+                )
+              "
+              >{{ fileBadge(byPath.get(row.fullPath)!) }}</span
+            >
+          </template>
+        </FileTreeList>
       </template>
     </ScrollArea>
   </template>
+  <GitChangeList
+    :root="root"
+    @changed="emit('gitChanged')"
+    v-else-if="view === 'git'"
+    :files="changes ?? []"
+    :selected="selected"
+    :layer="layer"
+    :loading="gitLoading"
+    :error="gitError"
+    @select="(...args) => emit('gitSelect', ...args)"
+    @refresh="emit('gitRefresh')"
+  />
   <TextSearchPanel
     v-else
     ref="searchPanel"

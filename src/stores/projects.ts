@@ -481,8 +481,10 @@ export const useProjectsStore = defineStore("projects", () => {
     message: string,
     includeUntracked: boolean,
     paths?: string[] | null,
+    stagedOnly = false,
   ) {
     project.git = await cmd<GitStatus>("git_commit", {
+      stagedOnly,
       path: project.path,
       message,
       includeUntracked,

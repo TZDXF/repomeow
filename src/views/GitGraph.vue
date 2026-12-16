@@ -28,13 +28,17 @@ import {
   useGitGraphDetailSizing,
 } from "@/composables/git/useGitGraphSizing";
 import { useGitGraphBranchActions } from "@/composables/git/useGitGraphBranchActions";
+import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import ConflictDialog from "@/components/git/ConflictDialog.vue";
 import CommitDetailPanel from "@/components/git/CommitDetailPanel.vue";
+import GitBranchAdminDialogs from "@/components/git/GitBranchAdminDialogs.vue";
 import GitBranchDeleteDialog from "@/components/git/GitBranchDeleteDialog.vue";
+import GitCompareDialog from "@/components/git/GitCompareDialog.vue";
 import GitGraphHeader from "@/components/git/GitGraphHeader.vue";
 import GitGraphSidebar from "@/components/git/GitGraphSidebar.vue";
 import GitGraphTable from "@/components/git/GitGraphTable.vue";
 import GitAnalysisPanel from "@/components/git/analysis/GitAnalysisPanel.vue";
+import { branchAfterRename } from "@/components/git/branch-admin";
 import type { GitBranches, GitGraphCommit, GitProjectChangedPayload } from "@/types";
 
 const { t } = useI18n(),
@@ -425,6 +429,71 @@ const {
   pushBranch,
 } = useGitGraphBranchActions(project, selectedBranch, load);
 
+const branchAdminRef = ref<InstanceType<typeof GitBranchAdminDialogs> | null>(null);
+
+function openMergeBranch(name: string) {
+  branchAdminRef.value?.openMerge(name);
+}
+
+function openRenameBranch(name: string) {
+  branchAdminRef.value?.openRename(name);
+}
+
+function onBranchRenamed(oldName: string, newName: string) {
+  selectedBranch.value = branchAfterRename(selectedBranch.value, oldName, newName);
+}
+
+function onBranchAdminChanged() {
+  // 分支引用可能变化而 HEAD 不变;显式刷新并保留滚动位置与详情选中态。
+  load(true);
+}
+
+const compareDialogRef = ref<InstanceType<typeof GitCompareDialog> | null>(null);
+
+function openCompare(refName: string) {
+  compareDialogRef.value?.openCompare(refName, currentBranch.value || "HEAD");
+}
+
+const revertTarget = ref<{ hash: string; branch: string; path: string; subject: string } | null>(
+    null,
+  ),
+  reverting = ref(false);
+function askRevert(commit: GitGraphCommit) {
+  if (!project.value || !currentBranch.value || reverting.value) {
+    return;
+  }
+  revertTarget.value = {
+    hash: commit.hash,
+    subject: commit.subject,
+    branch: currentBranch.value,
+    path: project.value.path,
+  };
+}
+async function doRevert() {
+  const target = revertTarget.value;
+  if (!target || target.path !== project.value?.path || reverting.value) {
+    return;
+  }
+  reverting.value = true;
+  try {
+    await cmd("git_revert_commit", { path: target.path, hash: target.hash, branch: target.branch });
+    toast.success(t("gitFiles.reverted"));
+    onRefresh();
+  } catch (e) {
+    toast.error(String(e));
+  } finally {
+    reverting.value = false;
+  }
+}
+function openCommitCompare(commit: GitGraphCommit) {
+  openCompare(commit.hash);
+}
+
+function openTagCompare(tag: string) {
+  // 明确限定 Tag 命名空间,避免同名分支导致 revparse 歧义。
+  openCompare(`refs/tags/${tag}`);
+}
+
 /**
  * 右侧详情交互:
  * - 点另一条记录:选中并展开详情
@@ -455,6 +524,7 @@ function tagName(refName: string) {
       v-model:filter-value="filterValue"
       v-model:view="viewMode"
       :project-name="project.name"
+      :project-path="project.path"
       :search-results="searchResults"
       :filter-label="filterLabel"
       :resolved-filter-branch="resolvedFilterBranch"
@@ -478,6 +548,10 @@ function tagName(refName: string) {
         @locate-tag="locateTag"
         @pull-branch="pullBranch"
         @push-branch="pushBranch"
+        @compare-branch="openCompare"
+        @compare-tag="openTagCompare"
+        @merge-branch="openMergeBranch"
+        @rename-branch="openRenameBranch"
         @delete-branch="askDeleteBranch"
         @fetch-remote-branch="fetchRemoteBranch"
         @fetch-all-remote-branches="fetchRemoteBranch('')"
@@ -519,6 +593,8 @@ function tagName(refName: string) {
           :total-width="totalWidth"
           :col-widths="colWidths"
           @select="toggleSelect"
+          @compare="openCommitCompare"
+          @revert="askRevert"
           @start-col-resize="startColResize"
           @reset-desc-width="colWidths.descDelta = 0"
         />
@@ -561,6 +637,37 @@ function tagName(refName: string) {
       ref="analysisPanel"
       class="min-h-0 flex-1"
       :path="project.path"
+    />
+
+    <GitBranchAdminDialogs
+      ref="branchAdminRef"
+      :project="project"
+      @renamed="onBranchRenamed"
+      @changed="onBranchAdminChanged"
+    />
+
+    <ConfirmDialog
+      v-if="revertTarget"
+      :open="true"
+      :title="t('gitFiles.revert')"
+      :description="
+        t('gitFiles.revertHint', {
+          branch: revertTarget.branch,
+          commit: revertTarget.hash.slice(0, 8) + ' ' + revertTarget.subject,
+        })
+      "
+      @update:open="
+        (v) => {
+          if (!v) revertTarget = null;
+        }
+      "
+      @confirm="doRevert"
+    />
+    <GitCompareDialog
+      ref="compareDialogRef"
+      :project-path="project.path"
+      :branches="branches"
+      :tags="tags"
     />
 
     <!-- 拉取产生合并冲突时的解决引导(仅当前分支的 pull 可能出现) -->

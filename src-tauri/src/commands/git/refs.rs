@@ -222,7 +222,7 @@ pub(super) fn ff_pull_blocking(path: &str) -> bool {
 /// 当前处于合并冲突状态的文件(相对仓库根的路径)
 pub(crate) fn unmerged_files(path: &str) -> Vec<String> {
     let Ok(out) = git_command(path)
-        .args(["diff", "--name-only", "--diff-filter=U"])
+        .args(["diff", "--name-only", "--diff-filter=U", "-z"])
         .output()
     else {
         return Vec::new();
@@ -231,8 +231,7 @@ pub(crate) fn unmerged_files(path: &str) -> Vec<String> {
         return Vec::new();
     }
     String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .map(str::trim)
+        .split('\0')
         .filter(|l| !l.is_empty())
         .map(String::from)
         .collect()

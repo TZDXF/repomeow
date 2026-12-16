@@ -1,8 +1,10 @@
 <script setup lang="ts">
+import { ContextMenuContent } from "@/components/common/project-floating-content";
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { GitBranch, Tag as TagIcon } from "@lucide/vue";
+import { GitBranch, GitCompareArrows, Undo2, Tag as TagIcon } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
+import { ContextMenu, ContextMenuItem, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { laneColor, type GraphEdgeLayout, type GraphNodeLayout } from "@/lib/git-graph";
 import type { GitGraphColumnKey } from "@/composables/git/useGitGraphSizing";
 import type { GitGraphCommit } from "@/types";
@@ -38,6 +40,8 @@ const props = defineProps<{
   }>(),
   emit = defineEmits<{
     select: [commit: GitGraphCommit];
+    compare: [commit: GitGraphCommit];
+    revert: [commit: GitGraphCommit];
     startColResize: [key: GitGraphColumnKey, event: PointerEvent];
     resetDescWidth: [];
   }>(),
@@ -201,68 +205,90 @@ function tagName(refName: string) {
       </template>
     </svg>
 
-    <div
-      v-for="{ data: node, index } in visibleNodes"
-      :key="node.commit.hash"
-      class="absolute left-0 flex cursor-pointer items-center transition-colors hover:bg-accent/60"
-      :data-selection-active="selectedHash === node.commit.hash"
-      :class="
-        selectedHash === node.commit.hash
-          ? 'bg-accent'
-          : matchHashes.has(node.commit.hash)
-            ? 'bg-amber-500/15'
-            : ''
-      "
-      :style="{
-        top: `${index * ROW_HEIGHT}px`,
-        height: `${ROW_HEIGHT}px`,
-        width: `${totalWidth}px`,
-      }"
-      @click="emit('select', node.commit)"
-    >
-      <div class="h-full shrink-0" :style="{ width: `${graphColWidth}px` }" />
-      <div
-        class="flex h-full min-w-0 shrink-0 items-center gap-2 overflow-hidden px-2"
-        :style="{ width: `${descColWidth}px` }"
-      >
-        <Badge v-if="node.commit.is_head" variant="default" class="h-5 shrink-0 px-1.5 text-[10px]">
-          HEAD
-        </Badge>
-        <template v-for="refName in node.commit.refs" :key="refName">
-          <Badge
-            v-if="isTag(refName)"
-            variant="outline"
-            class="h-5 max-w-40 shrink-0 gap-1 px-1.5 text-[10px] text-amber-600 dark:text-amber-400"
+    <ContextMenu v-for="{ data: node, index } in visibleNodes" :key="node.commit.hash">
+      <ContextMenuTrigger as-child>
+        <div
+          class="absolute left-0 flex cursor-pointer items-center transition-colors hover:bg-accent/60"
+          :data-selection-active="selectedHash === node.commit.hash"
+          :class="
+            selectedHash === node.commit.hash
+              ? 'bg-accent'
+              : matchHashes.has(node.commit.hash)
+                ? 'bg-amber-500/15'
+                : ''
+          "
+          :style="{
+            top: `${index * ROW_HEIGHT}px`,
+            height: `${ROW_HEIGHT}px`,
+            width: `${totalWidth}px`,
+          }"
+          @click="emit('select', node.commit)"
+        >
+          <div class="h-full shrink-0" :style="{ width: `${graphColWidth}px` }" />
+          <div
+            class="flex h-full min-w-0 shrink-0 items-center gap-2 overflow-hidden px-2"
+            :style="{ width: `${descColWidth}px` }"
           >
-            <TagIcon class="h-2.5 w-2.5 shrink-0" />
-            <span class="truncate">{{ tagName(refName) }}</span>
-          </Badge>
-          <Badge v-else variant="secondary" class="h-5 max-w-40 shrink-0 gap-1 px-1.5 text-[10px]">
-            <GitBranch class="h-2.5 w-2.5 shrink-0" />
-            <span class="truncate">{{ refName }}</span>
-          </Badge>
-        </template>
-        <span class="min-w-0 flex-1 truncate text-sm">{{ node.commit.subject }}</span>
-      </div>
-      <span
-        class="shrink-0 truncate px-2 text-xs text-muted-foreground"
-        :style="{ width: `${colWidths.author}px` }"
-      >
-        {{ node.commit.author }}
-      </span>
-      <span
-        class="shrink-0 truncate px-2 font-mono text-xs text-muted-foreground"
-        :style="{ width: `${colWidths.commit}px` }"
-      >
-        {{ shortHash(node.commit.hash) }}
-      </span>
-      <span
-        class="shrink-0 truncate px-2 text-xs text-muted-foreground"
-        :style="{ width: `${colWidths.date}px` }"
-      >
-        {{ node.commit.date }}
-      </span>
-    </div>
+            <Badge
+              v-if="node.commit.is_head"
+              variant="default"
+              class="h-5 shrink-0 px-1.5 text-[10px]"
+            >
+              HEAD
+            </Badge>
+            <template v-for="refName in node.commit.refs" :key="refName">
+              <Badge
+                v-if="isTag(refName)"
+                variant="outline"
+                class="h-5 max-w-40 shrink-0 gap-1 px-1.5 text-[10px] text-amber-600 dark:text-amber-400"
+              >
+                <TagIcon class="h-2.5 w-2.5 shrink-0" />
+                <span class="truncate">{{ tagName(refName) }}</span>
+              </Badge>
+              <Badge
+                v-else
+                variant="secondary"
+                class="h-5 max-w-40 shrink-0 gap-1 px-1.5 text-[10px]"
+              >
+                <GitBranch class="h-2.5 w-2.5 shrink-0" />
+                <span class="truncate">{{ refName }}</span>
+              </Badge>
+            </template>
+            <span class="min-w-0 flex-1 truncate text-sm">{{ node.commit.subject }}</span>
+          </div>
+          <span
+            class="shrink-0 truncate px-2 text-xs text-muted-foreground"
+            :style="{ width: `${colWidths.author}px` }"
+          >
+            {{ node.commit.author }}
+          </span>
+          <span
+            class="shrink-0 truncate px-2 font-mono text-xs text-muted-foreground"
+            :style="{ width: `${colWidths.commit}px` }"
+          >
+            {{ shortHash(node.commit.hash) }}
+          </span>
+          <span
+            class="shrink-0 truncate px-2 text-xs text-muted-foreground"
+            :style="{ width: `${colWidths.date}px` }"
+          >
+            {{ node.commit.date }}
+          </span>
+        </div>
+      </ContextMenuTrigger>
+      <ContextMenuContent class="w-44">
+        <ContextMenuItem class="gap-2 text-xs" @click="emit('compare', node.commit)">
+          <GitCompareArrows class="h-3.5 w-3.5" />
+          {{ t("git.compare.action") }}
+        </ContextMenuItem>
+        <ContextMenuItem
+          v-if="node.commit.parents.length === 1"
+          class="gap-2 text-xs"
+          @click="emit('revert', node.commit)"
+          ><Undo2 class="size-3.5" />{{ t("gitFiles.revert") }}</ContextMenuItem
+        >
+      </ContextMenuContent>
+    </ContextMenu>
   </div>
 
   <p

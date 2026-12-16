@@ -12,12 +12,23 @@ import {
   Eye,
   FileQuestion,
   FolderTree,
+  GitCommitHorizontal,
+  History,
   WrapText,
 } from "@lucide/vue";
 import { useLocalStorage } from "@vueuse/core";
 import type { ControlsConfig } from "vue-stream-markdown";
 import SafeMarkdown from "@/components/markdown/SafeMarkdown.vue";
 import { Button } from "@/components/ui/button";
+import CommitDialog from "@/components/git/CommitDialog.vue";
+import GitFileHistory from "@/components/git/GitFileHistory.vue";
+import Dialog from "@/components/common/ProjectDialog.vue";
+import { DialogContent, DialogTitle } from "@/components/ui/dialog";
+import GitFileActions from "@/components/git/GitFileActions.vue";
+import GitIntegrationBar from "@/components/files/GitIntegrationBar.vue";
+import GitLayerDiff from "@/components/files/GitLayerDiff.vue";
+import { useGitFiles } from "@/composables/files/useGitFiles";
+import type { GitLayer } from "@/lib/git-file-state";
 import CodeViewer from "@/components/files/CodeViewer.vue";
 import FindBar from "@/components/files/FindBar.vue";
 import ProjectFilesSidebar from "@/components/files/ProjectFilesSidebar.vue";
@@ -75,7 +86,59 @@ const active = useProjectPageActive(),
     visibleRows,
   } = useLazyProjectFiles({ rootPath, selected });
 
+const {
+    files: changes,
+    operation,
+    byPath,
+    refresh: refreshChanges,
+    schedule: scheduleChanges,
+    error: gitError,
+    loading: gitLoading,
+  } = useGitFiles(rootPath, active),
+  historyOpen = ref(false),
+  commitOpen = ref(false),
+  openingCommit = ref(false),
+  commitProject = ref<Project | null>(null),
+  gitLayer = ref<GitLayer | null>(null),
+  currentChange = computed(() => byPath.value.get(selected.value ?? ""));
+
+// 文件页也可直接提交。切到关联工作树时不要把它的 Git 状态写进主项目。
+async function openCommit() {
+  const current = project.value,
+    path = rootPath.value;
+  if (!current || !path || openingCommit.value) {
+    return;
+  }
+  openingCommit.value = true;
+  try {
+    const target = current.path === path ? current : { ...current, path, git: null };
+    await store.refreshGitStatus(target, { force: true, recheck: true });
+    if (active.value && rootPath.value === path) {
+      commitProject.value = target;
+      commitOpen.value = true;
+    }
+  } catch (e) {
+    toast.error(String(e));
+  } finally {
+    openingCommit.value = false;
+  }
+}
+function selectPreview(path: string, layer: GitLayer | null = null) {
+  selected.value = path;
+  gitLayer.value = layer;
+}
+watch(currentChange, (file) => {
+  if (gitLayer.value && (!file?.[gitLayer.value] || file.conflicted)) {
+    gitLayer.value = null;
+  }
+});
+function afterGitWrite() {
+  void refreshChanges();
+  previewRevision.value++;
+  refreshDirs(null);
+}
 async function openFileFromSearch(path: string) {
+  gitLayer.value = null;
   selected.value = path;
   leftView.value = "tree";
   await revealPath(path);
@@ -96,6 +159,10 @@ let previewSeq = 0;
 // 序号递增作废旧根的在途读取,防止其内容回填到新工作区视图
 watch(rootPath, () => {
   selected.value = null;
+  historyOpen.value = false;
+  commitOpen.value = false;
+  commitProject.value = null;
+  gitLayer.value = null;
   previewSeq++;
 });
 
@@ -182,7 +249,10 @@ const mdMode = ref<"rendered" | "source">("rendered"),
   codeWrap = useLocalStorage("repomeow:files-code-wrap", false),
   /** 是否以代码视图展示(Markdown 渲染模式下不显示代码) */
   codeVisible = computed(
-    () => previewText.value !== null && !(isMarkdown.value && mdMode.value === "rendered"),
+    () =>
+      !gitLayer.value &&
+      previewText.value !== null &&
+      !(isMarkdown.value && mdMode.value === "rendered"),
   );
 
 // ── 在编辑器中打开当前文件(用设置里的默认打开方式,与提交详情面板同一逻辑) ──
@@ -214,7 +284,12 @@ const mdRenderable = computed(
   codeViewer = ref<InstanceType<typeof CodeViewer> | null>(null),
   findBarRef = ref<InstanceType<typeof FindBar> | null>(null),
   sidebarRef = ref<InstanceType<typeof ProjectFilesSidebar> | null>(null),
-  leftView = ref<"tree" | "search">("tree");
+  leftView = ref<"tree" | "search" | "git">("tree");
+watch(changes, (files) => {
+  if (!files && leftView.value === "git") {
+    leftView.value = "tree";
+  }
+});
 
 // ── 文件树变更监听:后端递归 notify + 去抖,事件驱动增量刷新(不轮询) ──────────
 let watchedRoot: string | null = null;
@@ -275,6 +350,9 @@ onMounted(async () => {
       if (toForwardSlash(payload.root) !== toForwardSlash(rootPath.value)) {
         return;
       }
+      if (active.value && changes.value !== null) {
+        scheduleChanges();
+      }
       if (payload.paths.length === 0) {
         // 大规模变更/事件丢失:全量刷新并复核选中文件
         refreshDirs(null);
@@ -295,7 +373,9 @@ onMounted(async () => {
         refreshDescendants("");
       }
       const sel = selected.value;
-      if (sel && payload.paths.some((p) => sel === p || sel.startsWith(`${p}/`))) {
+      if (sel && payload.paths.includes(sel) && active.value) {
+        previewRevision.value++;
+      } else if (sel && payload.paths.some((p) => sel.startsWith(`${p}/`))) {
         void verifySelectedExists(sel);
       }
     },
@@ -327,6 +407,7 @@ const {
   pendingJump = ref<{ path: string; line: number; query: FindQuery } | null>(null);
 
 function onSearchOpen(path: string, line: number, query: FindQuery) {
+  gitLayer.value = null;
   selected.value = path;
   // 渲染态(Markdown/SVG)没有代码视图,强制源码模式保证可定位
   if (MD_EXTS.has(extOf(path))) {
@@ -493,10 +574,36 @@ onCliDataChanged(["file"], async () => {
       <span class="min-w-0 flex-1 truncate text-sm font-medium" :title="rootPath">
         {{ project.name }}
       </span>
+      <Button
+        v-if="changes?.length && !operation"
+        size="sm"
+        variant="outline"
+        :disabled="openingCommit || changes.some((file) => file.conflicted)"
+        @click="openCommit"
+        ><GitCommitHorizontal class="size-3.5" />{{ t("git.actions.commit") }} ({{
+          changes.length
+        }})</Button
+      >
     </header>
+    <CommitDialog v-if="commitProject" :project="commitProject" v-model:open="commitOpen" />
+    <Dialog v-if="selected" v-model:open="historyOpen">
+      <DialogContent class="flex h-[88vh] w-[94vw] flex-col p-3 pt-9 sm:max-w-[94vw]">
+        <DialogTitle class="sr-only">{{ t("gitFiles.history") }}</DialogTitle>
+        <GitFileHistory :root="rootPath" :file-path="selected" @changed="afterGitWrite" />
+      </DialogContent>
+    </Dialog>
 
+    <GitIntegrationBar
+      v-if="operation"
+      :key="rootPath + operation"
+      :root="rootPath"
+      :operation="operation"
+      :conflicts="changes?.filter((f) => f.conflicted).length ?? 0"
+      @changed="afterGitWrite"
+      @show="leftView = 'git'"
+    />
     <div class="flex min-h-0 flex-1">
-      <!-- 左侧:文件树 / 全文搜索双视图 -->
+      <!-- 左侧:文件树 / 全文搜索 / Git 变动 -->
       <div
         class="flex h-full min-h-0 shrink-0 flex-col border-r"
         :style="{ width: `${treeWidth}px` }"
@@ -504,6 +611,14 @@ onCliDataChanged(["file"], async () => {
         <ProjectFilesSidebar
           ref="sidebarRef"
           v-model:view="leftView"
+          :changes="changes"
+          :by-path="byPath"
+          :git-loading="gitLoading"
+          :git-error="gitError"
+          :layer="gitLayer"
+          @git-changed="afterGitWrite"
+          @git-select="selectPreview"
+          @git-refresh="refreshChanges"
           :empty="rootEmpty"
           :error="listError"
           :loading="listLoading"
@@ -512,7 +627,7 @@ onCliDataChanged(["file"], async () => {
           :selected="selected"
           @open="onSearchOpen"
           @open-file="openFileFromSearch"
-          @select="(path) => (selected = path)"
+          @select="selectPreview"
           @toggle="toggleFolder"
         />
       </div>
@@ -532,7 +647,50 @@ onCliDataChanged(["file"], async () => {
           >
             {{ selected ?? t("files.selectHint") }}
           </span>
-          <div v-if="isMarkdown && previewText !== null" class="flex shrink-0 items-center gap-1">
+          <div
+            v-if="currentChange && !currentChange.conflicted"
+            class="flex shrink-0 items-center gap-1"
+          >
+            <Button v-if="gitLayer" size="xs" variant="ghost" @click="gitLayer = null">{{
+              t("gitFiles.preview")
+            }}</Button>
+            <Button
+              v-if="currentChange.index"
+              size="xs"
+              :variant="gitLayer === 'index' ? 'secondary' : 'ghost'"
+              @click="gitLayer = 'index'"
+              >{{ t("gitFiles.index") }}</Button
+            >
+            <Button
+              v-if="currentChange.worktree"
+              size="xs"
+              :variant="gitLayer === 'worktree' ? 'secondary' : 'ghost'"
+              @click="gitLayer = 'worktree'"
+              >{{
+                t(currentChange.worktree === "?" ? "gitFiles.untracked" : "gitFiles.worktree")
+              }}</Button
+            >
+          </div>
+          <Button
+            v-if="changes && selected"
+            size="icon"
+            class="size-7 shrink-0"
+            variant="ghost"
+            :title="t('gitFiles.history')"
+            :aria-label="t('gitFiles.history')"
+            @click="historyOpen = true"
+            ><History class="size-4"
+          /></Button>
+          <GitFileActions
+            v-if="currentChange"
+            :root="rootPath"
+            :file="currentChange"
+            @changed="afterGitWrite"
+          />
+          <div
+            v-if="!gitLayer && isMarkdown && previewText !== null"
+            class="flex shrink-0 items-center gap-1"
+          >
             <Button
               variant="ghost"
               size="icon"
@@ -554,7 +712,7 @@ onCliDataChanged(["file"], async () => {
               <Code class="h-3.5 w-3.5" />
             </Button>
           </div>
-          <div v-if="isSvg" class="flex shrink-0 items-center gap-1">
+          <div v-if="!gitLayer && isSvg" class="flex shrink-0 items-center gap-1">
             <Button
               variant="ghost"
               size="icon"
@@ -600,7 +758,7 @@ onCliDataChanged(["file"], async () => {
         </div>
 
         <div
-          v-if="previewTruncated"
+          v-if="!gitLayer && previewTruncated"
           class="shrink-0 border-b bg-muted/50 px-3 py-1.5 text-xs text-muted-foreground"
         >
           {{ t("files.truncated") }}
@@ -622,7 +780,13 @@ onCliDataChanged(["file"], async () => {
         />
 
         <!-- 非代码分支(空态/错误/二进制/图片/MD 渲染):原生双向滚动容器 -->
-        <div v-if="!codeVisible" :key="selected ?? ''" class="min-h-0 flex-1 overflow-auto">
+        <GitLayerDiff
+          v-if="gitLayer && currentChange"
+          :root="rootPath"
+          :file="currentChange"
+          :layer="gitLayer"
+        />
+        <div v-else-if="!codeVisible" :key="selected ?? ''" class="min-h-0 flex-1 overflow-auto">
           <div
             v-if="!selected"
             class="flex h-full flex-col items-center justify-center gap-2 p-10 text-muted-foreground"
