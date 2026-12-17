@@ -15,8 +15,10 @@ use crate::error::{AppError, AppResult, ErrorCode};
 mod deployment;
 mod deployment_io;
 mod deployment_mcp;
+mod global;
 mod mcp_formats;
 pub use deployment::*;
+pub use global::*;
 #[cfg(test)]
 mod tests;
 

@@ -457,6 +457,8 @@ pub fn run() {
             commands::ai::ai_cc_switch_providers,
             commands::ai::scan_project_ai_assets,
             commands::ai::project_ai_targets,
+            commands::ai::global_ai_resources,
+            commands::ai::global_ai_assign,
             commands::ai::project_ai_resources,
             commands::ai::project_ai_add,
             commands::ai::project_ai_assign,

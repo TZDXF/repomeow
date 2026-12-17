@@ -52,9 +52,14 @@ import {
   type ResourceSkillImportOutcome,
 } from "@/lib/resource-library";
 import ResourceSkillGroupsDialog from "./ResourceSkillGroupsDialog.vue";
+import ResourceGlobalAgents from "./ResourceGlobalAgents.vue";
+import { useGlobalResources } from "@/composables/use-global-resources";
+import { useSettingsStore } from "@/stores/settings";
 
 const { t, te } = useI18n(),
   router = useRouter(),
+  settings = useSettingsStore(),
+  global = useGlobalResources("skills"),
   loading = ref(true),
   groups = ref<ResourceSkillGroup[]>([]),
   skills = ref<ResourceSkill[]>([]),
@@ -263,7 +268,10 @@ async function load() {
 
 // 本页固定在 KeepAlive 内:onActivated 首次挂载与每次切回都会触发,
 // 从市场标签页安装技能后切回即可看到新技能(KeepAlive 不会重跑 onMounted)
-onActivated(load);
+onActivated(() => {
+  void load();
+  void global.load();
+});
 
 /** 导入结果外显:成功条数 + 逐条跳过原因;返回是否导入了至少一个技能 */
 function announce(outcome: ResourceSkillImportOutcome): boolean {
@@ -363,6 +371,9 @@ async function confirmDelete() {
     return;
   }
   try {
+    if (!(await global.remove(skill.id, skill.name))) {
+      return;
+    }
     await deleteResourceSkill(skill.id);
     skills.value = skills.value.filter((s) => s.id !== skill.id);
     toast.success(t("settings.resources.skills.deleted"));
@@ -621,6 +632,16 @@ async function confirmDelete() {
             </Button>
           </div>
         </div>
+        <ResourceGlobalAgents
+          kind="skills"
+          :resource-id="skill.id"
+          :resource-name="skill.name"
+          :targets="global.snapshot.value?.targets ?? []"
+          :deployments="global.snapshot.value?.deployments ?? []"
+          :hidden-agents="settings.hiddenResourceAgents"
+          :busy="global.busy.value"
+          @toggle="(agent, force) => global.toggle(skill.id, skill.name, agent, force)"
+        />
       </div>
     </div>
     <p

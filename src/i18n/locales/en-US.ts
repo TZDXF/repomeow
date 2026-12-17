@@ -2538,7 +2538,7 @@ export default {
         delete: "Delete",
         deleted: "Skill deleted.",
         deleteConfirm:
-          'Delete skill "{name}"? Its folder and SKILL.md will be removed permanently.',
+          'Delete skill "{name}"? Its folder and global agent configurations will be removed; project deployments are kept.',
         groups: {
           title: "Skill groups",
           description:
@@ -2652,7 +2652,8 @@ export default {
         create: "New server",
         empty: 'No MCP servers yet. Click "New server" to add one.',
         deleted: "MCP server deleted.",
-        deleteConfirm: 'Delete MCP server "{name}"?',
+        deleteConfirm:
+          'Delete MCP server "{name}"? Its global agent configurations will also be disabled; project deployments are kept.',
         transports: {
           stdio: "stdio",
           http: "HTTP",
@@ -2711,6 +2712,20 @@ export default {
           skipUnsupported:
             '"{name}" uses an unsupported transport (stdio / HTTP / SSE only) and was skipped.',
         },
+      },
+      global: {
+        label: "Global",
+        toggle: "Toggle the global configuration of {name} for {agent}",
+        enabled: "Enabled {name} for {agent}",
+        synchronized: "Synchronized {name} to {agent}",
+        disabled: "Disabled {name} for {agent}",
+        failed: "Failed to sync {name} to {agent}: {error}",
+        repairTitle: "Overwrite global configuration",
+        repairDescription:
+          "{name} was changed locally in {agent} or has an update. Continue to overwrite only this resource with the current library version. Other agents are unaffected.",
+        repairConfirm: "Overwrite from library",
+        removeFailed:
+          "Cannot delete {name}: resolve locally modified global configurations first. {error}",
       },
       backup: {
         title: "Backup sync",

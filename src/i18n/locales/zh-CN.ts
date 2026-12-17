@@ -2410,7 +2410,8 @@ export default {
         preview: "点击预览技能",
         delete: "删除",
         deleted: "技能已删除",
-        deleteConfirm: "确定删除技能「{name}」吗?技能目录与 SKILL.md 将一并删除,不可恢复。",
+        deleteConfirm:
+          "确定删除技能「{name}」吗?技能目录与全局智能体配置将一并删除;项目内已部署的配置保留。",
         groups: {
           title: "技能分组",
           description: "创建、重命名、删除分组并调整顺序,可选填描述;技能可归属多个分组",
@@ -2519,7 +2520,8 @@ export default {
         create: "新建服务器",
         empty: "还没有 MCP 服务器,点击「新建服务器」添加",
         deleted: "MCP 服务器已删除",
-        deleteConfirm: "确定删除 MCP 服务器「{name}」吗?",
+        deleteConfirm:
+          "确定删除 MCP 服务器「{name}」吗?对应的全局智能体配置也会一并停用;项目内已部署的配置保留。",
         transports: {
           stdio: "stdio",
           http: "HTTP",
@@ -2577,6 +2579,19 @@ export default {
           skipInvalid: "「{name}」定义无效(缺少 command 或 url),已跳过",
           skipUnsupported: "「{name}」的传输类型不支持(仅支持 stdio / HTTP / SSE),已跳过",
         },
+      },
+      global: {
+        label: "全局",
+        toggle: "切换 {name} 在 {agent} 中的全局配置",
+        enabled: "已将「{name}」配置到 {agent}",
+        synchronized: "已将「{name}」同步到 {agent}",
+        disabled: "已从 {agent} 停用「{name}」",
+        failed: "同步「{name}」到 {agent} 失败:{error}",
+        repairTitle: "覆盖全局配置",
+        repairDescription:
+          "「{name}」在 {agent} 中存在手动修改或版本更新。继续将以资源库当前版本覆盖对应内容,该操作不会影响其他智能体。",
+        repairConfirm: "以资源库为准覆盖",
+        removeFailed: "无法删除「{name}」:请先处理有手工修改的全局配置。{error}",
       },
       backup: {
         title: "备份同步",
