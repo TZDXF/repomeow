@@ -190,14 +190,13 @@ describe("resourceSelectable / visibleResourceAgents", () => {
     ).toBe(true);
   });
 
-  it("隐藏 Agent 不展示,但已部署该资源的隐藏 Agent 仍可见;mcp 过滤未接入目标", () => {
+  it("隐藏 Agent 即使已部署也不展示;mcp 保留未隐藏但已部署的不支持目标", () => {
     const records = [deployment({ resourceId: "a", agentId: "codex" })];
     expect(visibleResourceAgents(targets, "skills", [], ["claude"]).map((a) => a.id)).toEqual([
       "codex",
     ]);
     expect(visibleResourceAgents(targets, "skills", records, ["codex"]).map((a) => a.id)).toEqual([
       "claude",
-      "codex",
     ]);
     // mcp:codex 无 mcpPath 且无部署记录 → 不可见
     expect(visibleResourceAgents(targets, "mcp", [], []).map((a) => a.id)).toEqual(["claude"]);

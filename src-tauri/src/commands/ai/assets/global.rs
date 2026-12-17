@@ -98,6 +98,13 @@ static TARGETS: &[GlobalTarget] = &[
         mcp: mcp(".kimi/config.toml", "codex", "mcp_servers", "kimi"),
     },
     GlobalTarget {
+        id: "dsh",
+        name: "DeepSeek Harness",
+        skill_path: ".dsh/skills",
+        // 经 dsh --patch ~/.dsh/mcp.cordis.yml 加载的用户级 Cordis overlay。
+        mcp: mcp(".dsh/mcp.cordis.yml", "dsh", "", "dsh"),
+    },
+    GlobalTarget {
         id: "minimax",
         name: "MiniMax Code",
         skill_path: ".minimax/skills",
@@ -610,6 +617,11 @@ mod tests {
             target("copilot").unwrap().mcp.as_ref().unwrap().path,
             ".copilot/mcp-config.json"
         );
+        assert_eq!(target("dsh").unwrap().skill_path, ".dsh/skills");
+        assert_eq!(
+            target("dsh").unwrap().mcp.as_ref().unwrap().path,
+            ".dsh/mcp.cordis.yml"
+        );
         assert_eq!(target("pi").unwrap().skill_path, ".pi/agent/skills");
     }
     #[test]
@@ -709,5 +721,45 @@ mod tests {
             serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
         assert!(config["mcpServers"].get("docs").is_none());
         assert_eq!(config["mcpServers"]["keep"]["command"], "keep");
+    }
+
+    #[test]
+    fn dsh_mcp_deploys_to_user_cordis_overlay() {
+        let dir = test_dir();
+        let home = dir.as_path().join("home");
+        fs::create_dir(&home).unwrap();
+        let library = Library::new(dir.as_path().join("library"));
+        library.ensure().unwrap();
+        library.write_plain_json(FILE_MCP, &serde_json::json!([{"id": "mcp-1", "name": "docs", "transport": "stdio", "command": "npx", "args": ["-y", "docs-mcp"], "env": {}, "headers": {}, "enabled": true, "createdAt": 0, "updatedAt": 0}])).unwrap();
+        let path = state_path(&library);
+        let mut state = read_state(&path, &home).unwrap();
+
+        let snapshot = snapshot(&library, &home, "mcp").unwrap();
+        let dsh = snapshot
+            .targets
+            .iter()
+            .find(|target| target.id == "dsh")
+            .unwrap();
+        assert_eq!(dsh.skill_path, "~/.dsh/skills");
+        assert_eq!(dsh.mcp_path, "~/.dsh/mcp.cordis.yml");
+
+        apply_one(
+            &library, &home, &path, &mut state, "mcp", "dsh", "mcp-1", true, false,
+        )
+        .unwrap();
+        let target = mcp_target(target("dsh").unwrap()).unwrap();
+        let doc = McpDocument::read(&home, target).unwrap();
+        let entry = doc.entry(target, "docs").unwrap().unwrap();
+        assert_eq!(entry["serverName"], "docs");
+        assert_eq!(entry["command"], "npx");
+        assert_eq!(status(&library, &home, &state.deployments[0]), "configured");
+
+        apply_one(
+            &library, &home, &path, &mut state, "mcp", "dsh", "mcp-1", false, false,
+        )
+        .unwrap();
+        let doc = McpDocument::read(&home, target).unwrap();
+        assert!(doc.entry(target, "docs").unwrap().is_none());
+        assert!(state.deployments.is_empty());
     }
 }

@@ -12,7 +12,8 @@ import {
   type ResourceMcpServer,
 } from "@/lib/resource-library";
 import ResourceMcpEditDialog from "./ResourceMcpEditDialog.vue";
-import ResourceGlobalAgents from "./ResourceGlobalAgents.vue";
+import ResourceAgentBadges from "./ResourceAgentBadges.vue";
+import ResourceAgentAssignDialog from "./ResourceAgentAssignDialog.vue";
 import { useGlobalResources } from "@/composables/use-global-resources";
 import { useSettingsStore } from "@/stores/settings";
 
@@ -24,6 +25,8 @@ const { t } = useI18n(),
   editDialogOpen = ref(false),
   /** null = 新建;非 null = 编辑该服务器 */
   editingServer = ref<ResourceMcpServer | null>(null),
+  assigningServer = ref<ResourceMcpServer | null>(null),
+  assignDialogOpen = ref(false),
   pendingDelete = ref<ResourceMcpServer | null>(null),
   deleteConfirmOpen = computed({
     get: () => pendingDelete.value !== null,
@@ -71,13 +74,31 @@ function askDelete(server: ResourceMcpServer) {
   pendingDelete.value = server;
 }
 
+function openAssign(server: ResourceMcpServer) {
+  assigningServer.value = server;
+  assignDialogOpen.value = true;
+}
+
+async function assignAgents(agentIds: string[]) {
+  const server = assigningServer.value;
+  if (!server || !global.snapshot.value) {
+    return;
+  }
+  const agents = global.snapshot.value.targets.filter((target) => agentIds.includes(target.id));
+  if (await global.add(server.id, server.name, agents)) {
+    assignDialogOpen.value = false;
+  }
+}
+
 async function confirmDelete() {
   const server = pendingDelete.value;
   if (!server) {
     return;
   }
   try {
-    if (!(await global.remove(server.id, server.name))) {return;}
+    if (!(await global.remove(server.id, server.name))) {
+      return;
+    }
     await deleteResourceMcpServer(server.id);
     servers.value = servers.value.filter((s) => s.id !== server.id);
     toast.success(t("settings.resources.mcp.deleted"));
@@ -147,15 +168,15 @@ async function confirmDelete() {
             </Button>
           </span>
         </div>
-        <ResourceGlobalAgents
-          kind="mcp"
+        <ResourceAgentBadges
           :resource-id="server.id"
           :resource-name="server.name"
           :targets="global.snapshot.value?.targets ?? []"
           :deployments="global.snapshot.value?.deployments ?? []"
           :hidden-agents="settings.hiddenResourceAgents"
+          :agent-order="settings.resourceAgentOrder"
           :busy="global.busy.value"
-          @toggle="(agent, force) => global.toggle(server.id, server.name, agent, force)"
+          @add="openAssign(server)"
         />
       </div>
     </div>
@@ -167,6 +188,21 @@ async function confirmDelete() {
     </p>
 
     <ResourceMcpEditDialog v-model:open="editDialogOpen" :server="editingServer" @saved="load" />
+    <ResourceAgentAssignDialog
+      v-model:open="assignDialogOpen"
+      kind="mcp"
+      :resource-name="assigningServer?.name ?? ''"
+      :targets="global.snapshot.value?.targets ?? []"
+      :deployments="
+        global.snapshot.value?.deployments.filter(
+          (item) => item.resourceId === assigningServer?.id,
+        ) ?? []
+      "
+      :hidden-agents="settings.hiddenResourceAgents"
+      :agent-order="settings.resourceAgentOrder"
+      :saving="global.busy.value !== null"
+      @save="assignAgents"
+    />
     <ConfirmDialog
       v-model:open="deleteConfirmOpen"
       :title="t('common.delete')"
