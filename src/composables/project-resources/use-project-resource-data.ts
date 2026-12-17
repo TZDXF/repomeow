@@ -112,7 +112,7 @@ export function resourceSelectable(
   return resourceSupported(resource, agent) || !!findDeployment(records, agent.id);
 }
 
-/** 可见 Agent:设置页未隐藏的目标 + 虽隐藏但已部署该资源的 Agent(允许解除配置)。 */
+/** 可见 Agent:统一服从设置页显隐;未隐藏但已部署的不支持目标仍保留,允许解除配置。 */
 export function visibleResourceAgents(
   targets: ProjectAiTarget[],
   kind: ProjectResourceKind,
@@ -121,8 +121,8 @@ export function visibleResourceAgents(
 ): ProjectAiTarget[] {
   return targets.filter(
     (a) =>
-      ((kind === "skills" || !!a.mcpPath) && !hiddenAgents.includes(a.id)) ||
-      findDeployment(records, a.id),
+      (kind === "skills" || !!a.mcpPath || !!findDeployment(records, a.id)) &&
+      !hiddenAgents.includes(a.id),
   );
 }
 

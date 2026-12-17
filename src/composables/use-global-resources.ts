@@ -84,6 +84,106 @@ export function useGlobalResources(kind: ProjectResourceKind) {
       await load();
     }
   }
+  /** 将单个库资源添加到多个 Agent；已有部署保持不变。 */
+  async function add(resourceId: string, resourceName: string, agents: GlobalResourceTarget[]) {
+    if (!snapshot.value || busy.value || !agents.length) {
+      return false;
+    }
+    busy.value = resourceId;
+    try {
+      const current = snapshot.value.deployments
+        .filter((item) => item.resourceId === resourceId)
+        .map((item) => item.agentId);
+      const result = await assignGlobalResource({
+        kind,
+        resourceId,
+        agentIds: [...new Set([...current, ...agents.map((agent) => agent.id)])],
+        expectedRevision: snapshot.value.revision,
+      });
+      if (result.failures.length) {
+        const failure = result.failures[0];
+        const agent = agents.find((item) => item.id === failure.agentId);
+        toast.error(
+          t("settings.resources.global.failed", {
+            name: resourceName,
+            agent: agent?.name ?? failure.agentId,
+            error: failure.message,
+          }),
+        );
+        return false;
+      }
+      toast.success(
+        t("settings.resources.global.added", { name: resourceName, count: agents.length }),
+      );
+      return true;
+    } catch (error) {
+      toast.error(String(error));
+      return false;
+    } finally {
+      busy.value = null;
+      await load();
+    }
+  }
+  /** 在工具资源页把多个库资源加入同一个 Agent,逐项应用并汇总结果。 */
+  async function addToAgent(
+    agent: GlobalResourceTarget,
+    resources: { id: string; name: string }[],
+  ): Promise<number> {
+    if (!snapshot.value || busy.value || !resources.length) {
+      return 0;
+    }
+    busy.value = agent.id;
+    let applied = 0,
+      failedResource = "",
+      firstError = "";
+    try {
+      for (const resource of resources) {
+        if (!snapshot.value) {
+          break;
+        }
+        try {
+          const current = snapshot.value.deployments
+            .filter((item) => item.resourceId === resource.id)
+            .map((item) => item.agentId);
+          const result = await assignGlobalResource({
+            kind,
+            resourceId: resource.id,
+            agentIds: [...new Set([...current, agent.id])],
+            expectedRevision: snapshot.value.revision,
+          });
+          if (result.failures.length) {
+            failedResource ||= resource.name;
+            firstError ||= result.failures[0].message;
+          } else {
+            applied += 1;
+          }
+        } catch (error) {
+          failedResource ||= resource.name;
+          firstError ||= String(error);
+        }
+        // 每次写入都会推进共享部署清单 revision,下一项必须使用最新快照。
+        await load();
+      }
+      if (applied) {
+        toast.success(
+          t("settings.resources.global.addedToAgent", { count: applied, agent: agent.name }),
+        );
+      }
+      if (firstError) {
+        toast.error(
+          t("settings.resources.global.failed", {
+            name: failedResource,
+            agent: agent.name,
+            error: firstError,
+          }),
+        );
+      }
+      return applied;
+    } finally {
+      busy.value = null;
+      await load();
+    }
+  }
   /** 删除库条目前先撤销全部全局部署；任何 Agent 有手工修改都保留库条目供用户处理。 */
   async function remove(resourceId: string, resourceName: string): Promise<boolean> {
     if (!snapshot.value || busy.value) {
@@ -115,5 +215,5 @@ export function useGlobalResources(kind: ProjectResourceKind) {
       await load();
     }
   }
-  return { snapshot, loading, busy, load, toggle, remove };
+  return { snapshot, loading, busy, load, add, addToAgent, toggle, remove };
 }
