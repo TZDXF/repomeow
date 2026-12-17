@@ -2,7 +2,6 @@
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import {
-  CodeXml,
   FolderOpen,
   Terminal,
   GitBranch,
@@ -33,7 +32,6 @@ const { t } = useI18n(),
   }>(),
   { results, openExternal, now } = props.library,
   shortcuts = [
-    ["default", CodeXml],
     ["terminal", Terminal],
     ["explorer", FolderOpen],
   ] as const;
