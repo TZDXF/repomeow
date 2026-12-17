@@ -52,7 +52,8 @@ import {
   type ResourceSkillImportOutcome,
 } from "@/lib/resource-library";
 import ResourceSkillGroupsDialog from "./ResourceSkillGroupsDialog.vue";
-import ResourceGlobalAgents from "./ResourceGlobalAgents.vue";
+import ResourceAgentBadges from "./ResourceAgentBadges.vue";
+import ResourceAgentAssignDialog from "./ResourceAgentAssignDialog.vue";
 import { useGlobalResources } from "@/composables/use-global-resources";
 import { useSettingsStore } from "@/stores/settings";
 
@@ -69,6 +70,8 @@ const { t, te } = useI18n(),
   activeSourceId = ref<string | null>(null),
   groupsDialogOpen = ref(false),
   pendingDelete = ref<ResourceSkill | null>(null),
+  assigningSkill = ref<ResourceSkill | null>(null),
+  assignDialogOpen = ref(false),
   importing = ref(false),
   urlDialogOpen = ref(false),
   urlInput = ref(""),
@@ -360,6 +363,22 @@ async function confirmImportUrl() {
   }
 }
 
+function openAssign(skill: ResourceSkill) {
+  assigningSkill.value = skill;
+  assignDialogOpen.value = true;
+}
+
+async function assignAgents(agentIds: string[]) {
+  const skill = assigningSkill.value;
+  if (!skill || !global.snapshot.value) {
+    return;
+  }
+  const agents = global.snapshot.value.targets.filter((target) => agentIds.includes(target.id));
+  if (await global.add(skill.id, skill.name, agents)) {
+    assignDialogOpen.value = false;
+  }
+}
+
 /** 卡片点击 → 独立技能预览页(token 占用 / 翻译 / 安全扫描) */
 function openPreview(skill: ResourceSkill) {
   void router.push({ name: "resource-skill", params: { id: skill.id } });
@@ -632,15 +651,15 @@ async function confirmDelete() {
             </Button>
           </div>
         </div>
-        <ResourceGlobalAgents
-          kind="skills"
+        <ResourceAgentBadges
           :resource-id="skill.id"
           :resource-name="skill.name"
           :targets="global.snapshot.value?.targets ?? []"
           :deployments="global.snapshot.value?.deployments ?? []"
           :hidden-agents="settings.hiddenResourceAgents"
+          :agent-order="settings.resourceAgentOrder"
           :busy="global.busy.value"
-          @toggle="(agent, force) => global.toggle(skill.id, skill.name, agent, force)"
+          @add="openAssign(skill)"
         />
       </div>
     </div>
@@ -655,6 +674,21 @@ async function confirmDelete() {
       }}
     </p>
 
+    <ResourceAgentAssignDialog
+      v-model:open="assignDialogOpen"
+      kind="skills"
+      :resource-name="assigningSkill?.name ?? ''"
+      :targets="global.snapshot.value?.targets ?? []"
+      :deployments="
+        global.snapshot.value?.deployments.filter(
+          (item) => item.resourceId === assigningSkill?.id,
+        ) ?? []
+      "
+      :hidden-agents="settings.hiddenResourceAgents"
+      :agent-order="settings.resourceAgentOrder"
+      :saving="global.busy.value !== null"
+      @save="assignAgents"
+    />
     <ResourceSkillGroupsDialog
       v-model:open="groupsDialogOpen"
       :groups="groups"

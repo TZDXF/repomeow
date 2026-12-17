@@ -2713,8 +2713,39 @@ export default {
             '"{name}" uses an unsupported transport (stdio / HTTP / SSE only) and was skipped.',
         },
       },
+      agents: {
+        description:
+          "Drag to reorder agents and control visibility on the left; manage the selected agent's Skills and MCP servers on the right. Turning an agent off never removes resources or changes Wiki ACP agents.",
+        dragHint:
+          "Drag the handles to reorder agents. The order also applies to resource cards, add dialogs, and project resource lists.",
+        dragHandle: "Reorder {name}",
+        disabled: "This agent is turned off. Turn it on to view and manage its resources.",
+        unsupported:
+          "This agent does not yet support user-level Skills and MCP resource management.",
+        resourceCount: "Skills {skills} · MCP {mcp}",
+        empty: "No resources added",
+        remove: "Remove from this agent",
+        addTitle: "Add {kind} to {agent}",
+        addDescription:
+          "Choose resources from the library. Resources already added to this agent are hidden.",
+        search: "Search resource names or descriptions…",
+        noMatch: "No matching resources",
+        allAdded: "Every library resource has been added to this agent",
+        libraryEmpty:
+          "The library is empty. Add resources on the corresponding resource page first.",
+      },
       global: {
         label: "Global",
+        presentIn: "Available in",
+        add: "Add",
+        addTitle: 'Add "{name}" to agents',
+        addDescription:
+          "Choose agents for this resource. Agents that already have it are checked and will not be added again.",
+        alreadyAdded: "Added",
+        allAdded: "This resource has been added to every available agent",
+        addCount: "Add ({count})",
+        added: 'Added "{name}" to {count} agent(s)',
+        addedToAgent: "Added {count} resource(s) to {agent}",
         toggle: "Toggle the global configuration of {name} for {agent}",
         enabled: "Enabled {name} for {agent}",
         synchronized: "Synchronized {name} to {agent}",

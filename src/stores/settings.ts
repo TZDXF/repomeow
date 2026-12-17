@@ -85,8 +85,9 @@ export const useSettingsStore = defineStore("settings", () => {
      * (projects 表 wiki_auto_update)
      */
     wikiAutoUpdate = ref(false),
-    // 仅控制项目资源部署目标的显隐,不影响 ACP 或已落盘配置。
+    // 控制所有资源相关 Agent 列表的显隐与顺序,不影响 ACP 或已落盘配置。
     hiddenResourceAgents = ref<string[]>([]),
+    resourceAgentOrder = ref<string[]>([]),
     /** 关闭主窗口行为(默认最小化到托盘) */
     closeAction = ref<CloseAction>("tray"),
     /** 执行命令的终端(默认 cmd,仅 Windows 生效;内嵌终端共用同一 shell 选择) */
@@ -471,6 +472,12 @@ export const useSettingsStore = defineStore("settings", () => {
         ...new Set(hiddenAgents.filter((id): id is string => typeof id === "string")),
       ];
     }
+    const agentOrder = await fileStore.get<unknown>("resourceAgentOrder");
+    if (Array.isArray(agentOrder)) {
+      resourceAgentOrder.value = [
+        ...new Set(agentOrder.filter((id): id is string => typeof id === "string")),
+      ];
+    }
     const savedWikiAutoUpdate = await fileStore.get<string>("wikiAutoUpdate");
     if (savedWikiAutoUpdate === "true" || savedWikiAutoUpdate === "false") {
       wikiAutoUpdate.value = savedWikiAutoUpdate === "true";
@@ -687,6 +694,12 @@ export const useSettingsStore = defineStore("settings", () => {
     hiddenResourceAgents.value = next;
   }
 
+  async function setResourceAgentOrder(ids: string[]) {
+    const next = [...new Set(ids)];
+    await persist("resourceAgentOrder", next);
+    resourceAgentOrder.value = next;
+  }
+
   async function setCloseAction(value: CloseAction) {
     if (value !== "tray" && value !== "exit") {
       return;
@@ -839,7 +852,9 @@ export const useSettingsStore = defineStore("settings", () => {
     uiZoomPercent,
     wikiAutoUpdate,
     hiddenResourceAgents,
+    resourceAgentOrder,
     setHiddenResourceAgents,
+    setResourceAgentOrder,
     closeAction,
     terminal,
     macTerminal,

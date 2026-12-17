@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import Dialog from "@/components/common/ProjectDialog.vue";
-import { ref, watch } from "vue";
+import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { useRouter } from "vue-router";
 import { LoaderCircle, Package, Plug, Plus, Trash2 } from "@lucide/vue";
@@ -19,6 +19,7 @@ import {
   type ResourceChoice,
 } from "@/lib/project-ai-resources";
 import { joinPath } from "@/lib/path";
+import { sortResourceAgents } from "@/lib/resource-agents";
 import type { ProjectAiAssets } from "@/types";
 import {
   useProjectResourceData,
@@ -91,16 +92,23 @@ const props = defineProps<{
       kind: () => props.kind,
       targets: () => props.targets,
       data,
-      records,
+      records: visibleRecords,
       changed,
     }),
-  addOpen = ref(false);
+  addOpen = ref(false),
+  orderedTargets = computed(() => sortResourceAgents(props.targets, settings.resourceAgentOrder));
 watch(
   () => [props.projectPath, props.kind],
   () => {
     addOpen.value = false;
   },
 );
+
+function visibleRecords(resourceId: string) {
+  return records(resourceId).filter(
+    (record) => !settings.hiddenResourceAgents.includes(record.agentId),
+  );
+}
 
 /** 变更后不自行刷新:通知父组件先重扫 assets,再由 revision 驱动本区静默刷新,避免托管/非托管数据错位导致的闪烁。 */
 function changed() {
@@ -233,8 +241,8 @@ function previewUnmanaged(item: UnmanagedItem) {
           :key="resource.id"
           :resource="resource"
           :kind="kind"
-          :targets="targets"
-          :records="records(resource.id)"
+          :targets="orderedTargets"
+          :records="visibleRecords(resource.id)"
           :hidden-agents="settings.hiddenResourceAgents"
           :importing="importing"
           @preview="preview(resource)"
@@ -248,7 +256,7 @@ function previewUnmanaged(item: UnmanagedItem) {
           :key="item.key"
           :item="item"
           :kind="kind"
-          :targets="targets"
+          :targets="orderedTargets"
           :hidden-agents="settings.hiddenResourceAgents"
           :toggling="toggling"
           :importing="importing"
