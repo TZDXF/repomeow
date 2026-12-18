@@ -2,7 +2,11 @@
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { VueDraggable } from "vue-draggable-plus";
-import { Play, Plus, StarOff, Pencil, Terminal, Hammer, RotateCw, Square } from "@lucide/vue";
+import { Copy, Play, Plus, StarOff, Pencil, Terminal, Hammer, RotateCw, Square } from "@lucide/vue";
+import CommandEditor from "@/components/scripts/CommandEditor.vue";
+import { cmd } from "@/lib/tauri";
+import { copyToClipboard } from "@/lib/utils";
+import { useProjectOverviewStore } from "@/stores/project-overview";
 import Dialog from "@/components/common/ProjectDialog.vue";
 import AddCardDialog from "@/components/scripts/AddCardDialog.vue";
 import { toast } from "vue-sonner";
@@ -13,7 +17,7 @@ import { DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/compon
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useTerminalStore } from "@/stores/terminal";
-import { cardSessionId, cardIcon, orderCards } from "@/lib/command-cards";
+import { cardSessionId, cardIcon, orderCards, composeCommand } from "@/lib/command-cards";
 import { COMMAND_ICONS, commandIcon } from "@/lib/command-icons";
 import { usePinnedRunner } from "@/composables/usePinnedRunner";
 import { usePinsStore } from "@/stores/pins";
@@ -27,6 +31,7 @@ interface Appearance {
 const props = defineProps<{ project: Project }>(),
   { t } = useI18n(),
   pins = usePinsStore(),
+  overview = useProjectOverviewStore(),
   emit = defineEmits<{ selectTerminal: [id: number] }>(),
   terminal = useTerminalStore(),
   { runPinned, runCompose } = usePinnedRunner(props, (id) => emit("selectTerminal", id)),
@@ -42,6 +47,14 @@ const props = defineProps<{ project: Project }>(),
     },
   }),
   editing = ref<PinnedCommand>(),
+  draftCommand = ref(""),
+  saving = ref(false),
+  canSave = computed(
+    () =>
+      !saving.value &&
+      !!draft.value.name?.trim() &&
+      (editing.value?.kind !== "customCommand" || !!draftCommand.value.trim()),
+  ),
   draft = ref<Appearance>({}),
   addOpen = ref(false),
   opened = computed({
@@ -129,11 +142,12 @@ async function unpin(pin: PinnedCommand) {
 }
 function edit(p: PinnedCommand) {
   editing.value = p;
+  draftCommand.value = p.command;
   draft.value = { ...appearances.value.get(p.id) };
 }
 async function save() {
   const p = editing.value;
-  if (!p) {
+  if (!p || !canSave.value) {
     return;
   }
   const base = defaults(p),
@@ -144,16 +158,44 @@ async function save() {
       overrides[key] = value;
     }
   }
+  saving.value = true;
   try {
-    await pins.changeCard(
-      projectId,
-      Object.values(overrides).some(Boolean)
-        ? { action: "update", id: p.id, ...overrides }
-        : { action: "reset", id: p.id },
-    );
-    opened.value = false;
+    const command = draftCommand.value.trim();
+    if (p.kind === "customCommand" && command !== p.command) {
+      // 卡片外观可能覆盖了原始名称、描述和图标，保存命令时保留源记录的字段。
+      const { custom_commands } = await overview.refresh(projectId);
+      const source = custom_commands.find((item) => String(item.id) === p.target_key);
+      if (!source) {
+        toast.error(t("errors.command_not_found"));
+        return;
+      }
+      await cmd("update_custom_command", {
+        id: source.id,
+        name: source.name,
+        description: source.description,
+        icon: source.icon,
+        command,
+      });
+    }
+    if (
+      overrides.name !== (p.card_name ?? "") ||
+      overrides.description !== (p.card_description ?? "") ||
+      overrides.icon !== (p.card_icon ?? "")
+    ) {
+      await pins.changeCard(
+        projectId,
+        Object.values(overrides).some(Boolean)
+          ? { action: "update", id: p.id, ...overrides }
+          : { action: "reset", id: p.id },
+      );
+    }
+    if (editing.value === p) {
+      opened.value = false;
+    }
   } catch (error) {
     toast.error(String(error));
+  } finally {
+    saving.value = false;
   }
 }
 </script>
@@ -264,6 +306,10 @@ async function save() {
                 }}</ContextMenuItem
               >
             </template>
+            <ContextMenuItem
+              @select="copyToClipboard(compose(pin) ? composeCommand(pin, 'up -d') : pin.command)"
+              ><Copy class="size-4" />{{ t("scripts.item.copy") }}</ContextMenuItem
+            >
             <ContextMenuItem @select="edit(pin)"
               ><Pencil class="size-4" />{{ t("pins.edit") }}</ContextMenuItem
             >
@@ -286,13 +332,20 @@ async function save() {
       </button>
     </VueDraggable>
     <Dialog v-model:open="opened"
-      ><DialogContent
+      ><DialogContent class="max-h-[90vh] overflow-y-auto"
         ><DialogHeader
           ><DialogTitle>{{ t("pins.edit") }}</DialogTitle></DialogHeader
         >
         <label class="grid gap-2 text-sm"
           >{{ t("scripts.custom.nameLabel") }}<Input v-model="draft.name"
         /></label>
+        <div v-if="editing?.kind === 'customCommand'" class="grid min-w-0 gap-2 text-sm">
+          {{ t("scripts.custom.commandLabel") }}
+          <CommandEditor
+            v-model="draftCommand"
+            :placeholder="t('scripts.custom.commandPlaceholder')"
+          />
+        </div>
         <label class="grid gap-2 text-sm"
           >{{ t("scripts.custom.descriptionLabel") }}<Input v-model="draft.description"
         /></label>
@@ -321,9 +374,7 @@ async function save() {
             @click="editing && (draft = defaults(editing))"
             >{{ t("pins.reset") }}</Button
           ><Button variant="outline" @click="opened = false">{{ t("common.cancel") }}</Button
-          ><Button :disabled="!draft.name?.trim()" @click="save">{{
-            t("common.save")
-          }}</Button></DialogFooter
+          ><Button :disabled="!canSave" @click="save">{{ t("common.save") }}</Button></DialogFooter
         >
       </DialogContent></Dialog
     >
