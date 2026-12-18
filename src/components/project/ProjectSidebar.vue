@@ -196,58 +196,68 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
       </section>
       <section>
         <h3>
-          {{ t("workbench.groups")
-          }}<button class="tool" :title="t('workbench.new')" @click="editor = {}"><Plus /></button>
+          <button
+            type="button"
+            class="section-toggle"
+            :aria-expanded="bench.workspacesOpen"
+            @click="bench.workspacesOpen = !bench.workspacesOpen"
+          >
+            {{ t("workbench.groups") }}
+            <ChevronRight class="transition-transform" />
+          </button>
+          <button class="tool" :title="t('workbench.new')" @click="editor = {}"><Plus /></button>
         </h3>
-        <VueDraggable
-          v-model="sortableWorkspaces"
-          :animation="150"
-          :force-fallback="true"
-          :fallback-tolerance="5"
-          ghost-class="opacity-40"
-        >
+        <div v-show="bench.workspacesOpen">
+          <VueDraggable
+            v-model="sortableWorkspaces"
+            :animation="150"
+            :force-fallback="true"
+            :fallback-tolerance="5"
+            ghost-class="opacity-40"
+          >
+            <div
+              v-for="s in sortableWorkspaces"
+              :key="s.id"
+              class="sidebar-item sortable-item group"
+              @dragover.prevent="projectDragOver"
+              @dragleave="projectDragEnd"
+              @drop.prevent.stop="drop($event, s.id)"
+            >
+              <button
+                class="row"
+                :aria-pressed="bench.filters.scope === s.id"
+                :title="s.name"
+                @click="select(s.id)"
+              >
+                <Folder /><span>{{ s.name }}</span>
+              </button>
+              <button
+                class="tool"
+                :title="t('workbench.edit')"
+                @click="editor = { group: bench.groups.find((g) => g.id === s.id) }"
+              >
+                <Settings2 />
+              </button>
+              <small class="count">{{ s.ids.length }}</small>
+            </div>
+          </VueDraggable>
           <div
-            v-for="s in sortableWorkspaces"
-            :key="s.id"
-            class="sidebar-item sortable-item group"
+            v-if="ungrouped"
+            class="sidebar-item"
             @dragover.prevent="projectDragOver"
             @dragleave="projectDragEnd"
-            @drop.prevent.stop="drop($event, s.id)"
+            @drop.prevent.stop="drop($event, ungrouped.id)"
           >
             <button
               class="row"
-              :aria-pressed="bench.filters.scope === s.id"
-              :title="s.name"
-              @click="select(s.id)"
+              :aria-pressed="bench.filters.scope === ungrouped.id"
+              :title="ungrouped.name"
+              @click="select(ungrouped.id)"
             >
-              <Folder /><span>{{ s.name }}</span>
+              <Folder /><span>{{ ungrouped.name }}</span>
             </button>
-            <button
-              class="tool"
-              :title="t('workbench.edit')"
-              @click="editor = { group: bench.groups.find((g) => g.id === s.id) }"
-            >
-              <Settings2 />
-            </button>
-            <small class="count">{{ s.ids.length }}</small>
+            <small class="count">{{ ungrouped.ids.length }}</small>
           </div>
-        </VueDraggable>
-        <div
-          v-if="ungrouped"
-          class="sidebar-item"
-          @dragover.prevent="projectDragOver"
-          @dragleave="projectDragEnd"
-          @drop.prevent.stop="drop($event, ungrouped.id)"
-        >
-          <button
-            class="row"
-            :aria-pressed="bench.filters.scope === ungrouped.id"
-            :title="ungrouped.name"
-            @click="select(ungrouped.id)"
-          >
-            <Folder /><span>{{ ungrouped.name }}</span>
-          </button>
-          <small class="count">{{ ungrouped.ids.length }}</small>
         </div>
       </section>
       <details
@@ -305,59 +315,69 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
       </details>
       <section>
         <h3>
-          {{ t("projects.summary.tags")
-          }}<TagManager
+          <button
+            type="button"
+            class="section-toggle"
+            :aria-expanded="bench.tagsOpen"
+            @click="bench.tagsOpen = !bench.tagsOpen"
+          >
+            {{ t("projects.summary.tags") }}
+            <ChevronRight class="transition-transform" />
+          </button>
+          <TagManager
             ><button class="tool" :title="t('tags.picker.manage')"><Settings2 /></button
           ></TagManager>
         </h3>
-        <input
-          v-if="tagList.length > 8 || tagSearch"
-          v-model="tagSearch"
-          class="w-full rounded border bg-background px-2 py-1 text-xs"
-          :placeholder="t('projects.home.filterTags')"
-        />
-        <!-- WebView2 原生 HTML5 dragover/drop 偶发丢失，排序统一走 pointer fallback。
-             拖到项目的标签 id 与落点由 tag-dnd 的指针事件桥接，不依赖 DataTransfer。 -->
-        <VueDraggable
-          v-model="sortableTags"
-          :disabled="!!tagSearch.trim()"
-          :animation="150"
-          :force-fallback="true"
-          :fallback-on-body="true"
-          :fallback-tolerance="5"
-          ghost-class="opacity-40"
-          @start="startTagPointerDrag"
-          @end="endTagPointerDrag"
-        >
-          <div
-            v-for="tag in sortableTags"
-            :key="tag.id"
-            class="sidebar-item sortable-item group"
-            :data-tag-id="tag.id"
-            @dragover.prevent="projectDragOver"
-            @dragleave="projectDragEnd"
-            @drop.prevent="drop($event, undefined, tag.id)"
+        <div v-show="bench.tagsOpen">
+          <input
+            v-if="tagList.length > 8 || tagSearch"
+            v-model="tagSearch"
+            class="w-full rounded border bg-background px-2 py-1 text-xs"
+            :placeholder="t('projects.home.filterTags')"
+          />
+          <!-- WebView2 原生 HTML5 dragover/drop 偶发丢失，排序统一走 pointer fallback。
+               拖到项目的标签 id 与落点由 tag-dnd 的指针事件桥接，不依赖 DataTransfer。 -->
+          <VueDraggable
+            v-model="sortableTags"
+            :disabled="!!tagSearch.trim()"
+            :animation="150"
+            :force-fallback="true"
+            :fallback-on-body="true"
+            :fallback-tolerance="5"
+            ghost-class="opacity-40"
+            @start="startTagPointerDrag"
+            @end="endTagPointerDrag"
           >
-            <button
-              class="row"
-              :aria-pressed="bench.filters.tags.includes(tag.id)"
-              :title="t('workbench.dragTagToProject')"
-              @click="toggle(bench.filters.tags, tag.id)"
+            <div
+              v-for="tag in sortableTags"
+              :key="tag.id"
+              class="sidebar-item sortable-item group"
+              :data-tag-id="tag.id"
+              @dragover.prevent="projectDragOver"
+              @dragleave="projectDragEnd"
+              @drop.prevent="drop($event, undefined, tag.id)"
             >
-              <i class="size-2 shrink-0 rounded-full" :style="{ backgroundColor: tag.color }" />
-              <span>{{ tag.name }}</span>
-              <Check v-if="bench.filters.tags.includes(tag.id)" />
-            </button>
-            <small class="count">{{ tag.count }}</small>
-          </div>
-        </VueDraggable>
-        <button
-          v-if="tagList.length > 8 && !tagSearch"
-          class="row text-xs text-muted-foreground"
-          @click="showAllTags = !showAllTags"
-        >
-          {{ t(showAllTags ? "common.collapse" : "common.expand") }} ({{ tagList.length }})
-        </button>
+              <button
+                class="row"
+                :aria-pressed="bench.filters.tags.includes(tag.id)"
+                :title="t('workbench.dragTagToProject')"
+                @click="toggle(bench.filters.tags, tag.id)"
+              >
+                <i class="size-2 shrink-0 rounded-full" :style="{ backgroundColor: tag.color }" />
+                <span>{{ tag.name }}</span>
+                <Check v-if="bench.filters.tags.includes(tag.id)" />
+              </button>
+              <small class="count">{{ tag.count }}</small>
+            </div>
+          </VueDraggable>
+          <button
+            v-if="tagList.length > 8 && !tagSearch"
+            class="row text-xs text-muted-foreground"
+            @click="showAllTags = !showAllTags"
+          >
+            {{ t(showAllTags ? "common.collapse" : "common.expand") }} ({{ tagList.length }})
+          </button>
+        </div>
       </section>
       <section>
         <h3 :title="t('workbench.any')">{{ t("workbench.smart") }}</h3>
@@ -423,6 +443,10 @@ h3 {
 summary {
   @apply cursor-pointer;
 }
+.section-toggle {
+  @apply flex flex-1 cursor-pointer items-center justify-between rounded py-1 pr-2 hover:text-foreground;
+}
+.section-toggle[aria-expanded="true"] svg,
 .group\/directories[open] .summary-arrow {
   @apply rotate-90;
 }
