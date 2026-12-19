@@ -1,8 +1,6 @@
 import gitTagAdmin from "./git-tag-admin.en-US";
-import { gitIdentityEnUS } from "./git-identity";
 import gitCompare from "./git-compare.en-US";
 import branchAdmin from "./git-branch-admin.en-US";
-import { gitRemoteAdminEnUS } from "./git-remote-admin";
 // English (US) translations
 export default {
   app: {
@@ -787,7 +785,6 @@ export default {
     resumeHint:
       "Continue with the staged changes and the default Git commit message. Review the index first.",
     abortHint: "Aborting may discard edits made while resolving conflicts.",
-    lastCommit: "Manage last commit",
     changes: "Git changes",
     count: "Files: {count}",
     clean: "No pending changes",
@@ -812,8 +809,6 @@ export default {
   git: {
     compare: gitCompare,
     tagAdmin: gitTagAdmin,
-    identity: gitIdentityEnUS,
-    remoteAdmin: gitRemoteAdminEnUS,
     unshallow: {
       action: "Convert to full clone",
       loading: "Fetching full history…",
@@ -832,6 +827,8 @@ export default {
       confirm: "Initialize",
     },
     openRemote: "Open remote repository: {name}",
+    copyRemoteUrl: "Copy remote URL",
+    copyRemoteUrlFor: "Copy remote URL for {name}",
     unknownBranch: "Unknown branch",
     ahead: "Ahead of remote",
     behind: "Behind remote",
@@ -1243,10 +1240,31 @@ export default {
     modeDaily: "Daily",
     modeWeekly: "Weekly",
     selectProjects: "Select projects",
-    projectSearchPlaceholder: "Search project name or path...",
+    selectedProjectCount: "{count} selected",
+    visibleProjectCount: "Showing {visible} of {total}",
+    selectionScopeHint: "Filters keep existing selections",
+    projectSearchPlaceholder: "Search name or path...",
     noMatch: "No matching projects",
     selectAll: "Select all",
+    clearVisible: "Deselect all",
+    selectVisibleHint:
+      "Select or deselect current results without changing other selected projects",
     clear: "Clear",
+    filterWorkspaces: "Filter by workspace",
+    filterWorkspacesHint: "Any selected workspace, including ungrouped projects",
+    removeWorkspaceFilter: "Remove workspace filter: {name}",
+    workspaceSearchPlaceholder: "Search workspaces...",
+    workspaceSearchEmpty: "No matching workspaces",
+    filterAttributes: "Filter by project attributes",
+    filterAttributesHint: "Any selected attribute; combined with search and tags",
+    removeAttributeFilter: "Remove attribute filter",
+    attributeFavorite: "Favorited",
+    attributeDirty: "Uncommitted changes",
+    attributeAhead: "Unpushed commits",
+    attributeBehind: "Remote updates",
+    attributeMissing: "Missing folder",
+    attributeAutoPull: "Update tracking enabled",
+    attributeWikiAutoUpdate: "Wiki auto-update enabled",
     range: "Time range",
     today: "Today",
     yesterday: "Yesterday",
@@ -1364,6 +1382,8 @@ export default {
   reportSchedule: {
     title: "Scheduled Tasks",
     description: "Manage the app's built-in tasks and scheduled reports",
+    editDescription: "Configure the run time, project scope, and commit authors",
+    selectionSummary: "{projects} projects selected · {tags} dynamic tags",
     systemGitUpdate: "Git update check",
     systemTask: "System task",
     everyMinutes: "Every {count} minutes",

@@ -1,8 +1,6 @@
 import gitTagAdmin from "./git-tag-admin.zh-CN";
-import { gitIdentityZhCN } from "./git-identity";
 import gitCompare from "./git-compare.zh-CN";
 import branchAdmin from "./git-branch-admin.zh-CN";
-import { gitRemoteAdminZhCN } from "./git-remote-admin";
 // 简体中文词条库
 // 命名规范:{域}.{模块}.{语义},全小写,点号分层
 export default {
@@ -741,7 +739,6 @@ export default {
     abort: "中止",
     resumeHint: "将用已暂存的内容和 Git 默认提交说明继续。请先检查暂存区。",
     abortHint: "将中止当前操作，冲突处理期间的修改可能丢失。",
-    lastCommit: "管理上次提交",
     changes: "Git 变动",
     count: "{count} 个文件",
     clean: "没有待处理的变动",
@@ -764,8 +761,6 @@ export default {
   git: {
     compare: gitCompare,
     tagAdmin: gitTagAdmin,
-    identity: gitIdentityZhCN,
-    remoteAdmin: gitRemoteAdminZhCN,
     unshallow: {
       action: "转为完整克隆",
       loading: "正在补全历史…",
@@ -784,6 +779,8 @@ export default {
       confirm: "初始化",
     },
     openRemote: "打开远程仓库:{name}",
+    copyRemoteUrl: "复制远端地址",
+    copyRemoteUrlFor: "复制 {name} 的远端地址",
     unknownBranch: "未知分支",
     ahead: "领先远端",
     behind: "落后远端",
@@ -1181,10 +1178,30 @@ export default {
     modeDaily: "日报",
     modeWeekly: "周报",
     selectProjects: "选择项目",
-    projectSearchPlaceholder: "搜索项目名称或路径...",
+    selectedProjectCount: "已选 {count}",
+    visibleProjectCount: "显示 {visible} / {total}",
+    selectionScopeHint: "筛选不会改变已选项目",
+    projectSearchPlaceholder: "搜索名称或路径...",
     noMatch: "没有匹配的项目",
     selectAll: "全选",
+    clearVisible: "取消全选",
+    selectVisibleHint: "全选或取消当前筛选结果,不影响其他已选项目",
     clear: "清空",
+    filterWorkspaces: "按工作空间筛选",
+    filterWorkspacesHint: "多选取并集,包含未分组项目",
+    removeWorkspaceFilter: "移除工作空间筛选: {name}",
+    workspaceSearchPlaceholder: "搜索工作空间...",
+    workspaceSearchEmpty: "没有匹配的工作空间",
+    filterAttributes: "按项目属性筛选",
+    filterAttributesHint: "多选取并集,与关键词和标签叠加",
+    removeAttributeFilter: "移除属性筛选",
+    attributeFavorite: "已收藏",
+    attributeDirty: "有未提交修改",
+    attributeAhead: "有未推送提交",
+    attributeBehind: "远程有更新",
+    attributeMissing: "目录失效",
+    attributeAutoPull: "已开启跟踪更新",
+    attributeWikiAutoUpdate: "已开启 Wiki 自动更新",
     range: "时间范围",
     today: "今天",
     yesterday: "昨天",
@@ -1299,6 +1316,8 @@ export default {
   reportSchedule: {
     title: "定时任务",
     description: "管理系统内置任务和定时报告",
+    editDescription: "配置执行时间、项目范围和提交作者",
+    selectionSummary: "已选 {projects} 个项目 · 动态包含 {tags} 个标签",
     systemGitUpdate: "Git 更新检查",
     systemTask: "系统任务",
     everyMinutes: "每 {count} 分钟",

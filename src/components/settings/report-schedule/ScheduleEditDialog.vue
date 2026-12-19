@@ -125,21 +125,21 @@ function submit() {
 <template>
   <Dialog v-model:open="open">
     <DialogContent
-      class="flex max-h-[calc(100dvh_-_var(--titlebar-height)_-_2rem)] flex-col sm:max-w-[min(48rem,calc(100%-2rem))]"
+      class="flex max-h-[calc(100dvh_-_var(--titlebar-height)_-_2rem)] flex-col sm:max-w-[min(56rem,calc(100%-2rem))]"
     >
       <DialogHeader class="shrink-0">
         <DialogTitle>{{
           editing ? t("reportSchedule.edit") : t("reportSchedule.create")
         }}</DialogTitle>
-        <DialogDescription>{{ t("reportSchedule.description") }}</DialogDescription>
+        <DialogDescription>{{ t("reportSchedule.editDescription") }}</DialogDescription>
       </DialogHeader>
 
       <div
         class="grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)_minmax(0,1fr)] gap-x-6 gap-y-4 py-2 sm:grid-cols-2 sm:grid-rows-[minmax(0,1fr)]"
       >
         <!-- 左列:基本设置;外层限高后内部滚动,保证小窗口下标题/按钮仍可见 -->
-        <ScrollArea class="min-h-0">
-          <div class="flex min-w-0 flex-col gap-4 pr-1">
+        <ScrollArea class="min-h-0 rounded-lg border bg-muted/20 px-4">
+          <div class="flex min-w-0 flex-col gap-4 py-3 pr-1">
             <!-- name -->
             <div class="flex flex-col gap-1.5">
               <label class="text-sm font-medium">{{ t("reportSchedule.nameLabel") }}</label>
@@ -375,65 +375,77 @@ function submit() {
           :projects="activeProjects"
           :tags="tagsStore.tags"
           fill-height
-          class="h-full min-h-0"
+          class="h-full min-h-0 rounded-lg border bg-muted/20 p-3"
         >
           <template #controls>
             <!-- 按标签动态包含(持久化进任务,执行时反查;区别于下方仅过滤显示的筛选标签) -->
-            <div class="flex items-center gap-1.5">
-              <DropdownMenu>
-                <DropdownMenuTrigger as-child>
-                  <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs">
-                    <Tags class="h-3.5 w-3.5" />
-                    {{ t("reportSchedule.tagIncludeLabel") }}
-                    <span
-                      v-if="form.tagIds.length"
-                      class="rounded-full bg-primary px-1.5 text-[11px] leading-4 text-primary-foreground"
-                    >
-                      {{ form.tagIds.length }}
-                    </span>
-                  </Button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start" class="w-52">
-                  <TagCheckList
-                    :tags="tagsStore.tags"
-                    :checked-ids="form.tagIds"
-                    @toggle="toggleTagInclude"
-                  />
-                  <template v-if="form.tagIds.length">
-                    <DropdownMenuSeparator />
-                    <DropdownMenuItem class="gap-2 text-xs" @click="form.tagIds = []">
-                      <X class="h-3.5 w-3.5" />
-                      {{ t("projects.home.clearFilter") }}
-                    </DropdownMenuItem>
-                  </template>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              <div v-if="selectedIncludeTags.length" class="flex flex-wrap items-center gap-1.5">
-                <button
-                  v-for="tag in selectedIncludeTags"
-                  :key="tag.id"
-                  type="button"
-                  class="flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-opacity hover:opacity-80"
-                  :style="{ backgroundColor: tag.color, borderColor: tag.color, color: '#fff' }"
-                  @click="toggleTagInclude(tag.id)"
-                >
-                  {{ tag.name }}
-                  <X class="h-2.5 w-2.5" />
-                </button>
+            <div class="flex flex-col gap-2 rounded-md border border-primary/20 bg-primary/5 p-2">
+              <div class="flex items-center gap-1.5">
+                <DropdownMenu>
+                  <DropdownMenuTrigger as-child>
+                    <Button variant="outline" size="sm" class="h-7 gap-1.5 px-2 text-xs">
+                      <Tags class="h-3.5 w-3.5" />
+                      {{ t("reportSchedule.tagIncludeLabel") }}
+                      <span
+                        v-if="form.tagIds.length"
+                        class="rounded-full bg-primary px-1.5 text-[11px] leading-4 text-primary-foreground"
+                      >
+                        {{ form.tagIds.length }}
+                      </span>
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" class="w-52">
+                    <TagCheckList
+                      :tags="tagsStore.tags"
+                      :checked-ids="form.tagIds"
+                      @toggle="toggleTagInclude"
+                    />
+                    <template v-if="form.tagIds.length">
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem class="gap-2 text-xs" @click="form.tagIds = []">
+                        <X class="h-3.5 w-3.5" />
+                        {{ t("projects.home.clearFilter") }}
+                      </DropdownMenuItem>
+                    </template>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                <div v-if="selectedIncludeTags.length" class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    v-for="tag in selectedIncludeTags"
+                    :key="tag.id"
+                    type="button"
+                    class="flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-opacity hover:opacity-80"
+                    :style="{ backgroundColor: tag.color, borderColor: tag.color, color: '#fff' }"
+                    @click="toggleTagInclude(tag.id)"
+                  >
+                    {{ tag.name }}
+                    <X class="h-2.5 w-2.5" />
+                  </button>
+                </div>
               </div>
+              <p class="text-[11px] leading-relaxed text-muted-foreground">
+                {{ t("reportSchedule.tagIncludeHint") }}
+              </p>
             </div>
-            <p class="text-[11px] text-muted-foreground">
-              {{ t("reportSchedule.tagIncludeHint") }}
-            </p>
           </template>
         </ReportProjectSelector>
       </div>
 
-      <DialogFooter class="shrink-0">
-        <Button variant="outline" size="sm" @click="open = false">
-          {{ t("common.cancel") }}
-        </Button>
-        <Button size="sm" @click="submit">{{ t("common.save") }}</Button>
+      <DialogFooter class="shrink-0 items-center sm:justify-between">
+        <p class="text-xs text-muted-foreground">
+          {{
+            t("reportSchedule.selectionSummary", {
+              projects: form.projectIds.length,
+              tags: form.tagIds.length,
+            })
+          }}
+        </p>
+        <div class="flex gap-2">
+          <Button variant="outline" size="sm" @click="open = false">
+            {{ t("common.cancel") }}
+          </Button>
+          <Button size="sm" @click="submit">{{ t("common.save") }}</Button>
+        </div>
       </DialogFooter>
     </DialogContent>
   </Dialog>

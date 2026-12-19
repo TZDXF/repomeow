@@ -473,13 +473,17 @@ async function startBatch() {
          不足标题栏的 2.25rem,弹窗顶部仍会被盖住。
          基类 sm:max-w-sm 在 ≥sm 断点的层叠顺序后于非变体类,会盖掉普通 max-w-*,
          故宽度必须用 sm: 变体覆盖;min(*, 100%-2rem) 防止窗口较窄时弹窗贴边。
-         未生成报告时只有配置栏,用较窄宽度避免空旷 -->
+         未生成报告时展示项目与配置双栏;锁定单项目时保持窄弹窗 -->
     <DialogContent
       class="flex max-h-[calc(100dvh_-_var(--titlebar-height)_-_2rem)] flex-col"
       :class="
         result || generating
-          ? 'sm:max-w-[min(56rem,calc(100%-2rem))]'
-          : 'sm:max-w-[min(34rem,calc(100%-2rem))]'
+          ? locked
+            ? 'sm:max-w-[min(64rem,calc(100%-2rem))]'
+            : 'sm:max-w-[min(76rem,calc(100%-2rem))]'
+          : locked
+            ? 'sm:max-w-[min(34rem,calc(100%-2rem))]'
+            : 'sm:max-w-[min(50rem,calc(100%-2rem))]'
       "
     >
       <DialogHeader class="shrink-0">
@@ -490,20 +494,26 @@ async function startBatch() {
         <DialogDescription>{{ t("report.description") }}</DialogDescription>
       </DialogHeader>
 
-      <!-- 左右双栏:左侧筛选配置(固定宽,超出滚动),右侧 Markdown 结果自适应撑满。
+      <!-- 项目范围与报告配置分栏;生成后追加 Markdown 结果栏。
            item 的 min-width:auto 会按内容 min-content 撑破弹窗(如长 URL/英文串),
            min-w-0 解除该自动最小宽度;min-h-0 同理,是限高下内部滚动生效的关键 -->
       <div class="flex min-h-0 min-w-0 flex-1 gap-4">
-        <ScrollArea class="min-h-0 pr-1" :class="result || generating ? 'w-72 shrink-0' : 'flex-1'">
-          <div class="flex flex-col gap-4">
-            <ReportProjectSelector
-              v-if="!locked"
-              v-model="selectedIds"
-              :projects="activeProjects"
-              :tags="tagsStore.tags"
-              :tag-filter-mode="tagFilterMode"
-            />
+        <ReportProjectSelector
+          v-if="!locked"
+          v-model="selectedIds"
+          :projects="activeProjects"
+          :tags="tagsStore.tags"
+          :tag-filter-mode="tagFilterMode"
+          fill-height
+          class="shrink-0 rounded-lg border bg-muted/20 p-3"
+          :class="result || generating ? 'w-60' : 'w-72'"
+        />
 
+        <ScrollArea
+          class="min-h-0 rounded-lg border bg-muted/20 px-3"
+          :class="result || generating ? 'w-64 shrink-0' : 'flex-1'"
+        >
+          <div class="flex flex-col gap-4 py-3">
             <ReportPeriodControls
               v-model="period"
               :language="settings.language"
@@ -568,7 +578,7 @@ async function startBatch() {
               <Button
                 v-if="isBatch"
                 size="sm"
-                class="gap-1.5"
+                class="w-full gap-1.5"
                 :disabled="batchStore.running || batchPlanning"
                 @click="startBatch"
               >
@@ -579,7 +589,7 @@ async function startBatch() {
               <Button
                 v-else
                 size="sm"
-                class="gap-1.5"
+                class="w-full gap-1.5"
                 :disabled="generating || loadingCommits"
                 @click="generate"
               >

@@ -11,7 +11,6 @@ import {
   ArrowUpToLine,
   GitBranchPlus,
   GitCommitHorizontal,
-  History,
   GitMerge,
   Loader2,
 } from "@lucide/vue";
@@ -38,7 +37,6 @@ import { buildBranchTree, type BranchTreeNode } from "@/lib/branch-tree";
 import { cmd } from "@/lib/tauri";
 import { toForwardSlash } from "@/lib/path";
 import { useProjectsStore } from "@/stores/projects";
-import LastCommitDialog from "./LastCommitDialog.vue";
 import CommitDialog from "@/components/git/CommitDialog.vue";
 import ConflictDialog from "@/components/git/ConflictDialog.vue";
 import GitBranchAdminDialogs from "@/components/git/GitBranchAdminDialogs.vue";
@@ -70,7 +68,6 @@ const { t } = useI18n(),
   // --- 当前分支操作(提交/拉取/推送,从原 GitActions 并入) ---
   busy = ref<Op>(""),
   commitOpen = ref(false),
-  lastCommitOpen = ref(false),
   conflictOpen = ref(false),
   conflicts = ref<string[]>([]),
   staged = computed(() => git.value?.staged ?? 0),
@@ -496,13 +493,6 @@ function onOpsChanged() {
             </DropdownMenuItem>
             <DropdownMenuItem
               class="gap-2 text-xs"
-              :disabled="opsLocked || !git.last_commit_at"
-              @click="lastCommitOpen = true"
-            >
-              <History class="size-3.5" /> {{ t("gitFiles.lastCommit") }}
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              class="gap-2 text-xs"
               :disabled="opsLocked"
               :title="behind > 0 ? t('git.behind') : undefined"
               @click="pull"
@@ -637,7 +627,6 @@ function onOpsChanged() {
   </DropdownMenu>
 
   <GitBranchAdminDialogs ref="branchAdminRef" :project="project" @changed="onBranchAdminChanged" />
-  <LastCommitDialog v-model:open="lastCommitOpen" :path="project.path" @updated="onOpsChanged" />
   <CommitDialog v-model:open="commitOpen" :project="project" />
   <ConflictDialog v-model:open="conflictOpen" :project="project" :conflicts="conflicts" />
   <!-- worktree 模式的合回/变基确认对话框(与 WorktreePanel 共用) -->

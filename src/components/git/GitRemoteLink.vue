@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { DropdownMenuContent } from "@/components/common/project-floating-content";
-import { computed, onBeforeUnmount, onMounted, ref, watch, type Component } from "vue";
+import { computed, onBeforeUnmount, ref, watch, type Component } from "vue";
 import { useI18n } from "vue-i18n";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { toast } from "vue-sonner";
@@ -10,12 +10,11 @@ import GiteeIcon from "@/components/icons/GiteeIcon.vue";
 import GitlabIcon from "@/components/icons/GitlabIcon.vue";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { cmd, onListen } from "@/lib/tauri";
+import { cmd } from "@/lib/tauri";
 import { safeLinkHref } from "@/lib/markdown";
 import { parseGitRemote, type GitProvider, type GitRemoteInfo } from "@/lib/git-remote";
-import { toForwardSlash } from "@/lib/path";
 import { copyToClipboard } from "@/lib/utils";
-import type { GitProjectChangedPayload, GitRemote, Project } from "@/types";
+import type { GitRemote, Project } from "@/types";
 
 const { t } = useI18n(),
   props = defineProps<{ project: Project }>();
@@ -55,29 +54,8 @@ watch(
   { immediate: true },
 );
 
-// remote_admin 写操作仍走统一的 Git 状态事件;只重查同一路径的远端配置,
-// 不新增轮询,也不让提交/切换分支等无关事件重复读取 .git/config。
-let unlistenGit: (() => void) | undefined,
-  disposed = false;
-onMounted(async () => {
-  const unlisten = await onListen<GitProjectChangedPayload>("git://project-changed", (payload) => {
-    if (
-      payload.source?.startsWith("remote_") &&
-      toForwardSlash(payload.path) === toForwardSlash(props.project.path)
-    ) {
-      void loadRemotes(props.project.path);
-    }
-  });
-  if (disposed) {
-    unlisten();
-  } else {
-    unlistenGit = unlisten;
-  }
-});
 onBeforeUnmount(() => {
-  disposed = true;
   requestGeneration += 1;
-  unlistenGit?.();
 });
 
 const PROVIDER_ICONS: Record<GitProvider, Component> = {
@@ -164,8 +142,8 @@ async function openRemote(entry: RemoteEntry) {
         <Button
           variant="ghost"
           size="icon-xs"
-          :title="t('git.remoteAdmin.copy')"
-          :aria-label="t('git.remoteAdmin.copyRemote', { name: r.name })"
+          :title="t('git.copyRemoteUrl')"
+          :aria-label="t('git.copyRemoteUrlFor', { name: r.name })"
           @click.stop="copyToClipboard(r.url)"
         >
           <Copy class="h-3.5 w-3.5" />
