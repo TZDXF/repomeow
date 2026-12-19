@@ -505,8 +505,7 @@ async function startBatch() {
           :tags="tagsStore.tags"
           :tag-filter-mode="tagFilterMode"
           fill-height
-          class="shrink-0 rounded-lg border bg-muted/20 p-3"
-          :class="result || generating ? 'w-60' : 'w-72'"
+          class="w-72 shrink-0 rounded-lg border bg-muted/20 p-3"
         />
 
         <ScrollArea

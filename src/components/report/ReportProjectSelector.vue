@@ -2,13 +2,22 @@
 import { DropdownMenuContent } from "@/components/common/project-floating-content";
 import { computed, nextTick, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { Boxes, FolderX, Radar, Search, SlidersHorizontal, Star, Tags, X } from "@lucide/vue";
+import {
+  Boxes,
+  ChevronDown,
+  FolderX,
+  Radar,
+  Search,
+  SlidersHorizontal,
+  Star,
+  Tags,
+  X,
+} from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
@@ -169,7 +178,7 @@ function toggleSelectVisible() {
 </script>
 
 <template>
-  <div class="flex min-h-0 min-w-0 flex-col gap-2">
+  <div class="flex min-h-0 min-w-0 flex-col gap-3">
     <div class="flex min-h-6 flex-wrap items-center justify-between gap-2">
       <div class="flex min-w-0 items-center gap-2">
         <label class="shrink-0 text-sm font-medium">{{ t("report.selectProjects") }}</label>
@@ -183,7 +192,6 @@ function toggleSelectVisible() {
           size="sm"
           class="h-6 px-2 text-xs"
           :disabled="!visibleProjects.length"
-          :title="t('report.selectVisibleHint')"
           @click="toggleSelectVisible"
         >
           {{ allVisibleSelected ? t("report.clearVisible") : t("report.selectAll") }}
@@ -203,64 +211,46 @@ function toggleSelectVisible() {
     <!-- 调用方附加控件(如定时报告的「按标签包含」),与下方临时显示筛选明确分开。 -->
     <slot name="controls" />
 
-    <div class="flex items-center gap-1.5">
-      <div class="relative min-w-0 flex-1">
-        <Search
-          class="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
-        />
-        <Input
-          v-model="keyword"
-          :placeholder="t('report.projectSearchPlaceholder')"
-          class="h-8 min-w-0 pl-7 pr-2 text-xs"
-        />
-      </div>
-      <DropdownMenu>
-        <DropdownMenuTrigger as-child>
-          <Button
-            :variant="filterTagIds.length ? 'secondary' : 'outline'"
-            size="sm"
-            class="h-8 shrink-0 gap-1 px-2 text-xs"
-            :title="t('projects.home.filterTags')"
-            :aria-label="t('projects.home.filterTags')"
-          >
-            <Tags class="h-3.5 w-3.5" />
-            <span class="sr-only">{{ t("projects.home.filterTags") }}</span>
-            <span v-if="filterTagIds.length" class="text-[11px] font-semibold">
-              {{ filterTagIds.length }}
-            </span>
-          </Button>
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" class="w-52">
-          <TagCheckList :tags="tags" :checked-ids="filterTagIds" @toggle="toggleTagFilter" />
-          <template v-if="filterTagIds.length">
-            <DropdownMenuSeparator />
-            <DropdownMenuItem class="gap-2 text-xs" @click="filterTagIds = []">
-              <X class="h-3.5 w-3.5" />
-              {{ t("projects.home.clearFilter") }}
-            </DropdownMenuItem>
-          </template>
-        </DropdownMenuContent>
-      </DropdownMenu>
+    <div class="relative">
+      <Search class="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+      <Input
+        v-model="keyword"
+        :placeholder="t('report.projectSearchPlaceholder')"
+        class="h-9 min-w-0 pl-8 pr-8 text-xs"
+      />
+      <button
+        v-if="keyword"
+        type="button"
+        class="absolute right-2 top-1/2 -translate-y-1/2 rounded-sm p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+        :aria-label="t('projects.home.clearSearch')"
+        @click="keyword = ''"
+      >
+        <X class="h-3.5 w-3.5" />
+      </button>
+    </div>
 
+    <div class="grid grid-cols-[1.25fr_1fr_1fr] gap-2">
       <DropdownMenu @update:open="onWorkspaceMenuOpen">
         <DropdownMenuTrigger as-child>
           <Button
             :variant="filterWorkspaceIds.length ? 'secondary' : 'outline'"
             size="sm"
-            class="h-8 shrink-0 gap-1 px-2 text-xs"
+            class="h-9 min-w-0 justify-start gap-1.5 px-2.5 text-xs"
             :title="t('report.filterWorkspaces')"
-            :aria-label="t('report.filterWorkspaces')"
           >
-            <Boxes class="h-3.5 w-3.5" />
-            <span class="sr-only">{{ t("report.filterWorkspaces") }}</span>
-            <span v-if="filterWorkspaceIds.length" class="text-[11px] font-semibold">
+            <Boxes class="h-3.5 w-3.5 shrink-0" />
+            <span class="truncate">{{ t("report.workspaces") }}</span>
+            <span
+              v-if="filterWorkspaceIds.length"
+              class="ml-auto flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-primary/15 px-1 text-[11px] font-semibold text-primary"
+            >
               {{ filterWorkspaceIds.length }}
             </span>
+            <ChevronDown v-else class="ml-auto h-3 w-3 shrink-0 text-muted-foreground" />
           </Button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" class="w-64">
-          <DropdownMenuLabel>{{ t("report.filterWorkspacesHint") }}</DropdownMenuLabel>
-          <div class="px-1 pb-1">
+        <DropdownMenuContent align="start" class="w-64">
+          <div class="p-1.5">
             <div class="relative">
               <Search
                 class="absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
@@ -269,7 +259,7 @@ function toggleSelectVisible() {
                 ref="workspaceSearchInput"
                 v-model="workspaceKeyword"
                 :placeholder="t('report.workspaceSearchPlaceholder')"
-                class="h-7 rounded-md pl-7 pr-2 text-xs md:text-xs"
+                class="h-8 rounded-md pl-7 pr-2 text-xs md:text-xs"
                 @keydown="onWorkspaceSearchKeydown"
               />
             </div>
@@ -279,7 +269,7 @@ function toggleSelectVisible() {
               v-for="workspace in filteredWorkspaces"
               :key="workspace.id"
               :model-value="filterWorkspaceIds.includes(workspace.id)"
-              class="py-1.5 text-xs"
+              class="py-2 text-xs"
               @update:model-value="toggleWorkspaceFilter(workspace.id)"
               @select.prevent
             >
@@ -308,26 +298,59 @@ function toggleSelectVisible() {
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
           <Button
+            :variant="filterTagIds.length ? 'secondary' : 'outline'"
+            size="sm"
+            class="h-9 min-w-0 justify-start gap-1.5 px-2.5 text-xs"
+            :title="t('projects.home.filterTags')"
+          >
+            <Tags class="h-3.5 w-3.5 shrink-0" />
+            <span class="truncate">{{ t("report.tags") }}</span>
+            <span
+              v-if="filterTagIds.length"
+              class="ml-auto flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-primary/15 px-1 text-[11px] font-semibold text-primary"
+            >
+              {{ filterTagIds.length }}
+            </span>
+            <ChevronDown v-else class="ml-auto h-3 w-3 shrink-0 text-muted-foreground" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="center" class="w-56">
+          <TagCheckList :tags="tags" :checked-ids="filterTagIds" @toggle="toggleTagFilter" />
+          <template v-if="filterTagIds.length">
+            <DropdownMenuSeparator />
+            <DropdownMenuItem class="gap-2 text-xs" @click="filterTagIds = []">
+              <X class="h-3.5 w-3.5" />
+              {{ t("projects.home.clearFilter") }}
+            </DropdownMenuItem>
+          </template>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <DropdownMenu>
+        <DropdownMenuTrigger as-child>
+          <Button
             :variant="filterAttributes.length ? 'secondary' : 'outline'"
             size="sm"
-            class="h-8 shrink-0 gap-1 px-2 text-xs"
+            class="h-9 min-w-0 justify-start gap-1.5 px-2.5 text-xs"
             :title="t('report.filterAttributes')"
-            :aria-label="t('report.filterAttributes')"
           >
-            <SlidersHorizontal class="h-3.5 w-3.5" />
-            <span class="sr-only">{{ t("report.filterAttributes") }}</span>
-            <span v-if="filterAttributes.length" class="text-[11px] font-semibold">
+            <SlidersHorizontal class="h-3.5 w-3.5 shrink-0" />
+            <span class="truncate">{{ t("report.attributes") }}</span>
+            <span
+              v-if="filterAttributes.length"
+              class="ml-auto flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-primary/15 px-1 text-[11px] font-semibold text-primary"
+            >
               {{ filterAttributes.length }}
             </span>
+            <ChevronDown v-else class="ml-auto h-3 w-3 shrink-0 text-muted-foreground" />
           </Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" class="w-64">
-          <DropdownMenuLabel>{{ t("report.filterAttributesHint") }}</DropdownMenuLabel>
           <DropdownMenuCheckboxItem
             v-for="attribute in reportProjectAttributes"
             :key="attribute"
             :model-value="filterAttributes.includes(attribute)"
-            class="py-1.5 text-xs"
+            class="py-2 text-xs"
             @update:model-value="toggleAttributeFilter(attribute)"
             @select.prevent
           >
@@ -349,42 +372,42 @@ function toggleSelectVisible() {
 
     <div
       v-if="selectedFilterWorkspaces.length || selectedFilterTags.length || filterAttributes.length"
-      class="flex flex-wrap items-center gap-1"
+      class="flex flex-wrap items-center gap-1.5 py-0.5"
     >
       <button
         v-for="workspace in selectedFilterWorkspaces"
         :key="`workspace-${workspace.id}`"
         type="button"
-        class="flex items-center gap-1 rounded-full border bg-primary/10 px-2 py-0.5 text-[11px] text-primary transition-opacity hover:opacity-80"
+        class="flex max-w-full items-center gap-1 rounded-md border bg-primary/10 px-2.5 py-1 text-[11px] text-primary transition-opacity hover:opacity-80"
         :title="t('report.removeWorkspaceFilter', { name: workspace.name })"
         @click="toggleWorkspaceFilter(workspace.id)"
       >
-        <Boxes class="h-2.5 w-2.5" />
-        {{ workspace.name }}
-        <X class="h-2.5 w-2.5" />
+        <Boxes class="h-2.5 w-2.5 shrink-0" />
+        <span class="truncate">{{ workspace.name }}</span>
+        <X class="h-2.5 w-2.5 shrink-0" />
       </button>
       <button
         v-for="tag in selectedFilterTags"
         :key="`tag-${tag.id}`"
         type="button"
-        class="flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] transition-opacity hover:opacity-80"
+        class="flex max-w-full items-center gap-1 rounded-md border px-2.5 py-1 text-[11px] transition-opacity hover:opacity-80"
         :style="{ backgroundColor: tag.color, borderColor: tag.color, color: '#fff' }"
         :title="t('projects.home.removeFilterTag', { name: tag.name })"
         @click="toggleTagFilter(tag.id)"
       >
-        {{ tag.name }}
-        <X class="h-2.5 w-2.5" />
+        <span class="truncate">{{ tag.name }}</span>
+        <X class="h-2.5 w-2.5 shrink-0" />
       </button>
       <button
         v-for="attribute in filterAttributes"
         :key="`attribute-${attribute}`"
         type="button"
-        class="flex items-center gap-1 rounded-full border bg-secondary px-2 py-0.5 text-[11px] text-secondary-foreground transition-opacity hover:opacity-80"
+        class="flex max-w-full items-center gap-1 rounded-md border bg-secondary px-2.5 py-1 text-[11px] text-secondary-foreground transition-opacity hover:opacity-80"
         :title="t('report.removeAttributeFilter')"
         @click="toggleAttributeFilter(attribute)"
       >
-        {{ t(ATTRIBUTE_LABEL_KEYS[attribute]) }}
-        <X class="h-2.5 w-2.5" />
+        <span class="truncate">{{ t(ATTRIBUTE_LABEL_KEYS[attribute]) }}</span>
+        <X class="h-2.5 w-2.5 shrink-0" />
       </button>
     </div>
 
@@ -469,7 +492,6 @@ function toggleSelectVisible() {
       <button v-if="hasFilters" type="button" class="hover:text-foreground" @click="clearFilters">
         {{ t("projects.home.clearFilter") }}
       </button>
-      <span v-else>{{ t("report.selectionScopeHint") }}</span>
     </div>
   </div>
 </template>

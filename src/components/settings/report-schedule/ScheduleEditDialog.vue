@@ -423,9 +423,6 @@ function submit() {
                   </button>
                 </div>
               </div>
-              <p class="text-[11px] leading-relaxed text-muted-foreground">
-                {{ t("reportSchedule.tagIncludeHint") }}
-              </p>
             </div>
           </template>
         </ReportProjectSelector>
