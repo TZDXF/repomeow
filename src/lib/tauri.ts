@@ -66,6 +66,7 @@ const GENERIC_DETAIL_CODES = new Set([
   // GitHub CLI:i18n 文案只有「gh 调用失败 / 返回内容无法解析」,
   // message 里带退出码与 stderr 尾部(账号仓库列表加载失败时尤其需要)
   "gh_cli_command_failed",
+  "glab_cli_failed",
   "gh_cli_output_parse_failed",
   // AI 提供商:文案是「key 无效 / 网络不可达 / 超时」的一类归因,
   // message 里的 status + 响应体摘要(已脱敏)才是定位具体原因的关键

@@ -150,3 +150,8 @@ export function normalizeRemoteUrl(raw: string): string {
   s = s.replace(/[\\/]+$/, "").replace(/\.git$/i, "");
   return s.toLowerCase();
 }
+
+/** glab 已认证的实例，每个实例对应一个仅在当前进程有效的负数账号 ID。 */
+export function listGlabCliAccounts() {
+  return cmd<GitAccount[]>("list_glab_cli_accounts");
+}

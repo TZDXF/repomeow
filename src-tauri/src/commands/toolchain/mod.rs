@@ -38,7 +38,8 @@ pub(crate) use process::macos_child_path;
 pub(crate) use process::warm_startup;
 /// 子进程 PATH 注入的唯一入口(docker / git / 工具链三家共用,勿再各自拼候选目录)
 pub(crate) use process::{apply_child_path, apply_child_path_tokio};
-use process::{classify_source, cli_hits_on_path, display_path, user_home_path};
+pub(crate) use process::cli_hits_on_path;
+use process::{classify_source, display_path, user_home_path};
 use remote::list_toolchain_versions_blocking;
 /// 运行期进程架构与唯一取值点:JDK 在线安装按它选包(Rosetta 下仍是 x86_64),
 /// 不是编译期 `target_arch`

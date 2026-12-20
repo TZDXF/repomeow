@@ -52,6 +52,8 @@ import {
   ghStatusStaleInfo,
 } from "@/lib/gh-cli";
 import { formatIsoDate, formatLocalDateTime } from "@/lib/format";
+import GlabStatus from "@/components/common/GlabStatus.vue";
+import { useGlabCliStore } from "@/stores/glab-cli";
 import { useGhCliStore } from "@/stores/gh-cli";
 import { useProjectsStore } from "@/stores/projects";
 import { useSettingsStore } from "@/stores/settings";
@@ -72,6 +74,7 @@ const { t } = useI18n(),
   // gh 状态与「设置 → 账号绑定」共用同一份 store:重新打开弹窗不重复探测,
   // 超时/失败时沿用上次成功结果,加载期不渲染「尚未探测」这类误导态
   ghStore = useGhCliStore(),
+  glabStore = useGlabCliStore(),
   router = useRouter(),
   // 上一次添加项目用的存放位置,存 localStorage,作为下次的默认值
   LAST_LOCATION_KEY = "repomeow:last-add-location";
@@ -119,7 +122,20 @@ let cloneJobId = "",
 // 从「账号仓库」入口克隆时带入的远程仓库简介,作为项目描述;手动切模式时清空
 const cloneDescription = ref(""),
   // 账号仓库模式
-  accounts = ref<GitAccount[]>([]),
+  savedAccounts = ref<GitAccount[]>([]),
+  accounts = computed(() => {
+    const list = [...savedAccounts.value];
+    const ghAccount = settingsStore.enableGhCli
+      ? ghCliAccountFromStatus(ghStore.status, GH_CLI_ACCOUNT_ID)
+      : null;
+    if (ghAccount) {
+      list.push(ghAccount);
+    }
+    if (settingsStore.enableGlabCli) {
+      list.push(...glabStore.accounts);
+    }
+    return list;
+  }),
   accountsLoading = ref(false),
   accountsLoaded = ref(false),
   selectedAccountId = ref<number | null>(null),
@@ -175,19 +191,13 @@ async function ensureAccountsLoaded() {
   }
   accountsLoading.value = true;
   try {
-    const [accs, remoteUrls] = await Promise.all([listGitAccounts(), listProjectRemoteUrls()]);
-    // 设置页启用 GitHub CLI 集成时才探测 gh:状态探测给出可读失败态;
-    // ensure() 读共用 store 的缓存,重新打开弹窗不会重新拉起 gh
-    if (settingsStore.enableGhCli) {
-      await ghStore.ensure();
-    }
-    // 账号行一律从 store 读(不取 ensure() 的返回值):探测命令本身失败时 store 会保留
-    // 上次可用结果,若按返回值判定就会静默把「GitHub CLI」从下拉里去掉,与设置页不一致。
-    // 仅 state=available 才并入虚拟账号(其 id 固定为 0,仓库/克隆沿用同一份登录信息)
-    const ghAccount = settingsStore.enableGhCli
-      ? ghCliAccountFromStatus(ghStore.status, GH_CLI_ACCOUNT_ID)
-      : null;
-    accounts.value = ghAccount ? [...accs, ghAccount] : accs;
+    const [accs, remoteUrls] = await Promise.all([
+      listGitAccounts(),
+      listProjectRemoteUrls(),
+      settingsStore.enableGhCli && ghStore.ensure(),
+      settingsStore.enableGlabCli && glabStore.ensure(),
+    ]);
+    savedAccounts.value = accs;
     addedRemotes.value = new Set(remoteUrls.map(normalizeRemoteUrl));
     if (accounts.value.length > 0 && selectedAccountId.value == null) {
       selectedAccountId.value = accounts.value[0].id;
@@ -207,13 +217,15 @@ onCliDataChanged(["account", "project"], async () => {
   accountsLoaded.value = false;
   // 账号数据被外部 CLI 改过:gh 状态本身不受影响,仍走共用缓存(不强制重探)
   await ensureAccountsLoaded();
-  if (
-    selectedAccountId.value != null &&
-    !accounts.value.some((account) => account.id === selectedAccountId.value)
-  ) {
-    selectedAccountId.value = accounts.value[0]?.id ?? null;
-    repos.value = [];
-    reposLoadSeq++;
+});
+
+// 手动重新探测后同步虚拟账号和选中项。
+watch(accounts, (list) => {
+  if (accountsLoading.value || !accountsLoaded.value) {
+    return;
+  }
+  if (!list.some((account) => account.id === selectedAccountId.value)) {
+    selectedAccountId.value = list[0]?.id ?? null;
   }
 });
 
@@ -253,7 +265,10 @@ watch(selectedAccountId, (id) => {
   repoSearch.value = "";
   selectedOwner.value = "";
   ownerPickerOpen.value = false;
-  if (id != null) {
+  if (id == null) {
+    reposLoadSeq++;
+    reposLoading.value = false;
+  } else {
     loadRepos();
   }
 });
@@ -556,6 +571,7 @@ function onModeTablistKeydown(event: KeyboardEvent) {
         aria-labelledby="add-project-tab-account"
         class="flex min-w-0 flex-col gap-3"
       >
+        <GlabStatus v-if="settingsStore.enableGlabCli && glabStore.error" />
         <!-- gh 已启用且已知状态:不可用(未安装/未登录/调用失败/探测超时)或沿用上次成功结果时,
              给出可读提示 + 就地「重新探测」入口(两类情况共用同一块;不可用时也不再显示成空仓库列表) -->
         <div

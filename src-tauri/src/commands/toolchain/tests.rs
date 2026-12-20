@@ -1018,7 +1018,7 @@ fn macos_hides_uninstalled_dotnet_and_powershell() {
     assert!(!hidden_on_platform(Platform::Linux, "dotnet", false));
     assert!(!hidden_on_platform(Platform::Linux, "pwsh", false));
     // 其余工具在任何平台都不裁剪
-    for id in ["node", "rustup", "cargo", "git", "gh", "uv", "go"] {
+    for id in ["node", "rustup", "cargo", "git", "gh", "glab", "uv", "go"] {
         assert!(!hidden_on_platform(Platform::Macos, id, false), "{id}");
     }
 }
@@ -2019,7 +2019,7 @@ fn github_release_redirect_yields_tag_even_after_rename_hop() {
 fn remote_source_table_covers_page_items_and_keeps_known_gaps() {
     // 页面里每一行都该有结论来源:包管理器通道,或这里的远端元数据通道
     for tool in [
-        "node", "go", "dotnet", "vp", "brew", "uv", "fnm", "nvm", "gh", "pwsh",
+        "node", "go", "dotnet", "vp", "brew", "uv", "fnm", "nvm", "gh", "glab", "pwsh",
     ] {
         assert!(has_source(tool), "{tool} 缺远端版本来源");
     }
@@ -2083,4 +2083,22 @@ fn failed_remote_result_is_not_reused_on_explicit_retry() {
     assert!(should_reuse(Some("1.39.0"), Duration::from_secs(29 * 60), false));
     // 成功结果过期:重查
     assert!(!should_reuse(Some("1.39.0"), Duration::from_secs(31 * 60), false));
+}
+
+#[test]
+fn glab_operations_use_the_gitlab_cli_package() {
+    assert_eq!(resolve_op("glab", "login", None, None).unwrap(), "glab auth login");
+    let install = resolve_op("glab", "install", None, None).unwrap();
+    if cfg!(windows) {
+        assert_eq!(install, "winget install --id GLab.GLab -e");
+    } else if cfg!(target_os = "macos") {
+        assert_eq!(install, "brew install glab");
+        assert_eq!(
+            resolve_op("glab", "update", None, Some("brew")).unwrap(),
+            "brew upgrade glab"
+        );
+    } else {
+        assert_eq!(install, "sudo apt-get install -y glab");
+    }
+    assert!(resolve_op("git", "login", None, None).is_err());
 }

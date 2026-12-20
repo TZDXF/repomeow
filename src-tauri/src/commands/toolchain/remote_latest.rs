@@ -117,6 +117,13 @@ fn source_for(tool: &str) -> Option<Source> {
             }
         }
         "gh" => github("gh"),
+        "glab" => Some(Source::Json {
+            url: "https://gitlab.com/api/v4/projects/gitlab-org%2Fcli/releases/permalink/latest",
+            extract: |body| {
+                let release: serde_json::Value = serde_json::from_str(body).ok()?;
+                super::version::extract_semver(release["tag_name"].as_str()?)
+            },
+        }),
         "pwsh" => github("pwsh"),
         // git / rustup / rustc / cargo / xcode 没有这里的通道:
         // git 由命令行工具(CLT)或发行版管理,rustup 系以 `rustup check` 为准,

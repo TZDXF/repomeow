@@ -96,6 +96,7 @@ export const useSettingsStore = defineStore("settings", () => {
     macTerminal = ref<MacTerminalApp>("terminal"),
     /** 启用 GitHub CLI(gh)作为「账号仓库」的虚拟账号来源(默认关闭,opt-in) */
     enableGhCli = ref(false),
+    enableGlabCli = ref(false),
     /** 新建 worktree 的默认目录模板:支持 {branch} 占位符与相对路径(相对主工作区根解析) */
     worktreeDirTemplate = ref(".worktrees/{branch}"),
     /** 用户登记的 JDK 列表(开发环境配置,Spring Boot 运行按项目选用) */
@@ -391,6 +392,7 @@ export const useSettingsStore = defineStore("settings", () => {
         closeAction: "tray",
         terminal: "cmd",
         enableGhCli: "false",
+        enableGlabCli: "false",
         worktreeDirTemplate: ".worktrees/{branch}",
         developerMode: "false",
         uiZoomPercent: String(DEFAULT_UI_ZOOM_PERCENT),
@@ -497,6 +499,7 @@ export const useSettingsStore = defineStore("settings", () => {
       terminal.value = savedTerminal;
     }
     // GitHub CLI 集成开关:存为字符串 "true"/"false",非法值回退 false
+    enableGlabCli.value = (await fileStore.get<string>("enableGlabCli")) === "true";
     const savedEnableGhCli = await fileStore.get<string>("enableGhCli");
     if (savedEnableGhCli === "true" || savedEnableGhCli === "false") {
       enableGhCli.value = savedEnableGhCli === "true";
@@ -724,6 +727,11 @@ export const useSettingsStore = defineStore("settings", () => {
     await persist("terminal", value);
   }
 
+  async function setEnableGlabCli(value: boolean) {
+    enableGlabCli.value = value;
+    await persist("enableGlabCli", String(value));
+  }
+
   async function setEnableGhCli(value: boolean) {
     enableGhCli.value = value;
     await persist("enableGhCli", String(value));
@@ -859,6 +867,7 @@ export const useSettingsStore = defineStore("settings", () => {
     terminal,
     macTerminal,
     enableGhCli,
+    enableGlabCli,
     worktreeDirTemplate,
     jdkList,
     defaultJdkId,
@@ -889,6 +898,7 @@ export const useSettingsStore = defineStore("settings", () => {
     setTerminal,
     setMacTerminal,
     setEnableGhCli,
+    setEnableGlabCli,
     setWorktreeDirTemplate,
     saveJdk,
     addJdks,

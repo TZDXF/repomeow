@@ -262,7 +262,7 @@ pub(super) fn resolve_gh_binary() -> Option<PathBuf> {
         .or_else(gh_on_path)
 }
 
-fn gh_command(bin: &Path) -> Command {
+pub(super) fn cli_command(bin: &Path) -> Command {
     let mut cmd = Command::new(bin);
     // GUI 应用无法应答交互式提示
     cmd.env("GH_PROMPT_DISABLED", "1")
@@ -278,11 +278,11 @@ fn gh_command(bin: &Path) -> Command {
 
 /// 一次 gh 调用的原始结果:退出码与 stdout / stderr 分别保留,
 /// 便于把「退出码非零」「输出解析失败」区分开(不再统一当成「没有数据」)。
-struct GhOutput {
-    success: bool,
+pub(super) struct GhOutput {
+    pub(super) success: bool,
     code: Option<i32>,
-    stdout: String,
-    stderr: String,
+    pub(super) stdout: String,
+    pub(super) stderr: String,
 }
 
 /// gh 调用的失败分类
@@ -400,9 +400,13 @@ fn join_stream(handle: Option<std::thread::JoinHandle<String>>) -> String {
         .unwrap_or_default()
 }
 
-/// 有界执行 gh:超时就杀进程并返回 Spawn 失败,不让 GUI 命令线程无限等
-fn run_gh_raw(bin: &Path, args: &[&str], timeout: Duration) -> Result<GhOutput, GhError> {
-    let mut child = gh_command(bin)
+/// gh 和 glab 共用的有界进程执行器，超时终止子进程。
+pub(super) fn run_cli_raw(
+    mut command: Command,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<GhOutput, GhError> {
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -444,7 +448,7 @@ pub(super) fn run_gh_stdout(
     args: &[&str],
     timeout: Duration,
 ) -> Result<String, GhError> {
-    let out = run_gh_raw(bin, args, timeout)?;
+    let out = run_cli_raw(cli_command(bin), args, timeout)?;
     if !out.success {
         let stderr = tail(&out.stderr, 400);
         return Err(if looks_not_logged_in(&out.stderr) {

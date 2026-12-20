@@ -85,6 +85,9 @@ function versionLabel(tool: ToolchainStatus): string {
 }
 
 function displayName(tool: ToolchainStatus): string {
+  if (tool.id === "glab") {
+    return "GitLab CLI (glab)";
+  }
   if (tool.id === "pwsh") {
     return "PowerShell 7";
   }
@@ -268,7 +271,7 @@ const pendingOp = ref<{ description: string; action: () => void } | null>(null),
 
 function uninstall(tool: ToolchainStatus) {
   let message = t("settings.devEnv.tools.uninstallConfirm", { name: displayName(tool) });
-  if (tool.id === "git" || tool.id === "gh") {
+  if (["git", "gh", "glab"].includes(tool.id)) {
     message += `\n${t("settings.devEnv.tools.uninstallGitWarn")}`;
   } else if (tool.id === "vp") {
     message += `\n${t("settings.devEnv.tools.uninstallVpWarn")}`;
@@ -437,12 +440,12 @@ onMounted(() => {
               {{ t("settings.devEnv.tools.notFound") }}
             </Badge>
             <!-- gh:已登录显示当前账号,未登录给出登录指引 -->
-            <template v-if="tool.id === 'gh' && tool.found">
+            <template v-if="(tool.id === 'gh' || tool.id === 'glab') && tool.found">
               <Badge
                 v-if="tool.account"
                 variant="secondary"
                 class="font-mono"
-                :title="t('settings.devEnv.tools.ghAccountTitle')"
+                :title="t('settings.devEnv.tools.ghAccountTitle', { cli: tool.id })"
               >
                 @{{ tool.account }}
               </Badge>
@@ -453,7 +456,7 @@ onMounted(() => {
                 <Button
                   size="sm"
                   variant="outline"
-                  :title="t('settings.devEnv.tools.ghLoginHint')"
+                  :title="t('settings.devEnv.tools.ghLoginHint', { cli: tool.id })"
                   @click="run(tool.id, 'login')"
                 >
                   {{ t("settings.devEnv.tools.ghLogin") }}

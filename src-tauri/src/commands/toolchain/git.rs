@@ -3,32 +3,23 @@ use crate::error::AppResult;
 use super::operation::{unsupported, winget};
 
 pub(super) fn resolve(tool: &str, op: &str, source: Option<&str>) -> AppResult<String> {
-    match tool {
-        "git" => match op {
-            "install" => Ok(install_command("git")),
-            "update" | "uninstall" => package_op(tool, op, source, "Git.Git"),
-            _ => Err(unsupported(tool, op)),
-        },
-        "gh" => match op {
-            "install" => Ok(install_command("gh")),
-            "login" => Ok("gh auth login".to_string()),
-            "update" | "uninstall" => package_op(tool, op, source, "GitHub.cli"),
-            _ => Err(unsupported(tool, op)),
-        },
+    let package = match tool {
+        "git" => "Git.Git",
+        "gh" => "GitHub.cli",
+        "glab" => "GLab.GLab",
+        _ => return Err(unsupported(tool, op)),
+    };
+    match op {
+        "install" => Ok(install_command(tool, package)),
+        "login" if tool != "git" => Ok(format!("{tool} auth login")),
+        "update" | "uninstall" => package_op(tool, op, source, package),
         _ => Err(unsupported(tool, op)),
     }
 }
 
-fn install_command(tool: &str) -> String {
+fn install_command(tool: &str, package: &str) -> String {
     if cfg!(windows) {
-        winget(
-            "install",
-            if tool == "git" {
-                "Git.Git"
-            } else {
-                "GitHub.cli"
-            },
-        )
+        winget("install", package)
     } else if cfg!(target_os = "macos") {
         format!("brew install {tool}")
     } else {

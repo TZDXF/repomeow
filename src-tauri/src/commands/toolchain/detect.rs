@@ -137,6 +137,11 @@ pub(super) const TOOLS: &[ToolSpec] = &[
         kind: ToolchainKind::Git,
         version_args: &["--version"],
     },
+    ToolSpec {
+        id: "glab",
+        kind: ToolchainKind::Git,
+        version_args: &["--version"],
+    },
     // Xcode / 命令行工具:macOS 专属,`detect_xcode_status` 单独处理
     // (`xcode-select -p` 与 `xcodebuild -version` 都不是 `--version` 语义)
     ToolSpec {
@@ -285,14 +290,22 @@ pub(super) fn detect_toolchains_with(
         };
     }
 
-    if let Some(status) = statuses
+    for status in statuses
         .iter_mut()
-        .find(|status| status.id == "gh" && status.found)
+        .filter(|status| matches!(status.id.as_str(), "gh" | "glab") && status.found)
     {
         if let Some(exe) = status.path.as_ref().map(PathBuf::from) {
             status.account = run_with_timeout_in(&exe, &["auth", "status"], AUTH_PROBE_TIMEOUT)
-                .filter(|(ok, _)| *ok)
-                .and_then(|(_, output)| parse_gh_auth_status(&output));
+                .filter(|(ok, _)| *ok || status.id == "glab")
+                .and_then(|(_, output)| {
+                    if status.id == "glab" {
+                        crate::commands::account::glab_logins(&output)
+                            .next()
+                            .map(|(_, user)| user.to_string())
+                    } else {
+                        parse_gh_auth_status(&output)
+                    }
+                });
         }
     }
 

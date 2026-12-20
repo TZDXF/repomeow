@@ -118,6 +118,7 @@ fn winget_id(tool: &str) -> Option<String> {
         "pwsh" => "Microsoft.PowerShell".to_string(),
         "git" => "Git.Git".to_string(),
         "gh" => "GitHub.cli".to_string(),
+        "glab" => "GLab.GLab".to_string(),
         "nvm" => "CoreyButler.NVMforWindows".to_string(),
         "fnm" => "Schniz.fnm".to_string(),
         "go" => "GoLang.Go".to_string(),
@@ -259,7 +260,9 @@ pub(super) fn parse_uv_self_update_dry_run(output: &str) -> (ToolchainUpdateStat
 #[cfg(not(windows))]
 fn brew_verdict(tool: &str, check: impl FnOnce(&[&str]) -> Verdict) -> Option<Verdict> {
     match tool {
-        "uv" | "nvm" | "fnm" | "git" | "gh" | "go" => Some(check(&["outdated", "--verbose", tool])),
+        "uv" | "nvm" | "fnm" | "git" | "gh" | "glab" | "go" => {
+            Some(check(&["outdated", "--verbose", tool]))
+        }
         "dotnet" => Some(check(&["outdated", "--verbose", "--cask", "dotnet-sdk"])),
         _ => None,
     }

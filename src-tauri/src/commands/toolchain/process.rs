@@ -163,12 +163,12 @@ pub(crate) fn apply_child_path_tokio(command: &mut tokio::process::Command) {
 /// 比「`not(windows)` 里再套 unix 专用 API」更容易核对条件编译的恒等式——
 /// `is_executable_file` 依赖 `std::os::unix::fs::PermissionsExt`,只能是 `unix`。
 #[cfg(windows)]
-pub(super) fn cli_hits_on_path(cli: &str) -> Vec<PathBuf> {
+pub(crate) fn cli_hits_on_path(cli: &str) -> Vec<PathBuf> {
     where_hits(cli)
 }
 
 #[cfg(unix)]
-pub(super) fn cli_hits_on_path(cli: &str) -> Vec<PathBuf> {
+pub(crate) fn cli_hits_on_path(cli: &str) -> Vec<PathBuf> {
     path_hits_in(cli, &probe_search_dirs())
 }
 

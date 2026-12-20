@@ -181,6 +181,12 @@ export default {
     gh_cli_timeout: "gh probe timed out",
     gh_cli_output_parse_failed: "gh returned content that could not be parsed",
     gh_cli_incomplete_credentials: "GitHub CLI (gh) returned incomplete credentials",
+    glab_cli_not_found: "GitLab CLI was not found. Install glab and check your PATH",
+    glab_cli_not_logged_in: "Sign in with glab auth login and probe again",
+    glab_cli_timeout: "GitLab CLI timed out. Try again later",
+    glab_cli_failed: "GitLab CLI failed. Check glab auth status",
+    glab_cli_host_mismatch:
+      "The clone URL does not match the GitLab CLI instance. Select the repository again",
     gh_cli_detect_failed: "Failed to detect GitHub CLI",
     gh_cli_credentials_failed: "Failed to get GitHub CLI credentials",
     platform_connection_failed: "Cannot connect to the platform API",
@@ -2088,10 +2094,10 @@ export default {
         jdkNone: "Not configured",
         jdkNoDefault: "No default JDK set; Spring Boot runs fall back to the system PATH",
         jdkLabel: "JDKs:",
-        ghAccountTitle: "Current gh login",
+        ghAccountTitle: "Current {cli} login",
         ghNotLoggedIn: "Not logged in",
         ghLogin: "Log in",
-        ghLoginHint: "Complete the interactive gh auth login in the terminal, then rescan",
+        ghLoginHint: "Complete the interactive {cli} auth login in the terminal, then rescan",
         install: "Install",
         update: "Update",
         updateTo: "Update to {version}",
@@ -2378,6 +2384,8 @@ export default {
       title: "Accounts",
       description:
         "Link GitHub / Gitee / GitLab accounts to browse their repos and clone them with one click.",
+      enableGlabCliHint:
+        "Use accounts signed in through glab in Add Project → Account Repositories",
       enableGhCli: "GitHub CLI (gh)",
       enableGhCliHint:
         'When enabled, a logged-in `gh` CLI appears as an account in the "Add Project → Account Repositories" dropdown.',

@@ -148,7 +148,7 @@ pub(super) fn resolve_op(
         "nvm" | "fnm" | "vp" => node::resolve(tool, op, version, source),
         "dotnet" => dotnet::resolve(op, version, source),
         "go" => go::resolve(tool, op, source),
-        "git" | "gh" => git::resolve(tool, op, source),
+        "git" | "gh" | "glab" => git::resolve(tool, op, source),
         // xcode 的三种状态都在检测结果里:hint 指示是给指引还是不用管,
         // 不由应用发起安装(那是 `xcode-select --install` / App Store 的事)
         "xcode" => Err(unsupported(tool, op)),

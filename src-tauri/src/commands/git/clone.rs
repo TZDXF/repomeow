@@ -99,6 +99,7 @@ pub async fn git_clone(
     validate_clone_url(&url)?;
     validate_clone_transport(&url, account_id.is_some())?;
     let credentials = match account_id {
+        Some(id) if id < 0 => Some(account::glab_git_credentials(id, &url).await?),
         Some(id) if id == account::GH_CLI_ACCOUNT_ID => Some(account::gh_cli_git_credentials().await?),
         Some(id) => {
             let conn = db.0.lock().unwrap();

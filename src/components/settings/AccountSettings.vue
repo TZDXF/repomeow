@@ -27,12 +27,15 @@ import {
 } from "@/lib/accounts";
 import { ghStatusDetail, ghStatusHint, ghStatusStaleInfo } from "@/lib/gh-cli";
 import { formatLocalDateTime } from "@/lib/format";
+import GlabStatus from "@/components/common/GlabStatus.vue";
+import { useGlabCliStore } from "@/stores/glab-cli";
 import { useGhCliStore } from "@/stores/gh-cli";
 import { useSettingsStore } from "@/stores/settings";
 
 const { t } = useI18n(),
   settingsStore = useSettingsStore(),
   ghStore = useGhCliStore(),
+  glabStore = useGlabCliStore(),
   accounts = ref<GitAccount[]>([]),
   loading = ref(false),
   // gh 状态由共用 store 提供(与「添加项目 → 账号仓库」同一份数据源):
@@ -83,6 +86,18 @@ watch(
       probeGh();
     } else {
       ghStore.reset();
+    }
+  },
+  { immediate: true },
+);
+
+watch(
+  () => settingsStore.enableGlabCli,
+  (enabled) => {
+    if (enabled) {
+      void glabStore.ensure();
+    } else {
+      glabStore.reset();
     }
   },
   { immediate: true },
@@ -291,6 +306,20 @@ onCliDataChanged(["account"], reload);
         </p>
       </template>
     </div>
+
+    <div class="mt-4 flex items-center justify-between rounded-lg border px-3 py-2.5">
+      <div class="flex flex-col gap-0.5">
+        <span class="text-sm font-medium">GitLab CLI (glab)</span>
+        <span class="text-xs text-muted-foreground">{{
+          t("settings.accounts.enableGlabCliHint")
+        }}</span>
+      </div>
+      <Switch
+        :model-value="settingsStore.enableGlabCli"
+        @update:model-value="settingsStore.setEnableGlabCli"
+      />
+    </div>
+    <GlabStatus v-if="settingsStore.enableGlabCli" class="mt-2" />
 
     <div class="mt-4 flex flex-col gap-2">
       <div

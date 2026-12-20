@@ -6,12 +6,14 @@ use crate::db::Db;
 use crate::error::{AppError, AppResult, ErrorCode};
 
 mod gh;
+mod glab;
 mod http;
 #[cfg(test)]
 mod tests;
 
 pub(crate) use gh::gh_cli_git_credentials;
 pub use gh::*;
+pub use glab::*;
 use http::*;
 
 #[derive(Debug, Clone, Serialize)]
@@ -339,6 +341,9 @@ pub async fn list_account_repos(db: State<'_, Db>, account_id: i64) -> AppResult
     // GitHub CLI 虚拟账号:不查库,token 取自 gh(进程调用放 blocking 线程)。
     // gh 相关失败已按「未找到 / 未登录 / 调用失败 / 输出无法解析」分类返回,
     // 不再让前端只看到空列表。
+    if account_id < 0 {
+        return glab::repos(account_id).await;
+    }
     if account_id == GH_CLI_ACCOUNT_ID {
         let row = tokio::task::spawn_blocking(gh_cli_account_row)
             .await

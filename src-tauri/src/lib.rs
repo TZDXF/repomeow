@@ -328,6 +328,7 @@ pub fn run() {
             commands::account::list_account_repos,
             commands::account::get_gh_cli_account,
             commands::account::get_gh_cli_status,
+            commands::account::list_glab_cli_accounts,
             commands::open::open_with,
             commands::open::open_with_custom_command,
             commands::open::open_in_editor,
