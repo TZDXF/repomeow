@@ -152,6 +152,16 @@ pub struct GlobalDeploymentStatus {
     fingerprint: String,
     status: String,
 }
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalDiscoveredResource {
+    kind: String,
+    agent_id: String,
+    name: String,
+    path: String,
+    /// 目录是否为符号链接/重解析点;仅用于展示,扫描不会修改链接或其目标。
+    linked: bool,
+}
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct GlobalState {
@@ -164,6 +174,8 @@ pub struct GlobalResourceSnapshot {
     revision: String,
     targets: Vec<GlobalResourceTarget>,
     deployments: Vec<GlobalDeploymentStatus>,
+    /// Agent 目录/配置里已存在、但未登记到喵库部署清单的资源。
+    discovered: Vec<GlobalDiscoveredResource>,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -319,6 +331,7 @@ fn status(library: &Library, root: &Path, entry: &GlobalDeployment) -> String {
 }
 fn snapshot(library: &Library, root: &Path, kind: &str) -> RlResult<GlobalResourceSnapshot> {
     let state = read_state(&state_path(library), root)?;
+    let discovered = discover_existing(root, &state, kind);
     let deployments = state
         .deployments
         .iter()
@@ -351,7 +364,65 @@ fn snapshot(library: &Library, root: &Path, kind: &str) -> RlResult<GlobalResour
         revision: revision(&state)?,
         targets,
         deployments,
+        discovered,
     })
+}
+
+/// 只读发现用户已有配置。与项目 AI 资源的“未托管”扫描一致:不按名称猜测归属,
+/// 只有部署清单里的精确路径(及 MCP 名称)才排除,避免把同名外部目录误认为已托管。
+fn discover_existing(
+    root: &Path,
+    state: &GlobalState,
+    kind: &str,
+) -> Vec<GlobalDiscoveredResource> {
+    let mut found = Vec::new();
+    for target in TARGETS
+        .iter()
+        .filter(|target| kind == "skills" || target.mcp.is_some())
+    {
+        if kind == "skills" {
+            for skill in super::scan_skill_dirs(root, &[target.skill_path]) {
+                if state.deployments.iter().any(|entry| {
+                    entry.kind == kind && entry.agent_id == target.id && entry.path == skill.dir
+                }) {
+                    continue;
+                }
+                let linked = fs::symlink_metadata(root.join(&skill.dir))
+                    .map(|meta| super::deployment_io::is_link(&meta))
+                    .unwrap_or(false);
+                found.push(GlobalDiscoveredResource {
+                    kind: kind.to_string(),
+                    agent_id: target.id.to_string(),
+                    name: skill.name,
+                    path: skill.dir,
+                    linked,
+                });
+            }
+        } else if let Some(mcp) = &target.mcp {
+            for server in super::read_mcp_servers(&root.join(mcp.path), mcp) {
+                if state.deployments.iter().any(|entry| {
+                    entry.kind == kind
+                        && entry.agent_id == target.id
+                        && entry.path == mcp.path
+                        && entry.name == server.name
+                }) {
+                    continue;
+                }
+                let linked = fs::symlink_metadata(root.join(mcp.path))
+                    .map(|meta| super::deployment_io::is_link(&meta))
+                    .unwrap_or(false);
+                found.push(GlobalDiscoveredResource {
+                    kind: kind.to_string(),
+                    agent_id: target.id.to_string(),
+                    name: server.name,
+                    path: mcp.path.to_string(),
+                    linked,
+                });
+            }
+        }
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
+    found
 }
 
 #[tauri::command]
@@ -644,6 +715,67 @@ mod tests {
     }
 
     #[test]
+    fn discovers_existing_global_skills_and_mcp_without_enlisting() {
+        let dir = test_dir();
+        let home = dir.as_path().join("home");
+        fs::create_dir_all(home.join(".codex/skills/existing")).unwrap();
+        fs::write(
+            home.join(".codex/skills/existing/SKILL.md"),
+            "---\nname: existing-skill\ndescription: Already installed\n---\n",
+        )
+        .unwrap();
+        fs::write(
+            home.join(".claude.json"),
+            r#"{"mcpServers":{"existing-mcp":{"command":"existing"}}}"#,
+        )
+        .unwrap();
+        let library = Library::new(dir.as_path().join("library"));
+        library.ensure().unwrap();
+
+        let skills = snapshot(&library, &home, "skills").unwrap();
+        assert!(skills.deployments.is_empty());
+        assert_eq!(skills.discovered.len(), 1);
+        assert_eq!(skills.discovered[0].agent_id, "codex");
+        assert_eq!(skills.discovered[0].name, "existing-skill");
+        assert_eq!(skills.discovered[0].path, ".codex/skills/existing");
+        assert!(!skills.discovered[0].linked);
+
+        let mcp = snapshot(&library, &home, "mcp").unwrap();
+        assert!(mcp.deployments.is_empty());
+        assert_eq!(mcp.discovered.len(), 1);
+        assert_eq!(mcp.discovered[0].agent_id, "claude");
+        assert_eq!(mcp.discovered[0].name, "existing-mcp");
+        assert_eq!(mcp.discovered[0].path, ".claude.json");
+        assert!(!state_path(&library).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn discovery_reads_linked_skills_without_changing_the_link() {
+        use std::os::unix::fs::symlink;
+        let dir = test_dir();
+        let home = dir.as_path().join("home");
+        let external = dir.as_path().join("external");
+        fs::create_dir_all(&external).unwrap();
+        fs::write(external.join("SKILL.md"), "---\nname: linked\n---\n").unwrap();
+        fs::create_dir_all(home.join(".codex/skills")).unwrap();
+        symlink(&external, home.join(".codex/skills/linked")).unwrap();
+        let library = Library::new(dir.as_path().join("library"));
+        library.ensure().unwrap();
+
+        let snapshot = snapshot(&library, &home, "skills").unwrap();
+        assert_eq!(snapshot.discovered.len(), 1);
+        assert_eq!(snapshot.discovered[0].name, "linked");
+        assert!(snapshot.discovered[0].linked);
+        assert!(
+            fs::symlink_metadata(home.join(".codex/skills/linked"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[test]
     fn skill_deploy_tracks_changes_and_never_overwrites_unmanaged_content() {
         let dir = test_dir();
         let home = dir.as_path().join("home");
@@ -667,6 +799,12 @@ mod tests {
         assert!(deployed.is_file());
         assert_eq!(state.deployments.len(), 1);
         assert_eq!(status(&library, &home, &state.deployments[0]), "configured");
+        assert!(
+            snapshot(&library, &home, "skills")
+                .unwrap()
+                .discovered
+                .is_empty()
+        );
         fs::write(&deployed, "locally changed").unwrap();
         assert_eq!(status(&library, &home, &state.deployments[0]), "modified");
         assert!(

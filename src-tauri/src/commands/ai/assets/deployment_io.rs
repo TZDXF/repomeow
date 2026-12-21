@@ -11,7 +11,7 @@ pub(super) fn problem(message: impl Into<String>) -> RlError {
     RlError::coded("project_ai_conflict", message)
 }
 
-fn is_link(meta: &fs::Metadata) -> bool {
+pub(super) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -38,7 +38,7 @@ pub(super) fn safe_path(root: &Path, relative: &str) -> RlResult<PathBuf> {
         target.push(part);
         match fs::symlink_metadata(&target) {
             Ok(meta) if is_link(&meta) => {
-                return Err(problem(format!("link: {}", target.display())))
+                return Err(problem(format!("link: {}", target.display())));
             }
             Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

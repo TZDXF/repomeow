@@ -8,6 +8,7 @@ import {
   Boxes,
   Cable,
   GripVertical,
+  Link2,
   LoaderCircle,
   Plus,
   RefreshCw,
@@ -114,6 +115,14 @@ function resources(agentId: string, kind: ProjectResourceKind) {
   return (manager(kind).snapshot.value?.deployments ?? [])
     .filter((deployment) => deployment.agentId === agentId)
     .sort((a, b) => a.name.localeCompare(b.name));
+}
+function discoveredResources(agentId: string, kind: ProjectResourceKind) {
+  return (manager(kind).snapshot.value?.discovered ?? [])
+    .filter((resource) => resource.agentId === agentId)
+    .sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
+}
+function resourceCount(agentId: string, kind: ProjectResourceKind) {
+  return resources(agentId, kind).length + discoveredResources(agentId, kind).length;
 }
 function needsRepair(deployment: GlobalResourceDeployment) {
   return !["configured", "missing", "sourceMissing"].includes(deployment.status);
@@ -265,8 +274,8 @@ async function toggleVisible(id: string, visible: boolean) {
               <p v-if="selectedAgent.global" class="mt-0.5 text-[10px] text-muted-foreground">
                 {{
                   t("settings.resources.agents.resourceCount", {
-                    skills: resources(selectedAgent.id, "skills").length,
-                    mcp: resources(selectedAgent.id, "mcp").length,
+                    skills: resourceCount(selectedAgent.id, "skills"),
+                    mcp: resourceCount(selectedAgent.id, "mcp"),
                   })
                 }}
               </p>
@@ -306,7 +315,7 @@ async function toggleVisible(id: string, visible: boolean) {
                   <Cable v-else class="size-3.5 text-muted-foreground" />
                   {{ t(`settings.resources.tabs.${kind}`) }}
                   <span class="text-[10px] font-normal text-muted-foreground">{{
-                    resources(selectedAgent.id, kind).length
+                    resourceCount(selectedAgent.id, kind)
                   }}</span>
                   <Button
                     variant="ghost"
@@ -325,7 +334,7 @@ async function toggleVisible(id: string, visible: boolean) {
                     {{ t("settings.resources.global.add") }}
                   </Button>
                 </div>
-                <div v-if="resources(selectedAgent.id, kind).length" class="mt-1 divide-y">
+                <div v-if="resourceCount(selectedAgent.id, kind)" class="mt-1 divide-y">
                   <div
                     v-for="deployment in resources(selectedAgent.id, kind)"
                     :key="deployment.resourceId"
@@ -379,6 +388,34 @@ async function toggleVisible(id: string, visible: boolean) {
                       <RefreshCw v-else-if="needsRepair(deployment)" class="size-3" />
                       <Trash2 v-else class="size-3" />
                     </Button>
+                  </div>
+                  <div
+                    v-for="resource in discoveredResources(selectedAgent.id, kind)"
+                    :key="`${resource.agentId}:${resource.path}:${resource.name}`"
+                    class="flex items-center gap-2 py-2"
+                  >
+                    <div class="min-w-0 flex-1">
+                      <p class="flex items-center gap-1 truncate text-xs" :title="resource.name">
+                        <span class="truncate">{{ resource.name }}</span>
+                        <Link2
+                          v-if="resource.linked"
+                          class="size-3 shrink-0 text-muted-foreground"
+                          :aria-label="t('settings.resources.agents.linked')"
+                        />
+                      </p>
+                      <code
+                        class="block truncate text-[9px] text-muted-foreground"
+                        :title="resource.path"
+                        >{{ resource.path }}</code
+                      >
+                    </div>
+                    <Badge
+                      variant="outline"
+                      class="shrink-0 px-1.5 text-[9px]"
+                      :title="t('settings.resources.agents.unmanagedHint')"
+                    >
+                      {{ t("settings.resources.agents.unmanaged") }}
+                    </Badge>
                   </div>
                 </div>
                 <p v-else class="py-3 text-[10px] text-muted-foreground">

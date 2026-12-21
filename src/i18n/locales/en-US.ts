@@ -2748,6 +2748,10 @@ export default {
           "This agent does not yet support user-level Skills and MCP resource management.",
         resourceCount: "Skills {skills} · MCP {mcp}",
         empty: "No resources added",
+        unmanaged: "Unmanaged",
+        unmanagedHint:
+          "Discovered in the agent's actual configuration. Read-only; the original configuration is never changed or removed automatically",
+        linked: "Symbolic link or reparse point",
         remove: "Remove from this agent",
         addTitle: "Add {kind} to {agent}",
         addDescription:

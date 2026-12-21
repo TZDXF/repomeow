@@ -335,8 +335,12 @@ fn read_mcp_servers(path: &Path, target: &McpTarget) -> Vec<McpServerEntry> {
 /// 按真实目录保留所有实例,同名资源可在不同 Agent 目录各自配置;
 /// 同名合并且去重只发生在前端展示层,后端始终按目录独立处理。
 fn scan_project_skills(root: &Path) -> Vec<ProjectSkill> {
+    scan_skill_dirs(root, SKILL_DIR_PROBES)
+}
+
+fn scan_skill_dirs(root: &Path, probes: &[&str]) -> Vec<ProjectSkill> {
     let mut skills: Vec<ProjectSkill> = Vec::new();
-    for rel_dir in SKILL_DIR_PROBES {
+    for rel_dir in probes {
         let Ok(entries) = fs::read_dir(root.join(rel_dir)) else {
             continue;
         };
