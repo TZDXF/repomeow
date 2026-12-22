@@ -383,6 +383,21 @@ pub struct CustomCommand {
     pub sort_order: i64,
 }
 
+/// 项目阶段 Hook 配置:在指定阶段执行项目内已有命令。
+/// stage: code_update / wiki_update
+/// kind:  packageScript(target_key = "<dir>\n<name>") / customCommand(target_key = 命令 id)
+#[derive(Debug, Clone, Serialize)]
+pub struct ProjectHook {
+    pub id: i64,
+    pub project_id: i64,
+    pub stage: String,
+    pub kind: String,
+    pub target_key: String,
+    pub label: String,
+    pub sort_order: i64,
+    pub created_at: i64,
+}
+
 /// 内嵌终端会话状态(run_command_session 系列命令)
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]

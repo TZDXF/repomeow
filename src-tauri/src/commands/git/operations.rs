@@ -527,6 +527,9 @@ pub async fn git_pull(
     branch: Option<String>,
 ) -> AppResult<GitPullResult> {
     let event_path = path.clone();
+    // 手动 pull 成功且当前 HEAD 真的前进了才触发「代码更新」Hook
+    // (其他分支快进更新引用、无新提交或产生未解决冲突时 HEAD 不变,不触发)
+    let head_before = status_monitor::head_sha(&path);
     let result = run_blocking(move || match branch {
         Some(b) if !b.is_empty() && current_branch(&path).as_deref() != Some(b.as_str()) => {
             pull_branch_blocking(&path, &b)
@@ -535,6 +538,9 @@ pub async fn git_pull(
     })
     .await?;
     publish_write_status(&app, &event_path, &result.status, "pull", true);
+    if head_before.is_some() && status_monitor::head_sha(&event_path) != head_before {
+        crate::commands::hook::spawn_stage_hooks_for_path(&app, &event_path, "code_update");
+    }
     Ok(result)
 }
 

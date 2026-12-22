@@ -36,6 +36,7 @@ import RelocateProjectDialog from "@/components/project/RelocateProjectDialog.vu
 import ProjectNotifySettings from "@/components/project/ProjectNotifySettings.vue";
 import CommandCards from "@/components/scripts/CommandCards.vue";
 import CustomCommands from "@/components/scripts/CustomCommands.vue";
+import ProjectHooks from "@/components/scripts/ProjectHooks.vue";
 import PackageScripts from "@/components/scripts/PackageScripts.vue";
 import ProjectWorkspaceMenu from "@/components/project/ProjectWorkspaceMenu.vue";
 import TagPicker from "@/components/tags/TagPicker.vue";
@@ -638,6 +639,11 @@ async function saveDesc() {
                 <div class="min-w-0">
                   <CustomCommands :project="worktreeProject ?? project" />
                 </div>
+              </div>
+              <div class="px-6 pb-6 pt-3">
+                <!-- Hook 配置属于项目主工作区:后端校验/解析/触发都按 projects.path;
+                     切到 worktree 时用主 project 展示并禁用编辑,避免选项来自 worktree 而后端校验主工作区。 -->
+                <ProjectHooks :project="project" :disabled="!!activeWorktreePath" />
               </div>
             </template>
             <AiAssetsView v-else :project="worktreeProject ?? project" />

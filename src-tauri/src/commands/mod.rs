@@ -9,6 +9,7 @@ pub mod file_history;
 pub mod files;
 pub mod git;
 pub mod hidden;
+pub mod hook;
 pub mod java;
 pub mod notify;
 pub mod open;

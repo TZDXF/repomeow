@@ -548,7 +548,7 @@ pub(crate) fn run_command_session_impl(
 ) -> AppResult<TerminalSessionInfo> {
     let work_dir = cwd.unwrap_or(path);
     let kind = kind
-        .filter(|k| matches!(*k, "npm" | "custom" | "java" | "docker" | "ai"))
+        .filter(|k| matches!(*k, "npm" | "custom" | "java" | "docker" | "ai" | "hook"))
         .unwrap_or("command");
     let label = label.unwrap_or(command).trim();
     let name = if kind == "npm" || kind == "custom" {
@@ -636,6 +636,16 @@ pub fn list_command_sessions(
         .into_iter()
         .map(tab)
         .collect())
+}
+
+/// 查询会话当前状态(阶段 Hook 顺序执行时等待前一条命令结束;会话已移除返回 None)。
+pub(crate) fn session_status_impl(
+    manager: &Arc<TerminalManager>,
+    id: u64,
+) -> Option<TerminalSessionStatus> {
+    service::get(&manager.0, id)
+        .ok()
+        .map(|entry| tab(entry).status)
 }
 
 /// 全部会话:运行中优先,其余按启动时间倒序。
