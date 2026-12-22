@@ -548,7 +548,7 @@ pub(crate) fn run_command_session_impl(
 ) -> AppResult<TerminalSessionInfo> {
     let work_dir = cwd.unwrap_or(path);
     let kind = kind
-        .filter(|k| matches!(*k, "npm" | "custom" | "java" | "docker" | "ai"))
+        .filter(|k| matches!(*k, "npm" | "custom" | "java" | "docker" | "ai" | "hook"))
         .unwrap_or("command");
     let label = label.unwrap_or(command).trim();
     let name = if kind == "npm" || kind == "custom" {

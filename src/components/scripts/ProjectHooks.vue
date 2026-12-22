@@ -29,7 +29,7 @@ import { useProjectOverviewStore } from "@/stores/project-overview";
 import type { CustomCommand, Project, ProjectHook, ProjectHookStage } from "@/types";
 
 const { t } = useI18n(),
-  props = defineProps<{ project: Project }>(),
+  props = defineProps<{ project: Project; disabled?: boolean }>(),
   overviewStore = useProjectOverviewStore(),
   assetsStore = useProjectAssetsStore(),
   hooks = ref<ProjectHook[]>([]),
@@ -94,12 +94,14 @@ onProjectPageReactivated(() => {
   void loadHooks();
   void loadOptions();
 });
-onCliDataChanged(["script"], () => void loadOptions());
+// 自定义命令可能被 Hook 引用:脚本数据变更后同时刷新选项与 Hook 列表
+// (后端编辑命令同步展示名、删除命令清理 Hook,避免卡片残留旧名称或已删除条目)
+onCliDataChanged(["script"], () => void load());
 
 let unlistenHooks: UnlistenFn | undefined, unlistenCommands: UnlistenFn | undefined;
 onMounted(async () => {
   unlistenHooks = await onListen("projects://hooks-changed", () => void loadHooks());
-  unlistenCommands = await onListen("projects://custom-commands-changed", () => void loadOptions());
+  unlistenCommands = await onListen("projects://custom-commands-changed", () => void load());
 });
 onUnmounted(() => {
   unlistenHooks?.();
@@ -108,7 +110,7 @@ onUnmounted(() => {
 
 async function addHook(stage: ProjectHookStage) {
   const choice = decodeHookChoice(drafts[stage]);
-  if (!choice || adding.value) {
+  if (!choice || adding.value || props.disabled) {
     return;
   }
   adding.value = stage;
@@ -141,7 +143,7 @@ const pendingRemove = ref<ProjectHook | null>(null),
 
 async function confirmRemove() {
   const hook = pendingRemove.value;
-  if (!hook) {
+  if (!hook || props.disabled) {
     return;
   }
   try {
@@ -164,6 +166,12 @@ async function confirmRemove() {
     </CardHeader>
     <CardContent class="flex flex-col gap-4">
       <p class="text-xs text-muted-foreground">{{ t("hooks.hint") }}</p>
+      <p
+        v-if="disabled"
+        class="rounded-md border bg-muted/40 px-2.5 py-2 text-xs text-muted-foreground"
+      >
+        {{ t("hooks.worktreeDisabledHint") }}
+      </p>
       <div v-for="stage in HOOK_STAGES" :key="stage" class="flex flex-col gap-2">
         <div>
           <div class="text-sm font-medium">{{ t(`hooks.stages.${stage}.title`) }}</div>
@@ -194,7 +202,8 @@ async function confirmRemove() {
             <Button
               variant="ghost"
               size="icon"
-              class="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive"
+              class="h-7 w-7 shrink-0 text-muted-foreground hover:text-destructive disabled:pointer-events-none disabled:opacity-40"
+              :disabled="disabled"
               :title="t('hooks.remove')"
               :aria-label="t('hooks.remove')"
               @click="pendingRemove = hook"
@@ -208,6 +217,7 @@ async function confirmRemove() {
           <NativeSelect
             v-model="drafts[stage]"
             class="min-w-0 flex-1"
+            :disabled="disabled"
             :aria-label="t(`hooks.stages.${stage}.title`)"
           >
             <NativeSelectOption value="" disabled>
@@ -241,7 +251,7 @@ async function confirmRemove() {
           <Button
             size="sm"
             variant="outline"
-            :disabled="!drafts[stage] || adding !== null"
+            :disabled="disabled || !drafts[stage] || adding !== null"
             @click="addHook(stage)"
           >
             {{ t("hooks.add") }}

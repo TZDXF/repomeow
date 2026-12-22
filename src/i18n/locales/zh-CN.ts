@@ -1822,6 +1822,8 @@ export default {
   hooks: {
     title: "Hook 配置",
     hint: "在项目阶段自动执行已有命令，只能从项目内现有 npm scripts 与自定义命令中选择；同一阶段内按添加顺序依次在终端执行。",
+    worktreeDisabledHint:
+      "Hook 仅作用于项目主工作区，配置、命令解析与触发均以主工作区为准；当前正在查看 worktree，切回主工作区后可编辑。",
     add: "添加",
     added: "Hook 已添加",
     deleted: "Hook 已删除",

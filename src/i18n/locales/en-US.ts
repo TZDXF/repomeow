@@ -1909,6 +1909,8 @@ export default {
   hooks: {
     title: "Hooks",
     hint: "Run existing project commands automatically at a project stage. Only existing npm scripts and custom commands can be selected; hooks in the same stage run sequentially in the terminal in the order added.",
+    worktreeDisabledHint:
+      "Hooks apply to the project main workspace only; validation, command resolution and triggers use the main workspace. You are viewing a worktree — switch back to the main workspace to edit.",
     add: "Add",
     added: "Hook added",
     deleted: "Hook deleted",
