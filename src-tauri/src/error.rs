@@ -190,6 +190,8 @@ pub enum ErrorCode {
     HookDuplicate,
     /// Hook 配置不合法(超时/过滤/动作参数/URL 等)
     HookInvalidConfig,
+    /// Hook 动作执行失败(Webhook 网络/非 2xx、AI 空结果等;message 含 host/状态码等上下文)
+    HookActionFailed,
 
     // ── 内嵌终端 ──────────────────────────────────────────────────────
     /// 会话不存在或已被移除
@@ -419,6 +421,7 @@ impl ErrorCode {
             Self::HookStageBlocked => "hook_stage_blocked",
             Self::HookDuplicate => "hook_duplicate",
             Self::HookInvalidConfig => "hook_invalid_config",
+            Self::HookActionFailed => "hook_action_failed",
             // 内嵌终端
             Self::TerminalSessionNotFound => "terminal_session_not_found",
             Self::TerminalSpawnFailed => "terminal_spawn_failed",
