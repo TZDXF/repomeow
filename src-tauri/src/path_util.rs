@@ -65,6 +65,23 @@ pub(crate) fn absolute_project_path(input: &str) -> std::io::Result<String> {
     Ok(clean_str(&path.to_string_lossy()))
 }
 
+/// canonicalize 后归一为 clean 形态；Windows 剥掉 `\\?\\` / `\\?\\UNC\` verbatim 前缀。
+/// 避免落库的普通绝对路径与 canonical 结果因前缀不同而无法匹配，或传给 Git CLI 变成 `//?/`。
+pub(crate) fn canonical_clean(path: &Path) -> String {
+    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    let text = resolved.to_string_lossy();
+    #[cfg(windows)]
+    {
+        if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+            return clean_str(&format!(r"\\{rest}"));
+        }
+        if let Some(rest) = text.strip_prefix(r"\\?\") {
+            return clean_str(rest);
+        }
+    }
+    clean_str(text.as_ref())
+}
+
 /// `clean_str` 的 PathBuf 形式(HashMap key、路径比较用)
 pub fn clean(path: &Path) -> PathBuf {
     PathBuf::from(clean_str(&path.to_string_lossy()))
@@ -131,6 +148,17 @@ pub fn to_native_separator(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_clean_strips_verbatim_prefix() {
+        let dir = std::env::temp_dir().canonicalize().unwrap();
+        let raw = dir.to_string_lossy();
+        assert!(raw.starts_with(r"\\?\"));
+        let cleaned = canonical_clean(&dir);
+        assert!(!cleaned.starts_with(r"\\?\"));
+        assert_eq!(cleaned, clean_str(&dir.to_string_lossy()));
+    }
 
     #[cfg(windows)]
     #[test]

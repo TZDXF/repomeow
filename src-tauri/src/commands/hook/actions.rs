@@ -890,7 +890,7 @@ mod tests {
             resolve_command_action_with_conn(&conn, "/repo/demo/", &hook, " --host 0.0.0.0")
                 .unwrap();
         assert_eq!(command, "pnpm run dev --host 0.0.0.0");
-        assert_eq!(cwd, "/repo/demo");
+        assert_eq!(cwd, clean_str("/repo/demo"));
 
         assert!(resolve_command_action_with_conn(
             &conn,

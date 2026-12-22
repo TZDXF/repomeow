@@ -1215,17 +1215,23 @@ mod tests {
             work_dir: Some("/repo/worktrees/feat/".into()),
             ..HookTriggerContext::default()
         };
-        assert_eq!(base_cwd_for_hook(&hook, &ctx), "/repo/worktrees/feat");
+        assert_eq!(
+            base_cwd_for_hook(&hook, &ctx),
+            clean_str("/repo/worktrees/feat")
+        );
         let project_mode = ProjectHook {
             cwd_mode: "project".into(),
             ..hook.clone()
         };
-        assert_eq!(base_cwd_for_hook(&project_mode, &ctx), "/repo/main");
+        assert_eq!(
+            base_cwd_for_hook(&project_mode, &ctx),
+            clean_str("/repo/main")
+        );
         let no_wt = HookTriggerContext {
             work_dir: None,
             ..ctx
         };
-        assert_eq!(base_cwd_for_hook(&hook, &no_wt), "/repo/main");
+        assert_eq!(base_cwd_for_hook(&hook, &no_wt), clean_str("/repo/main"));
     }
 
     #[cfg(unix)]
