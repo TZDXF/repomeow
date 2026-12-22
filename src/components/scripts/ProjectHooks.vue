@@ -1,118 +1,118 @@
 <script setup lang="ts">
 import { onCliDataChanged } from "@/lib/cli-sync";
 import { onProjectPageReactivated } from "@/composables/useProjectPageState";
-import { computed, onMounted, onUnmounted, reactive, ref, watch, type Component } from "vue";
-import { VueDraggable } from "vue-draggable-plus";
+import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } from "vue";
+import { useLocalStorage } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import {
-  BookOpenText,
-  GitPullRequest,
-  GripVertical,
-  Info,
-  Inbox,
-  Plus,
-  Search,
-  SquareTerminal,
-  Trash2,
+  Activity,
+  ArrowLeftRight,
+  GitBranch,
+  Layers,
+  ListChecks,
+  ShieldAlert,
+  Sparkles,
   TriangleAlert,
 } from "@lucide/vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
-import { DropdownMenuContent } from "@/components/common/project-floating-content";
-import ScrollArea from "@/components/common/ScrollArea.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
-import { Input } from "@/components/ui/input";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
-import { cmd, onListen } from "@/lib/tauri";
 import {
+  HOOK_POST_STAGES,
+  HOOK_PRE_STAGES,
   HOOK_STAGES,
   buildHookCommandOptions,
   decodeHookChoice,
-  encodeHookChoice,
-  hookOptionKey,
-  isHookTargetAvailable,
-  type HookCommandOption,
+  hookNavigation,
+  isPreHookStage,
+  latestRunForStage,
+  latestRunsByHook,
 } from "@/lib/project-hooks";
+import { cmd, onListen } from "@/lib/tauri";
+import { useTerminalStore } from "@/stores/terminal";
 import { useProjectAssetsStore } from "@/stores/project-assets";
 import { useProjectOverviewStore } from "@/stores/project-overview";
-import type { CustomCommand, Project, ProjectHook, ProjectHookStage } from "@/types";
+import type {
+  CustomCommand,
+  Project,
+  ProjectHook,
+  ProjectHookKind,
+  ProjectHookRun,
+  ProjectHookStage,
+} from "@/types";
+import HookCommandLibrary from "./hooks/HookCommandLibrary.vue";
+import HookStagePanel from "./hooks/HookStagePanel.vue";
+import NativeGitHooksCard from "./hooks/NativeGitHooksCard.vue";
+import { STAGE_ICONS } from "./hooks/hook-meta";
 
-const HOOK_SOURCE_GROUP = { name: "project-hooks", pull: "clone", put: false } as const,
-  HOOK_STAGE_GROUP = { name: "project-hooks", pull: false, put: true } as const;
+const HookConfigDialog = defineAsyncComponent(() => import("./hooks/HookConfigDialog.vue")),
+  HookRunHistoryDialog = defineAsyncComponent(() => import("./hooks/HookRunHistoryDialog.vue")),
+  HookTransferDialog = defineAsyncComponent(() => import("./hooks/HookTransferDialog.vue"));
 
-const { t } = useI18n(),
-  props = defineProps<{ project: Project; disabled?: boolean }>(),
+const props = withDefaults(defineProps<{ project: Project; disabled?: boolean }>(), {
+    disabled: false,
+  }),
+  { t } = useI18n(),
   overviewStore = useProjectOverviewStore(),
   assetsStore = useProjectAssetsStore(),
+  terminalStore = useTerminalStore(),
   hooks = ref<ProjectHook[]>([]),
+  runs = ref<ProjectHookRun[]>([]),
   customCommands = ref<CustomCommand[]>([]),
   optionsReady = ref(false),
   adding = ref(false),
   savingOrder = ref(false),
-  query = ref("");
+  runningStage = ref(false);
+
+const savedStages = useLocalStorage<Record<string, ProjectHookStage>>(
+    "repomeow.hook-active-stage",
+    {},
+  ),
+  activeStage = computed<ProjectHookStage>({
+    get: () => {
+      const saved = savedStages.value[String(props.project.id)];
+      return saved && HOOK_STAGES.includes(saved) ? saved : "code_update";
+    },
+    set: (stage) => {
+      savedStages.value = { ...savedStages.value, [String(props.project.id)]: stage };
+    },
+  });
 
 const packageGroups = computed(() => assetsStore.assetsOf(props.project)?.package_scripts ?? []),
   options = computed(() => buildHookCommandOptions(customCommands.value, packageGroups.value)),
-  optionByKey = computed(
+  activeHooks = computed(() => hooks.value.filter((hook) => hook.stage === activeStage.value)),
+  latestByHook = computed(() => latestRunsByHook(runs.value)),
+  latestByStage = computed(
     () =>
-      new Map(
-        options.value.map((option) => [hookOptionKey(option.kind, option.targetKey), option]),
-      ),
-  ),
-  filteredOptions = computed(() => {
-    const keyword = query.value.trim().toLowerCase();
-    if (!keyword) {
-      return options.value;
-    }
-    return options.value.filter(
-      (option) =>
-        option.label.toLowerCase().includes(keyword) ||
-        option.command.toLowerCase().includes(keyword) ||
-        (option.groupDir ?? "").toLowerCase().includes(keyword),
-    );
-  }),
-  customOptions = computed(() =>
-    filteredOptions.value.filter((option) => option.kind === "customCommand"),
-  ),
-  scriptOptions = computed(() =>
-    filteredOptions.value.filter((option) => option.kind === "packageScript"),
+      new Map(HOOK_STAGES.map((stage) => [stage, latestRunForStage(runs.value, stage)] as const)),
   );
 
-const stageIcons: Record<ProjectHookStage, Component> = {
-  code_update: GitPullRequest,
-  wiki_update: BookOpenText,
-};
-
-/** 各阶段可拖拽列表:与 hooks 同步,VueDraggable 更新顺序或接收克隆项后由事件提交持久化 */
-const stageLists = reactive<Record<ProjectHookStage, ProjectHook[]>>({
-  code_update: [],
-  wiki_update: [],
-});
-watch(
-  hooks,
-  (all) => {
-    for (const stage of HOOK_STAGES) {
-      stageLists[stage] = all.filter((hook) => hook.stage === stage);
-    }
-  },
-  { immediate: true },
-);
-
-function optionOf(hook: ProjectHook): HookCommandOption | undefined {
-  return optionByKey.value.get(hookOptionKey(hook.kind, hook.target_key));
+function stageHooks(stage: ProjectHookStage): ProjectHook[] {
+  return hooks.value.filter((hook) => hook.stage === stage);
 }
 
-function optionLabel(option: HookCommandOption): string {
-  if (option.kind === "customCommand") {
-    return option.label;
+function enabledCount(stage: ProjectHookStage): number {
+  return stageHooks(stage).filter((hook) => hook.enabled).length;
+}
+
+function stageDotClass(stage: ProjectHookStage): string {
+  const status = latestByStage.value.get(stage)?.status;
+  if (status === "failed") {
+    return "bg-destructive";
   }
-  return option.groupDir && option.groupDir !== "."
-    ? t("hooks.optionScriptDir", { name: option.label, dir: option.groupDir })
-    : option.label;
+  if (status === "running" || status === "queued") {
+    return "animate-pulse bg-sky-500";
+  }
+  if (status === "timeout") {
+    return "bg-amber-500";
+  }
+  if (status === "skipped") {
+    return "bg-muted-foreground/50";
+  }
+  return "bg-emerald-500";
 }
 
 async function loadHooks() {
@@ -123,86 +123,147 @@ async function loadHooks() {
   }
 }
 
-async function loadOptions() {
-  const [overview] = await Promise.all([
-    overviewStore.refresh(props.project.id),
-    assetsStore.refresh(props.project),
-  ]);
-  customCommands.value = overview.custom_commands;
-  optionsReady.value = true;
+async function loadRuns() {
+  try {
+    runs.value = await cmd<ProjectHookRun[]>("list_project_hook_runs", {
+      projectId: props.project.id,
+      stage: null,
+      limit: 200,
+    });
+  } catch {
+    // 历史查询失败不干扰配置编辑;下次事件或手动刷新会重试
+  }
 }
 
-async function load() {
-  await Promise.all([loadHooks(), loadOptions()]);
+async function loadOptions() {
+  try {
+    const [overview] = await Promise.all([
+      overviewStore.refresh(props.project.id),
+      assetsStore.refresh(props.project),
+    ]);
+    customCommands.value = overview.custom_commands;
+  } catch (e) {
+    toast.error(String(e));
+  } finally {
+    optionsReady.value = true;
+  }
+}
+
+function loadAll() {
+  return Promise.all([loadHooks(), loadRuns(), loadOptions()]);
 }
 
 watch(
   () => [props.project.id, props.project.path],
   () => {
-    query.value = "";
-    void load();
+    void loadAll();
   },
   { immediate: true },
 );
 onProjectPageReactivated(() => {
   void loadHooks();
+  void loadRuns();
   void loadOptions();
 });
-// 自定义命令可能被 Hook 引用:脚本数据变更后同时刷新选项与 Hook 列表
-// (后端编辑命令同步展示名、删除命令清理 Hook,避免卡片残留旧名称或已删除条目)
-onCliDataChanged(["script"], () => void load());
+onCliDataChanged(["script"], () => void loadAll());
 
-let unlistenHooks: UnlistenFn | undefined, unlistenCommands: UnlistenFn | undefined;
+let unlistenHooks: UnlistenFn | undefined,
+  unlistenCommands: UnlistenFn | undefined,
+  unlistenRuns: UnlistenFn | undefined,
+  runsTimer: ReturnType<typeof setTimeout> | undefined,
+  disposed = false;
+
+function scheduleRunsRefresh() {
+  if (runsTimer !== undefined) {
+    clearTimeout(runsTimer);
+  }
+  runsTimer = setTimeout(() => {
+    runsTimer = undefined;
+    void loadRuns();
+  }, 200);
+}
+
 onMounted(async () => {
-  unlistenHooks = await onListen("projects://hooks-changed", () => void loadHooks());
-  unlistenCommands = await onListen("projects://custom-commands-changed", () => void load());
+  const offHooks = await onListen("projects://hooks-changed", () => void loadHooks());
+  if (disposed) {
+    offHooks();
+    return;
+  }
+  unlistenHooks = offHooks;
+  const offCommands = await onListen("projects://custom-commands-changed", () => void loadAll());
+  if (disposed) {
+    offCommands();
+    return;
+  }
+  unlistenCommands = offCommands;
+  const offRuns = await onListen<{ projectId?: number }>(
+    "project-hook-runs://changed",
+    (payload) => {
+      if (payload?.projectId === props.project.id) {
+        scheduleRunsRefresh();
+      }
+    },
+  );
+  if (disposed) {
+    offRuns();
+  } else {
+    unlistenRuns = offRuns;
+  }
 });
 onUnmounted(() => {
+  disposed = true;
   unlistenHooks?.();
   unlistenCommands?.();
+  unlistenRuns?.();
+  if (runsTimer !== undefined) {
+    clearTimeout(runsTimer);
+  }
 });
 
-async function addHook(
-  stage: ProjectHookStage,
-  choice: { kind: ProjectHook["kind"]; targetKey: string } | null,
-  index?: number,
-) {
-  if (!choice || adding.value || props.disabled) {
+async function addChoice(payload: {
+  stage: ProjectHookStage;
+  kind: ProjectHookKind;
+  targetKey: string;
+  index?: number;
+}) {
+  if (props.disabled || adding.value || !payload.targetKey) {
     return;
   }
   adding.value = true;
   try {
     await cmd("create_project_hook", {
       projectId: props.project.id,
-      stage,
-      kind: choice.kind,
-      targetKey: choice.targetKey,
-      index,
+      stage: payload.stage,
+      kind: payload.kind,
+      targetKey: payload.targetKey,
+      index: payload.index ?? null,
     });
+    activeStage.value = payload.stage;
     await loadHooks();
     toast.success(t("hooks.added"));
   } catch (e) {
     toast.error(String(e));
+    await loadHooks();
   } finally {
     adding.value = false;
   }
 }
 
-/** 从左侧面板拖入阶段列表:取出克隆元素的原始命令标识,移除库默认塞入的临时克隆项后按位置落库 */
-async function onStageAdd(
-  event: { newDraggableIndex?: number; newIndex?: number; item: HTMLElement },
-  stage: ProjectHookStage,
-) {
-  const pos = event.newDraggableIndex ?? event.newIndex ?? stageLists[stage].length;
-  const items = stageLists[stage] as unknown as { id?: number }[];
-  if (pos >= 0 && pos < items.length && typeof items[pos]?.id !== "number") {
-    stageLists[stage].splice(pos, 1);
+function onDropChoice(payload: { raw: string; index: number }) {
+  const choice = decodeHookChoice(payload.raw);
+  if (!choice) {
+    void loadHooks();
+    return;
   }
-  const raw = event.item.dataset.hookChoice ?? "";
-  await addHook(stage, decodeHookChoice(raw), pos);
+  void addChoice({
+    stage: activeStage.value,
+    kind: choice.kind,
+    targetKey: choice.targetKey,
+    index: payload.index,
+  });
 }
 
-async function persistHookOrder(stage: ProjectHookStage) {
+async function persistOrder(ids: number[]) {
   if (savingOrder.value || adding.value || props.disabled) {
     return;
   }
@@ -210,14 +271,69 @@ async function persistHookOrder(stage: ProjectHookStage) {
   try {
     await cmd("reorder_project_hooks", {
       projectId: props.project.id,
-      stage,
-      ids: stageLists[stage].map((hook) => hook.id),
+      stage: activeStage.value,
+      ids,
     });
   } catch (e) {
     toast.error(String(e));
     await loadHooks();
   } finally {
     savingOrder.value = false;
+  }
+}
+
+async function toggleEnabled(payload: { hook: ProjectHook; enabled: boolean }) {
+  if (props.disabled) {
+    return;
+  }
+  try {
+    await cmd("set_project_hook_enabled", {
+      id: payload.hook.id,
+      enabled: payload.enabled,
+    });
+    await loadHooks();
+  } catch (e) {
+    toast.error(String(e));
+    await loadHooks();
+  }
+}
+
+async function runNow(hook?: ProjectHook) {
+  if (props.disabled) {
+    return;
+  }
+  if (hook) {
+    try {
+      await cmd<string>("run_project_hooks_now", {
+        projectId: props.project.id,
+        stage: hook.stage,
+        hookId: hook.id,
+        workDir: null,
+      });
+      toast.success(t("hooks.testRunStarted", { name: hook.label }));
+      scheduleRunsRefresh();
+    } catch (e) {
+      toast.error(String(e));
+    }
+    return;
+  }
+  if (runningStage.value) {
+    return;
+  }
+  runningStage.value = true;
+  try {
+    await cmd<string>("run_project_hooks_now", {
+      projectId: props.project.id,
+      stage: activeStage.value,
+      hookId: null,
+      workDir: null,
+    });
+    toast.success(t("hooks.stageRunStarted"));
+    scheduleRunsRefresh();
+  } catch (e) {
+    toast.error(String(e));
+  } finally {
+    runningStage.value = false;
   }
 }
 
@@ -244,10 +360,127 @@ async function confirmRemove() {
     toast.error(String(e));
   }
 }
+
+// ── 配置、历史、导入导出对话框 ────────────────────────────────────────────────
+
+const configOpen = ref(false),
+  editingHook = ref<ProjectHook | null>(null),
+  configInitialKind = ref<ProjectHookKind>("inlineCommand"),
+  configInitialStage = ref<ProjectHookStage>("code_update"),
+  historyOpen = ref(false),
+  historyInitialStage = ref<ProjectHookStage | "all">("all"),
+  historyFocusHookId = ref<number | null>(null),
+  transferOpen = ref(false);
+
+function openCreate(kind: ProjectHookKind) {
+  editingHook.value = null;
+  configInitialKind.value = kind;
+  configInitialStage.value = activeStage.value;
+  configOpen.value = true;
+}
+
+function openEdit(hook: ProjectHook) {
+  editingHook.value = hook;
+  configInitialKind.value = hook.kind;
+  configInitialStage.value = hook.stage;
+  configOpen.value = true;
+}
+
+function openHistory(hookId: number | null) {
+  historyFocusHookId.value = hookId;
+  historyInitialStage.value = hookId ? "all" : activeStage.value;
+  historyOpen.value = true;
+}
+
+// ── 终端会话聚焦与外部导航消费 ───────────────────────────────────────────────
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function focusTerminalSession(sessionId: number): Promise<boolean> {
+  try {
+    await terminalStore.init();
+  } catch {
+    return false;
+  }
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await terminalStore.refresh();
+    const session = terminalStore.sessions.find(
+      (item) => item.id === sessionId && item.project_id === props.project.id,
+    );
+    if (session) {
+      terminalStore.activeId = session.id;
+      terminalStore.open = true;
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      terminalStore.activeId = session.id;
+      return true;
+    }
+    await delay(250);
+  }
+  return false;
+}
+
+async function onOpenSession(sessionId: number) {
+  historyOpen.value = false;
+  const found = await focusTerminalSession(sessionId);
+  if (!found) {
+    historyFocusHookId.value = null;
+    historyInitialStage.value = "all";
+    historyOpen.value = true;
+    toast.info(t("hooks.sessionGone"));
+  }
+}
+
+watch(
+  () => hookNavigation.nonce,
+  () => {
+    if (
+      hookNavigation.hooksConsumed ||
+      hookNavigation.nonce === 0 ||
+      Date.now() - hookNavigation.requestedAt > 10_000
+    ) {
+      hookNavigation.hooksConsumed = true;
+      return;
+    }
+    if (hookNavigation.projectId !== props.project.id) {
+      return;
+    }
+    hookNavigation.hooksConsumed = true;
+    if (hookNavigation.sessionId != null) {
+      void onOpenSession(hookNavigation.sessionId);
+    } else if (hookNavigation.openHistory) {
+      historyFocusHookId.value = null;
+      historyInitialStage.value = "all";
+      historyOpen.value = true;
+    }
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
-  <div class="flex flex-col gap-4 px-6 pb-6 pt-2">
+  <div class="flex flex-col gap-4 px-4 pb-6 pt-3 sm:px-6">
+    <div
+      class="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/20 px-3.5 py-3"
+    >
+      <div class="flex min-w-0 items-start gap-2.5">
+        <div
+          class="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary"
+        >
+          <Sparkles class="size-4" />
+        </div>
+        <div class="min-w-0 space-y-0.5">
+          <h2 class="text-sm font-semibold">{{ t("hooks.title") }}</h2>
+          <p class="text-xs text-muted-foreground">{{ t("hooks.intro") }}</p>
+        </div>
+      </div>
+      <Button variant="outline" size="sm" @click="transferOpen = true">
+        <ArrowLeftRight class="size-3.5" />
+        {{ t("hooks.transferEntry") }}
+      </Button>
+    </div>
+
     <div
       v-if="disabled"
       class="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-700 dark:text-amber-400"
@@ -256,329 +489,191 @@ async function confirmRemove() {
       <span>{{ t("hooks.worktreeDisabledHint") }}</span>
     </div>
 
-    <div class="grid items-start gap-4 lg:grid-cols-[minmax(260px,320px)_minmax(0,1fr)]">
-      <!-- 可选命令面板:只出不进的克隆拖拽源,同时支持「+」选择目标阶段 -->
-      <Card class="gap-3">
-        <CardHeader class="pb-0">
-          <div class="flex items-center gap-2">
-            <SquareTerminal class="size-4 shrink-0 text-primary" />
-            <CardTitle class="text-sm font-semibold">
-              {{ t("hooks.availableCommands") }}
-            </CardTitle>
-          </div>
-          <div v-if="options.length" class="relative mt-2">
-            <Search
-              class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-            />
-            <Input
-              v-model="query"
-              :placeholder="t('hooks.searchPlaceholder')"
-              :aria-label="t('hooks.searchPlaceholder')"
-              class="h-8 pl-8 text-xs"
-            />
-          </div>
-        </CardHeader>
-        <CardContent>
-          <ScrollArea v-if="options.length" class="max-h-[26rem]">
-            <div class="flex flex-col gap-3 pr-1">
-              <div v-if="customOptions.length" class="flex flex-col gap-1.5">
-                <div class="px-1 text-[11px] font-medium text-muted-foreground">
-                  {{ t("hooks.groupCustom") }} · {{ customOptions.length }}
-                </div>
-                <VueDraggable
-                  :model-value="customOptions"
-                  :group="HOOK_SOURCE_GROUP"
-                  :sort="false"
-                  :disabled="disabled || adding"
-                  :animation="150"
-                  :force-fallback="true"
-                  :fallback-tolerance="5"
-                  ghost-class="opacity-40"
-                  class="flex flex-col gap-1.5"
-                >
-                  <div
-                    v-for="option in customOptions"
-                    :key="encodeHookChoice(option.kind, option.targetKey)"
-                    :data-hook-choice="encodeHookChoice(option.kind, option.targetKey)"
-                    class="flex touch-none select-none items-center gap-2 rounded-md border bg-card px-2 py-1.5 transition-colors hover:border-primary/40 hover:bg-accent/50"
-                    :class="disabled ? '' : 'cursor-grab active:cursor-grabbing'"
-                  >
-                    <GripVertical
-                      class="size-3.5 shrink-0 text-muted-foreground/60"
-                      aria-hidden="true"
-                    />
-                    <div class="min-w-0 flex-1">
-                      <div class="truncate text-xs font-medium" :title="optionLabel(option)">
-                        {{ optionLabel(option) }}
-                      </div>
-                      <div
-                        class="truncate font-mono text-[11px] text-muted-foreground"
-                        :title="option.command"
-                      >
-                        {{ option.command }}
-                      </div>
-                    </div>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger as-child>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          :disabled="disabled || adding"
-                          :title="t('hooks.addToStage')"
-                          :aria-label="t('hooks.addToStage')"
-                          @click.stop
-                        >
-                          <Plus class="size-3.5" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" class="w-40" @click.stop>
-                        <DropdownMenuItem
-                          v-for="stage in HOOK_STAGES"
-                          :key="stage"
-                          class="gap-2 text-xs"
-                          @click="
-                            addHook(stage, { kind: option.kind, targetKey: option.targetKey })
-                          "
-                        >
-                          <component :is="stageIcons[stage]" class="size-3.5" />
-                          {{ t(`hooks.stages.${stage}.title`) }}
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </div>
-                </VueDraggable>
-              </div>
-
-              <div v-if="scriptOptions.length" class="flex flex-col gap-1.5">
-                <div class="px-1 text-[11px] font-medium text-muted-foreground">
-                  {{ t("hooks.groupNpm") }} · {{ scriptOptions.length }}
-                </div>
-                <VueDraggable
-                  :model-value="scriptOptions"
-                  :group="HOOK_SOURCE_GROUP"
-                  :sort="false"
-                  :disabled="disabled || adding"
-                  :animation="150"
-                  :force-fallback="true"
-                  :fallback-tolerance="5"
-                  ghost-class="opacity-40"
-                  class="flex flex-col gap-1.5"
-                >
-                  <div
-                    v-for="option in scriptOptions"
-                    :key="encodeHookChoice(option.kind, option.targetKey)"
-                    :data-hook-choice="encodeHookChoice(option.kind, option.targetKey)"
-                    class="flex touch-none select-none items-center gap-2 rounded-md border bg-card px-2 py-1.5 transition-colors hover:border-primary/40 hover:bg-accent/50"
-                    :class="disabled ? '' : 'cursor-grab active:cursor-grabbing'"
-                  >
-                    <GripVertical
-                      class="size-3.5 shrink-0 text-muted-foreground/60"
-                      aria-hidden="true"
-                    />
-                    <div class="min-w-0 flex-1">
-                      <div class="truncate text-xs font-medium" :title="optionLabel(option)">
-                        {{ optionLabel(option) }}
-                      </div>
-                      <div
-                        class="truncate font-mono text-[11px] text-muted-foreground"
-                        :title="option.command"
-                      >
-                        {{ option.command }}
-                      </div>
-                    </div>
-                    <DropdownMenu>
-                      <DropdownMenuTrigger as-child>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          :disabled="disabled || adding"
-                          :title="t('hooks.addToStage')"
-                          :aria-label="t('hooks.addToStage')"
-                          @click.stop
-                        >
-                          <Plus class="size-3.5" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" class="w-40" @click.stop>
-                        <DropdownMenuItem
-                          v-for="stage in HOOK_STAGES"
-                          :key="stage"
-                          class="gap-2 text-xs"
-                          @click="
-                            addHook(stage, { kind: option.kind, targetKey: option.targetKey })
-                          "
-                        >
-                          <component :is="stageIcons[stage]" class="size-3.5" />
-                          {{ t(`hooks.stages.${stage}.title`) }}
-                        </DropdownMenuItem>
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  </div>
-                </VueDraggable>
-              </div>
-
-              <p
-                v-if="!customOptions.length && !scriptOptions.length"
-                class="py-6 text-center text-xs text-muted-foreground"
-              >
-                {{ t("hooks.noSearchResults") }}
-              </p>
+    <div class="grid items-start gap-4 lg:grid-cols-[18.5rem_minmax(0,1fr)]">
+      <div class="flex flex-col gap-4">
+        <!-- 阶段选择器 -->
+        <Card class="gap-2 py-3">
+          <CardHeader class="px-3.5 pb-1">
+            <div class="flex items-center gap-2">
+              <Layers class="size-4 text-primary" />
+              <CardTitle class="text-sm">{{ t("hooks.stageListTitle") }}</CardTitle>
+              <Badge variant="secondary" class="ml-auto text-[10px] font-normal">
+                {{ t("hooks.totalHooks", { count: hooks.length }) }}
+              </Badge>
             </div>
-          </ScrollArea>
-          <p v-else class="py-3 text-center text-xs text-muted-foreground">
-            {{ t("hooks.noCommands") }}
-          </p>
-        </CardContent>
-      </Card>
-
-      <!-- 阶段列表:支持面板命令拖入任意位置(placeholder 预览位置),以及手柄拖拽排序 -->
-      <TooltipProvider :delay-duration="200">
-        <div
-          class="grid grid-cols-[repeat(auto-fit,minmax(min(100%,280px),1fr))] items-start gap-4"
-        >
-          <Card v-for="stage in HOOK_STAGES" :key="stage" class="gap-4">
-            <CardHeader class="pb-0">
-              <div class="flex items-center gap-2">
-                <component :is="stageIcons[stage]" class="size-4 shrink-0 text-primary" />
-                <CardTitle class="text-sm font-semibold">
-                  {{ t(`hooks.stages.${stage}.title`) }}
-                </CardTitle>
-                <Tooltip>
-                  <TooltipTrigger as-child>
-                    <button
-                      type="button"
-                      class="flex size-5 items-center justify-center rounded-full text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                      :aria-label="t('hooks.tipTitle')"
-                    >
-                      <Info class="size-3.5" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent
-                    side="top"
-                    align="start"
-                    class="z-[70] block max-w-sm space-y-1.5 p-3 leading-relaxed"
-                  >
-                    <p class="font-semibold">{{ t("hooks.tipTitle") }}</p>
-                    <ul class="list-disc space-y-1 pl-3.5">
-                      <li>{{ t(`hooks.stages.${stage}.tip1`) }}</li>
-                      <li>{{ t(`hooks.stages.${stage}.tip2`) }}</li>
-                      <li>{{ t(`hooks.stages.${stage}.tip3`) }}</li>
-                    </ul>
-                  </TooltipContent>
-                </Tooltip>
-                <span class="ml-auto text-[11px] text-muted-foreground">
-                  {{ t("hooks.orderHint") }}
-                </span>
-              </div>
-            </CardHeader>
-
-            <CardContent class="flex flex-col gap-3">
-              <VueDraggable
-                v-model="stageLists[stage]"
-                tag="ol"
-                draggable="li[data-hook-row]"
-                :group="HOOK_STAGE_GROUP"
-                handle=".hook-drag-handle"
-                :disabled="disabled || savingOrder || adding"
-                :animation="150"
-                :force-fallback="true"
-                :fallback-tolerance="5"
-                :empty-insert-threshold="24"
-                ghost-class="hook-drop-ghost"
-                drag-class="opacity-70"
-                class="flex min-h-28 flex-col divide-y overflow-hidden rounded-lg border"
-                @add="onStageAdd($event, stage)"
-                @end="persistHookOrder(stage)"
+          </CardHeader>
+          <CardContent class="space-y-3 px-3">
+            <div class="space-y-1">
+              <div
+                class="flex items-center gap-1.5 px-1.5 pb-1 text-[11px] font-medium text-muted-foreground"
               >
-                <li
-                  v-for="(hook, index) in stageLists[stage]"
-                  :key="hook.id"
-                  data-hook-row
-                  class="group flex items-center gap-3 px-3 py-2.5 transition-colors hover:bg-muted/40"
+                <Activity class="size-3" />
+                {{ t("hooks.postGroup") }}
+              </div>
+              <button
+                v-for="stage in HOOK_POST_STAGES"
+                :key="stage"
+                type="button"
+                class="flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left text-xs transition-colors"
+                :class="
+                  activeStage === stage
+                    ? 'border-primary/40 bg-primary/10 text-foreground'
+                    : 'border-transparent hover:bg-muted/60'
+                "
+                @click="activeStage = stage"
+              >
+                <component
+                  :is="STAGE_ICONS[stage]"
+                  class="size-3.5 shrink-0 text-muted-foreground"
+                />
+                <span class="min-w-0 flex-1 truncate font-medium">{{
+                  t(`hooks.stages.${stage}.title`)
+                }}</span>
+                <span
+                  v-if="latestByStage.has(stage)"
+                  class="size-1.5 shrink-0 rounded-full"
+                  :class="stageDotClass(stage)"
+                />
+                <span
+                  class="text-[10px] text-muted-foreground"
+                  :title="t('hooks.enabledDisabledLegend')"
                 >
-                  <GripVertical
-                    class="hook-drag-handle -ml-1 size-4 shrink-0 touch-none text-muted-foreground/60 hover:text-muted-foreground"
-                    :class="disabled ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'"
-                    :title="t('hooks.sortOrder')"
-                  />
-                  <span
-                    class="flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold text-muted-foreground"
-                    :title="t('hooks.runOrder', { order: index + 1 })"
-                  >
-                    {{ index + 1 }}
-                  </span>
-                  <div class="flex min-w-0 flex-1 flex-col gap-1">
-                    <div class="flex min-w-0 items-center gap-2">
-                      <span class="truncate text-sm font-medium" :title="hook.label">
-                        {{ hook.label }}
-                      </span>
-                      <Badge variant="outline" class="shrink-0 text-[11px] font-normal">
-                        {{
-                          hook.kind === "customCommand" ? t("hooks.kindCustom") : t("hooks.kindNpm")
-                        }}
-                      </Badge>
-                    </div>
-                    <div
-                      v-if="optionOf(hook)"
-                      class="truncate font-mono text-xs text-muted-foreground"
-                      :title="optionOf(hook)?.command"
-                    >
-                      {{ optionOf(hook)?.command }}
-                    </div>
-                    <div
-                      v-else-if="optionsReady && !isHookTargetAvailable(hook, options)"
-                      class="flex items-center gap-1 text-xs text-destructive"
-                    >
-                      <TriangleAlert class="size-3 shrink-0" />
-                      {{ t("hooks.missing") }}
-                    </div>
-                  </div>
-                  <Button
-                    variant="ghost"
-                    size="icon-sm"
-                    class="shrink-0 text-muted-foreground hover:text-destructive disabled:pointer-events-none disabled:opacity-40"
-                    :disabled="disabled"
-                    :title="t('hooks.remove')"
-                    :aria-label="t('hooks.remove')"
-                    @click="pendingRemove = hook"
-                  >
-                    <Trash2 class="size-3.5" />
-                  </Button>
-                </li>
-                <li
-                  v-if="!stageLists[stage].length"
-                  key="empty-placeholder"
-                  class="pointer-events-none flex flex-col items-center justify-center gap-1.5 py-7 text-center"
+                  {{ enabledCount(stage) }}/{{ stageHooks(stage).length - enabledCount(stage) }}
+                </span>
+                <Badge variant="outline" class="h-5 px-1.5 text-[10px] font-normal">{{
+                  stageHooks(stage).length
+                }}</Badge>
+              </button>
+            </div>
+
+            <div class="space-y-1 border-t pt-2.5">
+              <div
+                class="flex items-center gap-1.5 px-1.5 pb-1 text-[11px] font-medium text-amber-700 dark:text-amber-400"
+              >
+                <ShieldAlert class="size-3" />
+                <span>{{ t("hooks.preGroup") }}</span>
+                <span class="ml-auto text-[10px] font-normal">{{ t("hooks.preStopHint") }}</span>
+              </div>
+              <button
+                v-for="stage in HOOK_PRE_STAGES"
+                :key="stage"
+                type="button"
+                class="flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left text-xs transition-colors"
+                :class="
+                  activeStage === stage
+                    ? 'border-amber-500/50 bg-amber-500/15 text-foreground'
+                    : 'border-transparent hover:bg-amber-500/8'
+                "
+                @click="activeStage = stage"
+              >
+                <component
+                  :is="STAGE_ICONS[stage]"
+                  class="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                />
+                <span class="min-w-0 flex-1 truncate font-medium">{{
+                  t(`hooks.stages.${stage}.title`)
+                }}</span>
+                <span
+                  v-if="latestByStage.has(stage)"
+                  class="size-1.5 shrink-0 rounded-full"
+                  :class="stageDotClass(stage)"
+                />
+                <span
+                  class="text-[10px] text-muted-foreground"
+                  :title="t('hooks.enabledDisabledLegend')"
                 >
-                  <Inbox class="size-5 text-muted-foreground/70" />
-                  <p class="text-xs font-medium text-muted-foreground">{{ t("hooks.empty") }}</p>
-                  <p class="text-xs text-muted-foreground">{{ t("hooks.dropZoneHint") }}</p>
-                </li>
-              </VueDraggable>
-            </CardContent>
-          </Card>
+                  {{ enabledCount(stage) }}/{{ stageHooks(stage).length - enabledCount(stage) }}
+                </span>
+                <Badge variant="outline" class="h-5 px-1.5 text-[10px] font-normal">{{
+                  stageHooks(stage).length
+                }}</Badge>
+              </button>
+            </div>
+            <p class="px-1.5 text-[10px] text-muted-foreground">
+              {{ t("hooks.stageCountLegend") }}
+            </p>
+          </CardContent>
+        </Card>
+
+        <HookCommandLibrary
+          :options="options"
+          :options-ready="optionsReady"
+          :disabled="disabled"
+          :adding="adding"
+          @add-choice="(payload) => void addChoice(payload)"
+          @create-kind="openCreate"
+        />
+      </div>
+
+      <div class="flex min-w-0 flex-col gap-4">
+        <HookStagePanel
+          :key="`${project.id}:${activeStage}`"
+          :stage="activeStage"
+          :hooks="activeHooks"
+          :options="options"
+          :options-ready="optionsReady"
+          :latest-runs="latestByHook"
+          :disabled="disabled"
+          :adding="adding"
+          :saving-order="savingOrder"
+          :running-stage="runningStage"
+          @drop-choice="onDropChoice"
+          @reorder="(ids) => void persistOrder(ids)"
+          @run-hook="(hook) => void runNow(hook)"
+          @run-stage="void runNow()"
+          @open-history="openHistory"
+          @edit="openEdit"
+          @remove="pendingRemove = $event"
+          @toggle-enabled="(payload) => void toggleEnabled(payload)"
+        />
+
+        <div
+          class="flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-muted-foreground"
+        >
+          <span class="flex items-center gap-1"
+            ><ListChecks class="size-3" />{{ t("hooks.generalTriggerHint") }}</span
+          >
+          <span
+            v-if="isPreHookStage(activeStage)"
+            class="flex items-center gap-1 text-amber-700 dark:text-amber-400"
+          >
+            <GitBranch class="size-3" />{{ t("hooks.preOrderNote") }}
+          </span>
         </div>
-      </TooltipProvider>
+      </div>
     </div>
+
+    <NativeGitHooksCard :path="project.path" />
+
+    <HookConfigDialog
+      v-model:open="configOpen"
+      :project-id="project.id"
+      :hook="editingHook"
+      :initial-stage="configInitialStage"
+      :initial-kind="configInitialKind"
+      :options="options"
+      @saved="void loadHooks()"
+    />
+    <HookRunHistoryDialog
+      v-model:open="historyOpen"
+      :project-id="project.id"
+      :initial-stage="historyInitialStage"
+      :focus-hook-id="historyFocusHookId"
+      @open-session="(sessionId) => void onOpenSession(sessionId)"
+    />
+    <HookTransferDialog
+      v-model:open="transferOpen"
+      :project-id="project.id"
+      :project-name="project.name"
+      @transferred="void loadHooks()"
+    />
+
+    <ConfirmDialog
+      v-model:open="removeOpen"
+      destructive
+      :title="t('hooks.deleteConfirmTitle')"
+      :description="t('hooks.deleteConfirm', { name: pendingRemove?.label ?? '' })"
+      @confirm="confirmRemove"
+    />
   </div>
-
-  <ConfirmDialog
-    v-model:open="removeOpen"
-    destructive
-    :title="t('hooks.deleteConfirmTitle')"
-    :description="t('hooks.deleteConfirm', { name: pendingRemove?.label ?? '' })"
-    @confirm="confirmRemove"
-  />
 </template>
-
-<style scoped>
-.hook-drop-ghost {
-  border-color: var(--color-primary);
-  background: color-mix(in oklab, var(--color-primary) 10%, transparent);
-  opacity: 0.7;
-}
-.hook-drop-ghost :deep(button),
-.hook-drop-ghost button {
-  visibility: hidden;
-}
-</style>

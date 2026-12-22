@@ -674,6 +674,7 @@ pub(super) async fn check_target(
     let (mut status, should_fetch) = initial_status(&path, force, fetch_remote).await?;
 
     let mut auto_pulled = false;
+    let mut auto_pull_old_head = None;
     let mut pulled_commits = 0;
     if should_fetch && try_begin_fetch(&path) {
         let fetch_semaphore = FETCH_PERMITS.get_or_init(|| Semaphore::new(3));
@@ -685,13 +686,17 @@ pub(super) async fn check_target(
                 status = refreshed;
                 if target.auto_pull && status.behind > 0 {
                     pulled_commits = status.behind;
-                    let pulled = tokio::task::spawn_blocking({
+                    let (pulled, before_head) = tokio::task::spawn_blocking({
                         let path = path.clone();
-                        move || ff_pull_blocking(&path)
+                        move || {
+                            let before = head_sha(&path);
+                            (ff_pull_blocking(&path), before)
+                        }
                     })
                     .await
-                    .unwrap_or(false);
+                    .unwrap_or((false, None));
                     if pulled {
+                        auto_pull_old_head = before_head;
                         if let Some(mut refreshed) = refreshed_status(&path).await {
                             refreshed.last_fetch_at = Some(crate::time_util::now_ts());
                             status = refreshed;
@@ -716,8 +721,36 @@ pub(super) async fn check_target(
     );
     // 「代码更新」阶段 Hook:仅跟踪更新在后台实际快进拉取成功时触发
     if auto_pulled {
-        if let Some(project_id) = target.project_id {
-            crate::commands::hook::spawn_stage_hooks(&app, project_id, "code_update");
+        let mut ctx = crate::commands::hook::runner::build_trigger_context(
+            &app,
+            &path,
+            "code_update",
+            "automatic",
+        );
+        if ctx.project_id <= 0 {
+            ctx.project_id = target.project_id.unwrap_or(ctx.project_id);
+        }
+        if ctx.project_id > 0 {
+            let diff_path = path.clone();
+            let old_head = auto_pull_old_head.clone();
+            let (head_after, changed_files) = tokio::task::spawn_blocking(move || {
+                let head_after = head_sha(&diff_path);
+                let changed = match (old_head.as_deref(), head_after.as_deref()) {
+                    (Some(old), Some(new)) if old != new => {
+                        super::operations::changed_files_between(&diff_path, Some(old), new)
+                    }
+                    _ => Vec::new(),
+                };
+                (head_after, changed)
+            })
+            .await
+            .unwrap_or((None, Vec::new()));
+            ctx.work_dir = Some(crate::path_util::clean_str(&path));
+            ctx.branch = status.branch.clone().or(ctx.branch);
+            ctx.old_head = auto_pull_old_head;
+            ctx.new_head = head_after;
+            ctx.changed_files = changed_files;
+            crate::commands::hook::runner::spawn_stage_hooks_with_context(&app, ctx);
         }
     }
     Some(GitStatusItem { path, status })

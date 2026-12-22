@@ -1,6 +1,6 @@
 # RepoMeow CLI
 
-`repomeow-cli` 是随桌面安装包提供的独立 console 程序，复用现有命令逻辑，无需初始化 Tauri 或 WebView。普通命令不打开窗口；`terminal` 命令会启动或唤醒同目录的桌面程序；`service` 由独立隐藏 runner 无头运行，不依赖桌面窗口，日志与 id 持久化，可在桌面终端面板查看。原 `repomeow.exe` 保留 GUI 启动及旧 CLI 兼容入口，脚本和 AI 应使用 `repomeow-cli`。Git 与 Docker 请直接调用其 CLI。
+`repomeow-cli` 是随桌面安装包提供的独立 console 程序，复用现有命令逻辑，无需初始化 Tauri 或 WebView。普通命令不打开窗口；`terminal` 命令与 `hook run`（以及实际更新了页面的 `wiki update` 触发 Hook）会通过 IPC 启动或唤醒同目录的桌面程序；`service` 由独立隐藏 runner 无头运行，不依赖桌面窗口，日志与 id 持久化，可在桌面终端面板查看。原 `repomeow.exe` 保留 GUI 启动及旧 CLI 兼容入口，脚本和 AI 应使用 `repomeow-cli`。Git 与 Docker 请直接调用其 CLI。
 
 ## 输出约定
 
@@ -79,7 +79,7 @@ repomeow-cli wiki config-set -p <项目目录> [--model providerId/modelId] [--t
 repomeow-cli wiki delete -p <项目目录>
 ```
 
-未生成 Wiki 时查询命令返回 `wiki_not_generated`;页面不存在返回 `wiki_page_not_found`。`stale=true` 表示 Wiki 落后于最新代码。`generate` 整本生成或重生成并覆盖现有页面,`update` 仅重生成受代码变更影响的页面;两者都会调用 AI、消耗额度并同步等待完成。`config-set` 覆盖式写入,字段不传即跟随应用默认。
+未生成 Wiki 时查询命令返回 `wiki_not_generated`;页面不存在返回 `wiki_page_not_found`。`stale=true` 表示 Wiki 落后于最新代码。`generate` 整本生成或重生成并覆盖现有页面,`update` 仅重生成受代码变更影响的页面;两者都会调用 AI、消耗额度并同步等待完成。`config-set` 覆盖式写入,字段不传即跟随应用默认。`wiki update` 在成功且实际更新了页面(`updatedPageIds` 非空)时,会经桌面 IPC 触发项目 `wiki_update` 阶段的启用 Hook(`trigger_source` 按 `manual` 处理);触发失败或超过 20 秒无响应只在 stderr 输出 `[hook]` 诊断日志,不会让 Wiki 更新失败,但 `repomeow-cli` 若拉起了桌面 GUI,桌面进程会在后台继续驻留。
 
 ### `project`
 
@@ -150,6 +150,49 @@ repomeow-cli script create -p <项目目录> --name dev --command "pnpm dev" [--
 repomeow-cli script update --id 1 --name dev --command "pnpm dev" [--description 描述] [--icon rocket]
 repomeow-cli script delete --id 1
 ```
+
+### `hook`
+
+项目阶段 Hook 查询、配置与手动触发。`stages`/`list`/`runs`/`export` 为纯数据库读取,不需要桌面运行;`save`/`delete`/`set-enabled`/`copy`/`import` 直接写 SQLite 配置并声明 `script` 写域,桌面在线时 Hook 页面会自动刷新;`run` 通过 `TerminalIpcRequest::RunHooks` 交给桌面应用内的 Hook Runner 执行(桌面未运行时会自动拉起桌面 GUI,由桌面后台执行 Hook)。
+
+```powershell
+repomeow-cli hook stages
+repomeow-cli hook list (-p <项目目录> | --project-id <id>) [--stage <阶段>]
+repomeow-cli hook runs (-p <项目目录> | --project-id <id>) [--stage <阶段>] [--limit 50] [--batch-id <批次id>]
+repomeow-cli hook save --project-id <id> --stage commit --kind inlineCommand --target-key "pnpm lint" [--label 标签] [--args 参数] [--action-config '{"k":"v"}'] [--working-dir 子目录] [--timeout-secs 600] [--wait-mode exit|spawn] [--on-failure continue|stop] [--branch-filter main] [--path-filter src/**] [--source-filter all|manual|automatic] [--cwd-mode project|worktree] [--enabled true|false] [--notify-on-failure true|false]
+repomeow-cli hook save --id <hookId> [--label 新标签] [--enabled false]   # 更新模式:未传字段保留原值
+repomeow-cli hook delete --id <hookId>
+repomeow-cli hook set-enabled --id <hookId> --enabled true|false
+repomeow-cli hook run (-p <项目目录> | --project-id <id>) --stage <阶段> [--work-dir <worktree目录>] [--no-wait] [--timeout-secs 900]
+repomeow-cli hook run --hook-id <hookId> [--stage <阶段>] [--work-dir <worktree目录>] [--no-wait] [--timeout-secs 900]
+repomeow-cli hook copy --source-project-id 1 --target-project-id 2 [--stage commit] [--replace]
+repomeow-cli hook export (-p <项目目录> | --project-id <id>) > hooks.json
+repomeow-cli hook import (-p <项目目录> | --project-id <id>) (--json '<JSON>' | --file ./hooks.json) [--replace]
+```
+
+通用规则:
+- 项目标识:`-p/--project-directory` 与 `--project-id` 二选一(同时传或都不传且无法从 `--id`/`--hook-id` 推断时返回 `project_not_found` 或 `invalid_arguments`)。`-p` 支持主工作区或 worktree 路径,会解析到所属主项目。`save --id` 更新时和 `run --hook-id` 时可省略项目参数(从 Hook 记录反查项目;若同时传了项目参数则必须与 Hook 所属项目一致)。`copy` 只接受 `--source-project-id` 与 `--target-project-id`。
+- `stages` 返回 `{"stages":[{"name","blocking"},...],"kinds":[...]}`。阶段顺序固定:`code_update`(代码更新)、`branch_switch`(分支切换)、`commit`(提交)、`push`(推送)、`worktree_create`(Worktree 创建)、`wiki_update`(Wiki 更新)、`report_after`(报告生成后)为事后旁路型(`blocking=false`);`before_pull`、`before_push`、`before_report` 为前置拦截型(`blocking=true`,仅 RepoMeow 内对应主流程触发,失败会中止主流程)。
+- `kind` 支持 6 种(`target_key` 与 `--action-config` JSON 对应关系):
+
+| `kind` | `target_key` | `action_config` 示例与说明 |
+| --- | --- | --- |
+| `packageScript` | `"<package目录>\n<script名>"`(根包为 `".\nbuild"`,monorepo 子包如 `"packages/api\nstart"`) | 一般用空字符串,附加参数放 `--args` |
+| `customCommand` | 自定义命令 id 字符串,如 `"12"` | 一般用空字符串 |
+| `inlineCommand` | 命令文本,如 `"pnpm lint"` | 一般用空字符串 |
+| `dockerCompose` | compose 文件相对路径 | `{"action":"up","services":["web"],"build":true}`(action 如 `up`/`down`/`restart` 等,以桌面端校验为准) |
+| `webhook` | 请求 URL | `{"method":"POST","headers":{"Content-Type":"application/json"}}` |
+| `aiPrompt` | 提示词文本 | `{"systemPrompt":"...","maxOutputTokens":2000}` |
+
+- `save` 布尔参数使用显式值(`--enabled true` / `--enabled false`、`--notify-on-failure true|false`,兼容 `1/0`、`yes/no`),不支持裸 `--enabled`;未传时创建用默认值(`enabled=true, timeout_secs=600, wait_mode="exit", on_failure="continue", source_filter="all", cwd_mode="project", notify_on_failure=true`),更新保留原值。`--timeout-secs` 允许 0(表示不限时),负数报错;配置合法性(stage/kind 组合、timeout、action_config 必填字段、working_dir 安全相对路径、判重)由后端 `validate_input` 校验,返回 `hook_stage_unknown` / `hook_kind_unknown` / `hook_invalid_config` / `hook_duplicate` 等错误码。输出为保存后的 `ProjectHook` JSON(snake_case 字段,含 `id`、`project_id`、`sort_order` 等)。
+- `set-enabled` 返回 `{"id":...,"enabled":true|false}`;`delete` 返回 `{"deleted":true,"id":...}`;`copy`/`import` 返回 `{"added":数量,"skipped_labels":[...]}`;`import` 的 `--json` 与 `--file` 二选一,`--replace` 会先删除 JSON 中出现的阶段的现有 Hook。`export` 输出标准 JSON 文档(`{"version":1,"hooks":[...]}`,可直接 `>` 重定向,不含项目 id 与时间戳)。
+- `runs` 的 `--limit` 范围 `1..=500`(默认 50),返回 `{"runs":[...]}`(按 id 倒序;`status` 可能为 `queued`/`running`/`succeeded`/`failed`/`timeout`/`skipped`)。`--batch-id` 只返回该批次记录。
+- `run` 的 `--stage` 与 `--hook-id` 至少给一个;只给 `--hook-id` 时自动取该 Hook 的 `stage` 与所属项目,指定 `--hook-id` 运行时忽略 `enabled` 与过滤条件。`--work-dir` 指定执行所在的 worktree 目录。执行结果状态与退出码:
+  - `--no-wait`:桌面预插 `queued` 记录后立即返回退出码 `0` 与 `{"batchId","projectId","total","waiting":false}`,不等待执行完成。
+  - 默认等待:每 500ms 查询数据库直到预创建行全部到达终态(`succeeded`/`failed`/`timeout`/`skipped`)。若全部成功(含 `skipped`),stdout 输出 `{"batchId","projectId","total","succeeded","failed","skipped","runs":[...]}` 并以退出码 `0` 结束(`timeout` 计入 `failed`)。
+  - 任一 Hook `failed` 或 `timeout`:以退出码 `1` 在 stderr 输出 `{"code":"hook_run_failed","message":"X/Y 个 Hook 执行失败","detail":"<结果汇总 JSON 字符串>"}`,stdout 为空。
+  - 超过 `--timeout-secs`(默认 900,必须 >0)仍未全部终态:退出码 `1`,stderr `code="hook_wait_timeout"`,`detail` 为当时的汇总 JSON。`--no-wait` 或参数错误(退出码 `2` 或 `1` 见输出约定)时不会触发等待。
+- 外部终端裸执行 `git pull` / `git push` / `git commit` 不经过 RepoMeow,不会触发 RepoMeow 阶段 Hook;只有在 RepoMeow GUI/服务内触发的对应操作才会触发前置拦截型 Hook。`hook run` 的桌面执行依赖桌面进程:若桌面未运行会自动启动 GUI,请只在允许启动桌面程序的环境(CI/无头环境慎用不带 `--no-wait` 的 `hook run`)使用。
 
 ### `pin` / `hidden`
 

@@ -37,7 +37,7 @@ impl Drop for RegisteredRun {
     }
 }
 
-pub(super) fn record_usage(
+pub(crate) fn record_usage(
     db: &Db,
     task_type: &str,
     model: &str,

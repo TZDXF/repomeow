@@ -24,6 +24,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import TitleBarTaskIcon from "@/components/common/TitleBarTaskIcon.vue";
 import { formatRelativeTime } from "@/lib/format";
+import { requestHookFocus } from "@/lib/project-hooks";
 import {
   useBackgroundTasksStore,
   type BackgroundTaskItem,
@@ -147,8 +148,13 @@ function taskPath(task: BackgroundTaskItem) {
 async function openTask(task: BackgroundTaskItem) {
   const path = taskPath(task);
   if (path) {
+    const hookProjectId =
+      task.kind === "hook" && task.target?.kind === "project" ? task.target.projectId : null;
     await router.push(path);
     open.value = false;
+    if (hookProjectId !== null) {
+      requestHookFocus({ projectId: hookProjectId, openHistory: true });
+    }
   }
 }
 </script>

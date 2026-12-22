@@ -315,15 +315,11 @@ unsafe fn zoom_frame(ptr: *mut std::ffi::c_void, restore_only: bool) -> Option<f
         static NORMAL: Cell<Option<[f64;4]>> = const { Cell::new(None) };
     }
     // SAFETY: 已确认当前处于主线程，且从存活的 Tauri 窗口获取指针。
-    let Some(win) = (unsafe { Retained::retain(ptr.cast::<NSWindow>()) }) else {
-        return None;
-    };
+    let win = (unsafe { Retained::retain(ptr.cast::<NSWindow>()) })?;
     if win.styleMask().contains(NSWindowStyleMask::FullScreen) {
         return None;
     }
-    let Some(screen) = win.screen() else {
-        return None;
-    };
+    let screen = win.screen()?;
     let bounds = screen.visibleFrame();
     let mut frame = win.frame();
     let filled = (frame.size.width - bounds.size.width).abs() < 2.

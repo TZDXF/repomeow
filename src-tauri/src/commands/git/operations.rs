@@ -75,11 +75,49 @@ pub async fn git_checkout(
     start_point: Option<String>,
 ) -> AppResult<GitStatus> {
     let event_path = path.clone();
+    let pre_path = path.clone();
+    let (branch_before, head_before) = run_blocking(move || {
+        Ok((
+            current_branch(&pre_path),
+            status_monitor::head_sha(&pre_path),
+        ))
+    })
+    .await
+    .unwrap_or((None, None));
     let status = run_blocking(move || {
         checkout_blocking(&path, &branch, create, remote, start_point.as_deref())
     })
     .await?;
     publish_write_status(&app, &event_path, &status, "checkout", true);
+    let branch_after = status.branch.clone();
+    if branch_switched(&branch_before, &branch_after) {
+        let diff_path = event_path.clone();
+        let old_for_diff = head_before.clone();
+        let (head_after, changed_files) = run_blocking(move || {
+            let head_after = status_monitor::head_sha(&diff_path);
+            let changed = match (old_for_diff.as_deref(), head_after.as_deref()) {
+                (Some(old), Some(new)) if old != new => {
+                    changed_files_between(&diff_path, Some(old), new)
+                }
+                _ => Vec::new(),
+            };
+            Ok((head_after, changed))
+        })
+        .await
+        .unwrap_or((None, Vec::new()));
+        let mut ctx = crate::commands::hook::runner::build_trigger_context(
+            &app,
+            &event_path,
+            "branch_switch",
+            "manual",
+        );
+        ctx.work_dir = Some(crate::path_util::clean_str(&event_path));
+        ctx.branch = branch_after;
+        ctx.old_head = head_before;
+        ctx.new_head = head_after;
+        ctx.changed_files = changed_files;
+        crate::commands::hook::runner::spawn_stage_hooks_with_context(&app, ctx);
+    }
     Ok(status)
 }
 
@@ -178,6 +216,11 @@ pub async fn git_commit(
     staged_only: Option<bool>,
 ) -> AppResult<GitStatus> {
     let event_path = path.clone();
+    let pre_path = path.clone();
+    let head_before = run_blocking(move || Ok(status_monitor::head_sha(&pre_path)))
+        .await
+        .ok()
+        .flatten();
     let status = run_blocking(move || {
         if staged_only.unwrap_or(false) {
             commit_staged_blocking(&path, &message)
@@ -187,6 +230,36 @@ pub async fn git_commit(
     })
     .await?;
     publish_write_status(&app, &event_path, &status, "commit", true);
+    let diff_path = event_path.clone();
+    let old_for_diff = head_before.clone();
+    let (head_after, changed_files) = run_blocking(move || {
+        let head_after = status_monitor::head_sha(&diff_path);
+        let changed = head_after
+            .as_deref()
+            .filter(|new| old_for_diff.as_deref() != Some(*new))
+            .map(|new| changed_files_between(&diff_path, old_for_diff.as_deref(), new))
+            .unwrap_or_default();
+        Ok((head_after, changed))
+    })
+    .await
+    .unwrap_or((None, Vec::new()));
+    if let Some(new_head) = head_after
+        .clone()
+        .filter(|new| head_before.as_deref() != Some(new.as_str()))
+    {
+        let mut ctx = crate::commands::hook::runner::build_trigger_context(
+            &app,
+            &event_path,
+            "commit",
+            "manual",
+        );
+        ctx.work_dir = Some(crate::path_util::clean_str(&event_path));
+        ctx.branch = status.branch.clone().or(ctx.branch);
+        ctx.old_head = head_before;
+        ctx.new_head = Some(new_head);
+        ctx.changed_files = changed_files;
+        crate::commands::hook::runner::spawn_stage_hooks_with_context(&app, ctx);
+    }
     Ok(status)
 }
 
@@ -529,7 +602,23 @@ pub async fn git_pull(
     let event_path = path.clone();
     // 手动 pull 成功且当前 HEAD 真的前进了才触发「代码更新」Hook
     // (其他分支快进更新引用、无新提交或产生未解决冲突时 HEAD 不变,不触发)
-    let head_before = status_monitor::head_sha(&path);
+    let pre_path = path.clone();
+    let (branch_before, head_before) = run_blocking(move || {
+        Ok((
+            current_branch(&pre_path),
+            status_monitor::head_sha(&pre_path),
+        ))
+    })
+    .await
+    .unwrap_or((None, None));
+    let mut pre_ctx =
+        crate::commands::hook::runner::build_trigger_context(&app, &path, "before_pull", "manual");
+    pre_ctx.work_dir = Some(crate::path_util::clean_str(&path));
+    pre_ctx.branch = branch_before;
+    pre_ctx.old_head = head_before.clone();
+    pre_ctx.new_head = head_before.clone();
+    crate::commands::hook::runner::run_pre_stage_hooks(&app, &pre_ctx).await?;
+
     let result = run_blocking(move || match branch {
         Some(b) if !b.is_empty() && current_branch(&path).as_deref() != Some(b.as_str()) => {
             pull_branch_blocking(&path, &b)
@@ -538,8 +627,33 @@ pub async fn git_pull(
     })
     .await?;
     publish_write_status(&app, &event_path, &result.status, "pull", true);
-    if head_before.is_some() && status_monitor::head_sha(&event_path) != head_before {
-        crate::commands::hook::spawn_stage_hooks_for_path(&app, &event_path, "code_update");
+    let diff_path = event_path.clone();
+    let old_for_diff = head_before.clone();
+    let (head_after, changed_files) = run_blocking(move || {
+        let head_after = status_monitor::head_sha(&diff_path);
+        let changed = match (old_for_diff.as_deref(), head_after.as_deref()) {
+            (Some(old), Some(new)) if old != new => {
+                changed_files_between(&diff_path, Some(old), new)
+            }
+            _ => Vec::new(),
+        };
+        Ok((head_after, changed))
+    })
+    .await
+    .unwrap_or((None, Vec::new()));
+    if head_before.is_some() && head_after != head_before {
+        let mut ctx = crate::commands::hook::runner::build_trigger_context(
+            &app,
+            &event_path,
+            "code_update",
+            "manual",
+        );
+        ctx.work_dir = Some(crate::path_util::clean_str(&event_path));
+        ctx.branch = result.status.branch.clone().or(ctx.branch);
+        ctx.old_head = head_before;
+        ctx.new_head = head_after;
+        ctx.changed_files = changed_files;
+        crate::commands::hook::runner::spawn_stage_hooks_with_context(&app, ctx);
     }
     Ok(result)
 }
@@ -657,6 +771,30 @@ pub async fn git_push(
     branch: Option<String>,
 ) -> AppResult<GitStatus> {
     let event_path = path.clone();
+    let pre_path = path.clone();
+    let branch_arg = branch.clone();
+    let (target_branch, head_before, unpushed_files) = run_blocking(move || {
+        let target = branch_arg
+            .as_deref()
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .map(str::to_string)
+            .or_else(|| current_branch(&pre_path));
+        let head = status_monitor::head_sha(&pre_path);
+        let files = unpushed_files(&pre_path);
+        Ok((target, head, files))
+    })
+    .await
+    .unwrap_or((None, None, Vec::new()));
+    let mut pre_ctx =
+        crate::commands::hook::runner::build_trigger_context(&app, &path, "before_push", "manual");
+    pre_ctx.work_dir = Some(crate::path_util::clean_str(&path));
+    pre_ctx.branch = target_branch.clone();
+    pre_ctx.old_head = None;
+    pre_ctx.new_head = head_before.clone();
+    pre_ctx.changed_files = unpushed_files.clone();
+    crate::commands::hook::runner::run_pre_stage_hooks(&app, &pre_ctx).await?;
+
     let status = run_blocking(move || match branch {
         Some(b) if !b.is_empty() && current_branch(&path).as_deref() != Some(b.as_str()) => {
             push_branch_blocking(&path, &b)
@@ -665,6 +803,19 @@ pub async fn git_push(
     })
     .await?;
     publish_write_status(&app, &event_path, &status, "push", false);
+    let post_path = event_path.clone();
+    let head_after = run_blocking(move || Ok(status_monitor::head_sha(&post_path)))
+        .await
+        .ok()
+        .flatten();
+    let mut ctx =
+        crate::commands::hook::runner::build_trigger_context(&app, &event_path, "push", "manual");
+    ctx.work_dir = Some(crate::path_util::clean_str(&event_path));
+    ctx.branch = target_branch.or_else(|| status.branch.clone());
+    ctx.old_head = head_before;
+    ctx.new_head = head_after;
+    ctx.changed_files = unpushed_files;
+    crate::commands::hook::runner::spawn_stage_hooks_with_context(&app, ctx);
     Ok(status)
 }
 
@@ -805,6 +956,87 @@ pub(super) fn unshallow_blocking(path: &str) -> AppResult<GitStatus> {
     }
     cache_status(path, &st);
     Ok(st)
+}
+
+const MAX_HOOK_CHANGED_FILES: usize = 5000;
+
+/// 解析 `git diff --name-only -z` 输出:统一 '/' 分隔、保序去重并限制最大条数。
+pub(super) fn parse_changed_files_output(stdout: &[u8]) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut files = Vec::new();
+    for raw in stdout.split(|b| *b == 0) {
+        if raw.is_empty() {
+            continue;
+        }
+        let path = crate::path_util::repo_relative_str(&String::from_utf8_lossy(raw));
+        if !path.is_empty() && seen.insert(path.clone()) {
+            files.push(path);
+            if files.len() >= MAX_HOOK_CHANGED_FILES {
+                break;
+            }
+        }
+    }
+    files
+}
+
+pub(super) fn changed_files_between(path: &str, old: Option<&str>, new: &str) -> Vec<String> {
+    let output = match old {
+        Some(old) => run_git(path, &["diff", "--name-only", "-z", old, new]),
+        None => run_git(
+            path,
+            &[
+                "diff-tree",
+                "--no-commit-id",
+                "--name-only",
+                "-z",
+                "-r",
+                "--root",
+                new,
+            ],
+        ),
+    };
+    output
+        .ok()
+        .map(|out| parse_changed_files_output(&out.stdout))
+        .unwrap_or_default()
+}
+
+fn unpushed_files(path: &str) -> Vec<String> {
+    run_git(path, &["diff", "--name-only", "-z", "@{u}..HEAD"])
+        .ok()
+        .map(|out| parse_changed_files_output(&out.stdout))
+        .unwrap_or_default()
+}
+
+pub(super) fn branch_switched(before: &Option<String>, after: &Option<String>) -> bool {
+    before != after
+}
+
+#[cfg(test)]
+mod hook_trigger_tests {
+    use super::*;
+
+    #[test]
+    fn changed_files_normalize_dedup_and_truncate() {
+        let mut input = b"./src/a.rs\0src\\b.rs\0src/a.rs\0\0".to_vec();
+        // `src\\b.rs` 与 `src/b.rs` 归一后相同,再补一个重复项验证保序。
+        input.extend_from_slice(b"src/b.rs\0");
+        let parsed = parse_changed_files_output(&input);
+        assert_eq!(parsed, vec!["src/a.rs", "src/b.rs"]);
+
+        let large = (0..5100)
+            .map(|i| format!("src/{i}.rs\0"))
+            .collect::<String>();
+        assert_eq!(parse_changed_files_output(large.as_bytes()).len(), 5000);
+    }
+
+    #[test]
+    fn branch_switch_compares_both_states() {
+        assert!(branch_switched(&Some("main".into()), &Some("dev".into())));
+        assert!(branch_switched(&Some("main".into()), &None));
+        assert!(!branch_switched(&Some("main".into()), &Some("main".into())));
+        assert!(!branch_switched(&None, &None));
+    }
 }
 
 #[cfg(test)]

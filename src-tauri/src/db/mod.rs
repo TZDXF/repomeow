@@ -169,6 +169,7 @@ mod tests {
             "project_tags",
             "custom_commands",
             "project_hooks",
+            "project_hook_runs",
             "settings",
             "hidden_items",
             "ai_usage_log",

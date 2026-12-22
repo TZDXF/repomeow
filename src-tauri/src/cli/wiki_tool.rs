@@ -240,12 +240,42 @@ pub(super) async fn update_wiki_impl(
     let result = cli_update_wiki(&data_root, &db, request)
         .await
         .map_err(|error| ToolFailure::from_app("更新 Wiki 失败", error))?;
+    if !result.updated_page_ids.is_empty() {
+        let main_path = {
+            let conn = db.0.lock().unwrap();
+            crate::commands::hook::store::resolve_project_for_path(&conn, &project_directory)
+                .map(|(_, _, main_path)| main_path)
+                .unwrap_or_else(|| clean_str(&project_directory))
+        };
+        trigger_wiki_update_hooks(&main_path, &project_directory).await;
+    }
     Ok(json!({
         "updated": !result.updated_page_ids.is_empty(),
         "projectDirectory": project_directory,
         "updatedPageCount": result.updated_page_ids.len(),
         "updatedPageIds": result.updated_page_ids,
     }))
+}
+
+/// CLI Wiki 增量更新实际更新了页面后,经桌面 IPC 触发 wiki_update 阶段 Hook。
+/// 桌面触发失败或超时只输出 stderr 诊断,不影响已完成的 Wiki 更新结果。
+async fn trigger_wiki_update_hooks(main_path: &str, project_directory: &str) {
+    let request = crate::terminal_ipc::TerminalIpcRequest::RunHooks {
+        project_directory: main_path.to_string(),
+        stage: "wiki_update".to_string(),
+        hook_id: None,
+        work_dir: Some(clean_str(project_directory)),
+    };
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        super::terminal_tool::execute_via_desktop(request),
+    )
+    .await
+    {
+        Ok(Ok(_)) => {}
+        Ok(Err(error)) => eprintln!("[hook] 触发 Wiki Hook 失败: {}", error.message),
+        Err(_) => eprintln!("[hook] 触发 Wiki Hook 超时(20s),已忽略"),
+    }
 }
 
 // ── Wiki 管理(配置与删除)───────────────────────────────────────────────
