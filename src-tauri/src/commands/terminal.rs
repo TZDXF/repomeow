@@ -479,7 +479,7 @@ fn tab(e: ServiceEntry) -> TerminalSessionInfo {
         finished_at: e.finished_at,
     }
 }
-fn shell_name(shell: ShellKind) -> Option<String> {
+pub(crate) fn shell_name(shell: ShellKind) -> Option<String> {
     #[cfg(windows)]
     {
         Some(
