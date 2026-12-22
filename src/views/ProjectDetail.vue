@@ -36,6 +36,7 @@ import RelocateProjectDialog from "@/components/project/RelocateProjectDialog.vu
 import ProjectNotifySettings from "@/components/project/ProjectNotifySettings.vue";
 import CommandCards from "@/components/scripts/CommandCards.vue";
 import CustomCommands from "@/components/scripts/CustomCommands.vue";
+import ProjectHooks from "@/components/scripts/ProjectHooks.vue";
 import PackageScripts from "@/components/scripts/PackageScripts.vue";
 import ProjectWorkspaceMenu from "@/components/project/ProjectWorkspaceMenu.vue";
 import TagPicker from "@/components/tags/TagPicker.vue";
@@ -638,6 +639,9 @@ async function saveDesc() {
                 <div class="min-w-0">
                   <CustomCommands :project="worktreeProject ?? project" />
                 </div>
+              </div>
+              <div class="px-6 pb-6 pt-3">
+                <ProjectHooks :project="worktreeProject ?? project" />
               </div>
             </template>
             <AiAssetsView v-else :project="worktreeProject ?? project" />

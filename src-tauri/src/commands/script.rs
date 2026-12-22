@@ -8,7 +8,7 @@ use crate::models::{CustomCommand, PackageScript, PackageScriptsGroup};
 
 /// 解析 package.json 内容,返回 (包名, 包管理器名, scripts)。
 /// 解析失败、无 scripts 字段或 scripts 为空时返回 None。
-fn parse_package_json(
+pub(crate) fn parse_package_json(
     content: &str,
 ) -> Option<(Option<String>, Option<String>, Vec<PackageScript>)> {
     let json = serde_json::from_str::<serde_json::Value>(content).ok()?;
@@ -57,7 +57,7 @@ fn manager_from_lockfiles(dir: &std::path::Path) -> Option<&'static str> {
 
 /// 判定某个 package.json 的包管理器:声明优先,其次 lockfile,最后 npm。
 /// `declared` 只认已知名字(拼错或未来新管理器不会被当成可执行命令拼进终端)。
-fn resolve_package_manager(declared: Option<&str>, dir: &std::path::Path) -> String {
+pub(crate) fn resolve_package_manager(declared: Option<&str>, dir: &std::path::Path) -> String {
     if let Some(name) = declared {
         let lower = name.to_ascii_lowercase();
         if matches!(lower.as_str(), "pnpm" | "yarn" | "bun" | "npm") {
@@ -221,6 +221,11 @@ pub fn update_command(
         "UPDATE pinned_commands SET label = ?1, command = ?2 WHERE kind = 'customCommand' AND target_key = ?3",
         params![name.trim(), command.trim(), id.to_string()],
     )?;
+    // 同步引用该命令的阶段 Hook 展示名(触发时按 id 取最新命令文本)
+    conn.execute(
+        "UPDATE project_hooks SET label = ?1 WHERE kind = 'customCommand' AND target_key = ?2",
+        params![name.trim(), id.to_string()],
+    )?;
     get_command(conn, id)
 }
 
@@ -229,9 +234,13 @@ pub fn delete_command(conn: &Connection, id: i64) -> AppResult<()> {
     if changed == 0 {
         return Err(AppError::coded(ErrorCode::CommandNotFound, id.to_string()));
     }
-    // 连带删除该命令的「常用命令」标记
+    // 连带删除该命令的「常用命令」标记与阶段 Hook 配置
     conn.execute(
         "DELETE FROM pinned_commands WHERE kind = 'customCommand' AND target_key = ?1",
+        params![id.to_string()],
+    )?;
+    conn.execute(
+        "DELETE FROM project_hooks WHERE kind = 'customCommand' AND target_key = ?1",
         params![id.to_string()],
     )?;
     Ok(())

@@ -180,6 +180,10 @@ pub enum ErrorCode {
     CommandNameConflict,
     CommandNotFound,
     ScriptDirNotFound,
+    // ── 项目阶段 Hook ─────────────────────────────────────────────────
+    HookStageUnknown,
+    HookKindUnknown,
+    HookCommandNotFound,
 
     // ── 内嵌终端 ──────────────────────────────────────────────────────
     /// 会话不存在或已被移除
@@ -402,6 +406,10 @@ impl ErrorCode {
             Self::CommandNameConflict => "command_name_conflict",
             Self::CommandNotFound => "command_not_found",
             Self::ScriptDirNotFound => "script_dir_not_found",
+            // 项目阶段 Hook
+            Self::HookStageUnknown => "hook_stage_unknown",
+            Self::HookKindUnknown => "hook_kind_unknown",
+            Self::HookCommandNotFound => "hook_command_not_found",
             // 内嵌终端
             Self::TerminalSessionNotFound => "terminal_session_not_found",
             Self::TerminalSpawnFailed => "terminal_spawn_failed",

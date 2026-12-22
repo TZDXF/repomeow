@@ -20,10 +20,11 @@ const MIGRATION_012: &str = include_str!("../../migrations/012_chat_history.sql"
 /// 014 的 SQL 文件保留给测试构造历史库状态,不再参与 `run()`。
 const MIGRATION_013: &str = include_str!("../../migrations/013_notify_channels.sql");
 const MIGRATION_019: &str = include_str!("../../migrations/019_workbench.sql");
+const MIGRATION_020: &str = include_str!("../../migrations/020_project_hooks.sql");
 
 /// 当前 schema 版本(= 最新迁移编号)。测试与「老库升级」断言引用这个常量,
 /// 新增迁移时只需改这里与下面的迁移块,不用逐个改测试里的裸数字。
-pub const LATEST_VERSION: i64 = 19;
+pub const LATEST_VERSION: i64 = 20;
 
 /// 015 曾在开发期短暂编号为 014,已应用该中间态的数据库会停在
 /// `user_version=14`,但报告作者列已经存在。已发布的迁移文件不能改写,
@@ -242,6 +243,7 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     if version < LATEST_VERSION {
         conn.execute_batch(include_str!("../../migrations/018_command_cards.sql"))?;
         conn.execute_batch(MIGRATION_019)?;
+        conn.execute_batch(MIGRATION_020)?;
         conn.pragma_update(None, "user_version", LATEST_VERSION)?;
     }
     Ok(())

@@ -638,6 +638,16 @@ pub fn list_command_sessions(
         .collect())
 }
 
+/// 查询会话当前状态(阶段 Hook 顺序执行时等待前一条命令结束;会话已移除返回 None)。
+pub(crate) fn session_status_impl(
+    manager: &Arc<TerminalManager>,
+    id: u64,
+) -> Option<TerminalSessionStatus> {
+    service::get(&manager.0, id)
+        .ok()
+        .map(|entry| tab(entry).status)
+}
+
 /// 全部会话:运行中优先,其余按启动时间倒序。
 pub(crate) fn list_command_sessions_impl(
     manager: &Arc<TerminalManager>,

@@ -240,6 +240,10 @@ export default {
     command_content_required: "Command is required",
     command_name_conflict: "Command name already exists",
     command_not_found: "Custom command not found",
+    hook_stage_unknown: "Unknown hook stage",
+    hook_kind_unknown: "Unknown hook command kind",
+    hook_command_not_found:
+      "The selected command does not exist or was removed; refresh and choose again",
     script_dir_not_found: "Directory does not exist",
     // Embedded terminal
     terminal_session_not_found: "The terminal session no longer exists",
@@ -1900,6 +1904,35 @@ export default {
       copy: "Copy command",
       edit: "Edit",
       delete: "Delete",
+    },
+  },
+  hooks: {
+    title: "Hooks",
+    hint: "Run existing project commands automatically at a project stage. Only existing npm scripts and custom commands can be selected; hooks in the same stage run sequentially in the terminal in the order added.",
+    add: "Add",
+    added: "Hook added",
+    deleted: "Hook deleted",
+    empty: "No hooks for this stage",
+    remove: "Delete hook",
+    missing: "Command missing",
+    selectPlaceholder: "Select an existing command",
+    noCommands: "This project has no commands to select yet",
+    groupCustom: "Custom commands",
+    groupNpm: "NPM Scripts",
+    optionCustom: "Custom · {name}",
+    optionScript: "Script · {name}",
+    optionScriptDir: "Script · {name} ({dir})",
+    deleteConfirmTitle: "Delete hook",
+    deleteConfirm: 'Delete the hook "{name}" for this stage?',
+    stages: {
+      code_update: {
+        title: "Code update",
+        hint: "Triggered after tracking update pulls new commits in the background, or after a manual pull brings new commits.",
+      },
+      wiki_update: {
+        title: "Wiki update",
+        hint: "Triggered after an incremental wiki update changes at least one page.",
+      },
     },
   },
   java: {

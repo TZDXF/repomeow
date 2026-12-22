@@ -61,6 +61,24 @@ export interface CustomCommand {
   sort_order: number;
 }
 
+/** Hook 阶段:代码更新 / Wiki 更新 */
+export type ProjectHookStage = "code_update" | "wiki_update";
+/** Hook 可引用的已有命令来源 */
+export type ProjectHookKind = "packageScript" | "customCommand";
+
+/** 项目阶段 Hook 配置(只能引用项目已有命令) */
+export interface ProjectHook {
+  id: number;
+  project_id: number;
+  stage: ProjectHookStage;
+  kind: ProjectHookKind;
+  /** packageScript = "<dir>\n<name>";customCommand = 命令 id */
+  target_key: string;
+  label: string;
+  sort_order: number;
+  created_at: number;
+}
+
 /** 一条可浏览器访问的端口映射:宿主机发布端口 -> 容器端口 */
 export interface ComposePort {
   /** 宿主机发布端口(浏览器访问入口) */

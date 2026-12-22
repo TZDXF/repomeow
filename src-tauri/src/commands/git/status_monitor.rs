@@ -714,6 +714,12 @@ pub(super) async fn check_target(
         auto_pulled,
         pulled_commits,
     );
+    // 「代码更新」阶段 Hook:仅跟踪更新在后台实际快进拉取成功时触发
+    if auto_pulled {
+        if let Some(project_id) = target.project_id {
+            crate::commands::hook::spawn_stage_hooks(&app, project_id, "code_update");
+        }
+    }
     Some(GitStatusItem { path, status })
 }
 
