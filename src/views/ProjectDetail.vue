@@ -45,6 +45,7 @@ import ProjectWorkspaceMenu from "@/components/project/ProjectWorkspaceMenu.vue"
 import TagPicker from "@/components/tags/TagPicker.vue";
 import TerminalPanel from "@/components/terminal/TerminalPanel.vue";
 import { useGitFocusRefresh } from "@/composables/git/useGitFocusRefresh";
+import { hookNavigation } from "@/lib/project-hooks";
 import { useProjectPageActive } from "@/composables/useProjectPageState";
 import { usePinsStore } from "@/stores/pins";
 import { useChatStore } from "@/stores/chat";
@@ -241,6 +242,29 @@ const detailViews = useLocalStorage<Record<string, DetailView>>(
       }
     },
   });
+
+// 任务中心点击 Hook 任务:切回主工作区(终端会话归属主项目 id)并打开 Hook 视图。
+// 具体打开历史还是聚焦终端会话由 ProjectHooks 消费同一 nonce 请求,避免多个 watcher 重复触发。
+watch(
+  [() => hookNavigation.nonce, () => project.value?.id],
+  () => {
+    if (
+      hookNavigation.viewConsumed ||
+      hookNavigation.nonce === 0 ||
+      Date.now() - hookNavigation.requestedAt > 10_000
+    ) {
+      hookNavigation.viewConsumed = true;
+      return;
+    }
+    if (!project.value || hookNavigation.projectId !== project.value.id) {
+      return;
+    }
+    hookNavigation.viewConsumed = true;
+    activeWorktreePath.value = null;
+    detailView.value = "hooks";
+  },
+  { immediate: true },
+);
 
 // --- 「执行」按钮:从 AI/Hook 切回执行视图;已在执行视图时再次点击切换「简化 / 全部」 ---
 function clickOverview() {

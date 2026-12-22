@@ -89,6 +89,8 @@ export function eventLabelKey(event: string): string {
       return "notifyChannel.eventAppUpdate";
     case "report":
       return "notifyChannel.eventReport";
+    case "hook_failure":
+      return "notifyChannel.eventHookFailure";
     case "test":
       return "notifyChannel.logEventTest";
     default:
@@ -276,6 +278,8 @@ export function eventHintKey(event: NotifyEvent): string {
       return "notifyChannel.eventAppUpdateHint";
     case "report":
       return "notifyChannel.eventReportHint";
+    case "hook_failure":
+      return "notifyChannel.eventHookFailureHint";
     default:
       return "notifyChannel.eventUnknown";
   }
