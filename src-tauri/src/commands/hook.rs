@@ -323,14 +323,9 @@ pub fn delete_project_hook(app: AppHandle, db: State<'_, Db>, id: i64) -> AppRes
 // ---- 触发执行 ----
 
 async fn wait_for_session_finished(manager: &Arc<TerminalManager>, id: u64) {
-    loop {
-        match session_status_impl(manager, id) {
-            Some(TerminalSessionStatus::Running) => {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            // 已退出/被停止/启动失败/会话被移除都继续下一条
-            _ => break,
-        }
+    // 已退出/被停止/启动失败/会话被移除都结束等待，继续下一条 Hook
+    while let Some(TerminalSessionStatus::Running) = session_status_impl(manager, id) {
+        tokio::time::sleep(Duration::from_millis(200)).await;
     }
 }
 
