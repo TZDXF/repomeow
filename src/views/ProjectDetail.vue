@@ -17,6 +17,7 @@ import {
   Star,
   TriangleAlert,
   Waypoints,
+  Webhook,
 } from "@lucide/vue";
 import { useLocalStorage } from "@vueuse/core";
 import { Button } from "@/components/ui/button";
@@ -218,9 +219,9 @@ useGitFocusRefresh(
   },
 );
 
-// --- 视图切换:执行(脚本/服务/命令卡片网格)与 AI(项目 AI 资产,全宽非卡片) ---
+// --- 视图切换:执行(脚本/服务/命令卡片网格)、AI(项目 AI 资产,全宽非卡片)与 Hook(阶段 Hook 配置) ---
 // 各项目独立记忆视图,避免另一个 tab 的选择覆盖当前项目。
-type DetailView = "overview" | "ai";
+type DetailView = "overview" | "ai" | "hooks";
 const detailViews = useLocalStorage<Record<string, DetailView>>(
     "repomeow.project-detail-views",
     {},
@@ -234,7 +235,7 @@ const detailViews = useLocalStorage<Record<string, DetailView>>(
     },
   });
 
-// --- 「执行」按钮:从 AI 切回执行视图;已在执行视图时再次点击切换「简化 / 全部」 ---
+// --- 「执行」按钮:从 AI/Hook 切回执行视图;已在执行视图时再次点击切换「简化 / 全部」 ---
 function clickOverview() {
   if (detailView.value !== "overview") {
     detailView.value = "overview";
@@ -242,7 +243,7 @@ function clickOverview() {
   }
   showAll.value = !showAll.value;
 }
-/** 按钮提示:在 AI 视图时只说明切回执行,已在执行视图时提示再次点击会切到哪个命令视图 */
+/** 按钮提示:在非执行视图时只说明切回执行,已在执行视图时提示再次点击会切到哪个命令视图 */
 const overviewTitle = computed(() =>
   detailView.value === "overview" ? viewToggleTitle.value : t("projects.detail.viewOverview"),
 );
@@ -530,7 +531,7 @@ async function saveDesc() {
                   </Button>
                 </div>
                 <div class="ml-auto flex items-center">
-                  <!-- 视图切换:执行(卡片网格)/ AI(全宽非卡片),固定在头部右下角。
+                  <!-- 视图切换:执行(卡片网格)/ AI(全宽非卡片)/ Hook(独立配置页),固定在头部右下角。
                        「执行」已选中时再次点击,切换「简化 / 全部」命令视图(图标随之变化) -->
                   <div class="segmented-control view-toggle flex gap-1 rounded-lg bg-muted p-1">
                     <button
@@ -606,6 +607,21 @@ async function saveDesc() {
                       <Bot class="h-3.5 w-3.5" />
                       {{ t("projects.detail.viewAi") }}
                     </button>
+                    <button
+                      type="button"
+                      class="view-toggle-btn flex items-center gap-1.5 rounded-md px-3 py-1 text-sm transition-colors"
+                      :class="
+                        detailView === 'hooks'
+                          ? 'bg-background shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      "
+                      :data-active="detailView === 'hooks' || undefined"
+                      :aria-pressed="detailView === 'hooks'"
+                      @click="detailView = 'hooks'"
+                    >
+                      <Webhook class="h-3.5 w-3.5" />
+                      {{ t("hooks.title") }}
+                    </button>
                   </div>
                 </div>
               </template>
@@ -640,13 +656,15 @@ async function saveDesc() {
                   <CustomCommands :project="worktreeProject ?? project" />
                 </div>
               </div>
-              <div class="px-6 pb-6 pt-3">
-                <!-- Hook 配置属于项目主工作区:后端校验/解析/触发都按 projects.path;
-                     切到 worktree 时用主 project 展示并禁用编辑,避免选项来自 worktree 而后端校验主工作区。 -->
-                <ProjectHooks :project="project" :disabled="!!activeWorktreePath" />
-              </div>
             </template>
-            <AiAssetsView v-else :project="worktreeProject ?? project" />
+            <AiAssetsView v-else-if="detailView === 'ai'" :project="worktreeProject ?? project" />
+            <!-- Hook 配置属于项目主工作区:后端校验/解析/触发都按 projects.path;
+                 切到 worktree 时用主 project 展示并禁用编辑,避免选项来自 worktree 而后端校验主工作区。 -->
+            <ProjectHooks
+              v-else-if="detailView === 'hooks'"
+              :project="project"
+              :disabled="!!activeWorktreePath"
+            />
           </ScrollArea>
           <TerminalPanel
             ref="terminalPanel"

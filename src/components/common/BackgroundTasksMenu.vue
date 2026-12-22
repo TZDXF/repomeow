@@ -18,6 +18,7 @@ import {
   History,
   Sparkles,
   Trash2,
+  Webhook,
 } from "@lucide/vue";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import ScrollArea from "@/components/common/ScrollArea.vue";
@@ -75,6 +76,7 @@ const KIND_ICONS: Record<BackgroundTaskKind, Component> = {
   wiki: BookOpenText,
   conflict: GitMerge,
   "agents-md": Sparkles,
+  hook: Webhook,
 };
 
 function kindLabel(kind: BackgroundTaskKind): string {
@@ -83,6 +85,7 @@ function kindLabel(kind: BackgroundTaskKind): string {
     wiki: t("titleBar.wikiTask"),
     conflict: t("titleBar.conflictTask"),
     "agents-md": t("titleBar.agentsMdTask"),
+    hook: t("titleBar.hookTask"),
   }[kind];
 }
 
@@ -98,7 +101,7 @@ watch(open, (isOpen) => {
 });
 
 const taskGroups = computed<TaskGroup[]>(() => {
-    const kinds: BackgroundTaskKind[] = ["report", "wiki", "conflict", "agents-md"];
+    const kinds: BackgroundTaskKind[] = ["report", "wiki", "conflict", "agents-md", "hook"];
     return kinds.flatMap((kind) => {
       const tasks = store.tasks.filter((task) => task.kind === kind);
       if (!tasks.length) {

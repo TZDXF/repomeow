@@ -2,7 +2,7 @@ import { computed, reactive, ref } from "vue";
 import { defineStore } from "pinia";
 import type { BackgroundTaskOutcome, BackgroundTaskProgressPayload, TaskDelivery } from "@/types";
 
-export type BackgroundTaskKind = "report" | "wiki" | "conflict" | "agents-md";
+export type BackgroundTaskKind = "report" | "wiki" | "conflict" | "agents-md" | "hook";
 
 export type BackgroundTaskTarget =
   | { kind: "wiki"; projectId: number }
@@ -58,7 +58,13 @@ function storage(): Storage | null {
 }
 
 function isTaskKind(value: unknown): value is BackgroundTaskKind {
-  return value === "report" || value === "wiki" || value === "conflict" || value === "agents-md";
+  return (
+    value === "report" ||
+    value === "wiki" ||
+    value === "conflict" ||
+    value === "agents-md" ||
+    value === "hook"
+  );
 }
 
 function isTaskTarget(value: unknown): value is BackgroundTaskTarget {
@@ -235,7 +241,8 @@ export const useBackgroundTasksStore = defineStore("backgroundTasks", () => {
         completed: payload.completed,
         total: payload.total,
         target:
-          payload.kind === "conflict" && typeof payload.project_id === "number"
+          (payload.kind === "conflict" || payload.kind === "hook") &&
+          typeof payload.project_id === "number"
             ? { kind: "project", projectId: payload.project_id }
             : undefined,
       });

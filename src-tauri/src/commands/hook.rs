@@ -17,8 +17,11 @@ use std::time::Duration;
 use rusqlite::{params, Connection, OptionalExtension};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+use crate::background_task::{BackgroundTask, TaskOutcome};
 use crate::commands::script;
-use crate::commands::terminal::{run_command_session_impl, session_status_impl, TerminalManager};
+use crate::commands::terminal::{
+    run_command_session_impl, session_status_with_exit_code_impl, TerminalManager,
+};
 use crate::db::Db;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{ProjectHook, TerminalSessionStatus};
@@ -172,13 +175,25 @@ fn validate_and_normalize_target(
     }
 }
 
-/// 新增 Hook。同一 (project_id, stage, kind, target_key) 重复添加保持幂等并刷新展示名。
+/// 新增 Hook(追加到阶段末尾)。同一 (project_id, stage, kind, target_key) 重复添加保持幂等并刷新展示名。
 pub fn create_hook(
     conn: &Connection,
     project_id: i64,
     stage: &str,
     kind: &str,
     target_key: &str,
+) -> AppResult<ProjectHook> {
+    create_hook_at(conn, project_id, stage, kind, target_key, None)
+}
+
+/// 新增(或移动已存在的同名 Hook 到)指定阶段位置;index 为 None 时追加到末尾(已存在则保持原位)。
+pub fn create_hook_at(
+    conn: &Connection,
+    project_id: i64,
+    stage: &str,
+    kind: &str,
+    target_key: &str,
+    index: Option<usize>,
 ) -> AppResult<ProjectHook> {
     validate_stage(stage)?;
     validate_kind(kind)?;
@@ -188,38 +203,91 @@ pub fn create_hook(
     let project_path = project_path_at(conn, project_id)?;
     let (label, normalized_key) =
         validate_and_normalize_target(conn, project_id, &project_path, kind, target_key)?;
-    let next_order: i64 = conn.query_row(
-        "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM project_hooks WHERE project_id = ?1 AND stage = ?2",
-        params![project_id, stage],
-        |row| row.get(0),
-    )?;
-    let now = crate::time_util::now_ts();
-    conn.execute(
-        "INSERT INTO project_hooks (project_id, stage, kind, target_key, label, sort_order, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT(project_id, stage, kind, target_key)
-         DO UPDATE SET label = excluded.label",
-        params![
-            project_id,
-            stage,
-            kind,
-            normalized_key,
-            label,
-            next_order,
-            now
-        ],
-    )?;
-    let sql = hook_select("project_id = ?1 AND stage = ?2 AND kind = ?3 AND target_key = ?4");
-    Ok(conn.query_row(
-        &sql,
-        params![project_id, stage, kind, normalized_key],
-        map_hook_row,
-    )?)
+
+    let tx = conn.unchecked_transaction()?;
+    let existing = list_stage_hooks(&tx, project_id, stage)?;
+    let existing_pos = existing
+        .iter()
+        .position(|h| h.kind == kind && h.target_key == normalized_key);
+    let hook_id: i64 = if let Some(pos) = existing_pos {
+        let id = existing[pos].id;
+        tx.execute(
+            "UPDATE project_hooks SET label = ?1 WHERE id = ?2",
+            params![label, id],
+        )?;
+        id
+    } else {
+        let next_order: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sort_order) + 1, 0) FROM project_hooks WHERE project_id = ?1 AND stage = ?2",
+            params![project_id, stage],
+            |row| row.get(0),
+        )?;
+        let now = crate::time_util::now_ts();
+        tx.execute(
+            "INSERT INTO project_hooks (project_id, stage, kind, target_key, label, sort_order, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                project_id,
+                stage,
+                kind,
+                normalized_key,
+                label,
+                next_order,
+                now
+            ],
+        )?;
+        tx.last_insert_rowid()
+    };
+
+    let mut others: Vec<i64> = existing
+        .iter()
+        .filter(|h| h.id != hook_id)
+        .map(|h| h.id)
+        .collect();
+    let target_pos = match index {
+        Some(idx) => idx.min(others.len()),
+        None => existing_pos.unwrap_or(others.len()).min(others.len()),
+    };
+    others.insert(target_pos, hook_id);
+    for (order, id) in others.iter().enumerate() {
+        tx.execute(
+            "UPDATE project_hooks SET sort_order = ?1 WHERE id = ?2",
+            params![order as i64, id],
+        )?;
+    }
+    tx.commit()?;
+
+    let sql = hook_select("id = ?1");
+    Ok(conn.query_row(&sql, params![hook_id], map_hook_row)?)
 }
 
 /// 删除 Hook(不存在视为已删除,幂等)
 pub fn delete_hook(conn: &Connection, id: i64) -> AppResult<()> {
     conn.execute("DELETE FROM project_hooks WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+/// 按传入顺序重排某项目某阶段内的 Hook(sort_order 重写为 0..n-1)。
+/// UPDATE 限定 project_id 与 stage,不属于该阶段或已不存在的 id 会被安全忽略。
+pub fn reorder_hooks(
+    conn: &Connection,
+    project_id: i64,
+    stage: &str,
+    ids: &[i64],
+) -> AppResult<()> {
+    validate_stage(stage)?;
+    let tx = conn.unchecked_transaction()?;
+    let mut order = 0i64;
+    for id in ids {
+        let changed = tx.execute(
+            "UPDATE project_hooks SET sort_order = ?1 WHERE id = ?2 AND project_id = ?3 AND stage = ?4",
+            params![order, id, project_id, stage],
+        )?;
+        if changed > 0 {
+            order += 1;
+        }
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -302,13 +370,30 @@ pub fn create_project_hook(
     stage: String,
     kind: String,
     target_key: String,
+    index: Option<usize>,
 ) -> AppResult<ProjectHook> {
     let result = {
         let conn = db.0.lock().unwrap();
-        create_hook(&conn, project_id, &stage, &kind, &target_key)?
+        create_hook_at(&conn, project_id, &stage, &kind, &target_key, index)?
     };
     emit_hooks_changed(&app);
     Ok(result)
+}
+
+#[tauri::command]
+pub fn reorder_project_hooks(
+    app: AppHandle,
+    db: State<'_, Db>,
+    project_id: i64,
+    stage: String,
+    ids: Vec<i64>,
+) -> AppResult<()> {
+    {
+        let conn = db.0.lock().unwrap();
+        reorder_hooks(&conn, project_id, &stage, &ids)?;
+    }
+    emit_hooks_changed(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -323,14 +408,44 @@ pub fn delete_project_hook(app: AppHandle, db: State<'_, Db>, id: i64) -> AppRes
 
 // ---- 触发执行 ----
 
-async fn wait_for_session_finished(manager: &Arc<TerminalManager>, id: u64) {
-    // 已退出/被停止/启动失败/会话被移除都结束等待，继续下一条 Hook
-    while let Some(TerminalSessionStatus::Running) = session_status_impl(manager, id) {
-        tokio::time::sleep(Duration::from_millis(200)).await;
+fn stage_label(stage: &str) -> &'static str {
+    match stage {
+        "wiki_update" => "Wiki 更新",
+        _ => "代码更新",
     }
 }
 
-/// 异步执行某阶段 Hook:顺序启动内嵌终端命令并等待结束。失败只记 stderr,不影响主流程。
+/// 单条 Hook 是否正常完成:进程自行退出且退出码为 0(主动停止/启动失败/非零退出均算失败)。
+fn session_succeeded(status: TerminalSessionStatus, exit_code: Option<i32>) -> bool {
+    matches!(status, TerminalSessionStatus::Exited) && exit_code == Some(0)
+}
+
+/// 汇总一组 Hook 的后台任务终态:全成功 / 部分成功 / 全失败。
+fn summarize_outcome(succeeded: usize, total: usize) -> TaskOutcome {
+    if total > 0 && succeeded == total {
+        TaskOutcome::Succeeded
+    } else if succeeded > 0 {
+        TaskOutcome::Partial
+    } else {
+        TaskOutcome::Failed
+    }
+}
+
+/// 等待单条 Hook 会话结束并返回是否成功;会话被移除视为未成功完成。
+async fn wait_for_session_finished(manager: &Arc<TerminalManager>, id: u64) -> bool {
+    loop {
+        match session_status_with_exit_code_impl(manager, id) {
+            Some((status, exit_code)) if status != TerminalSessionStatus::Running => {
+                return session_succeeded(status, exit_code);
+            }
+            None => return false,
+            _ => tokio::time::sleep(Duration::from_millis(200)).await,
+        }
+    }
+}
+
+/// 异步执行某阶段 Hook:作为后台任务上报标题栏任务中心,顺序启动内嵌终端命令并等待结束。
+/// 单条失败不阻塞同阶段后续 Hook,结果汇总为 Succeeded / Partial / Failed,不影响触发方主流程。
 async fn run_stage_hooks(app: &AppHandle, project_id: i64, stage: &str) {
     let Some(manager) = app.try_state::<Arc<TerminalManager>>() else {
         return;
@@ -362,8 +477,20 @@ async fn run_stage_hooks(app: &AppHandle, project_id: i64, stage: &str) {
         };
         (name, path, hooks)
     };
-    for hook in hooks {
-        let session = match run_command_session_impl(
+    if hooks.is_empty() {
+        return;
+    }
+    let total = hooks.len();
+    let mut task = BackgroundTask::new_for_project(
+        app,
+        "hook",
+        format!("{project_name} · {}", stage_label(stage)),
+        total,
+        project_id,
+    );
+    let mut succeeded = 0usize;
+    for (index, hook) in hooks.into_iter().enumerate() {
+        let completed_ok = match run_command_session_impl(
             app,
             "hook",
             &manager,
@@ -376,17 +503,21 @@ async fn run_stage_hooks(app: &AppHandle, project_id: i64, stage: &str) {
             Some("hook"),
             Some(&hook.label),
         ) {
-            Ok(session) => session,
+            Ok(session) => wait_for_session_finished(&manager, session.id).await,
             Err(error) => {
                 eprintln!(
                     "[hook] 阶段 {stage} 的 Hook「{}」启动失败(项目 {project_id}): {error}",
                     hook.label
                 );
-                continue;
+                false
             }
         };
-        wait_for_session_finished(&manager, session.id).await;
+        if completed_ok {
+            succeeded += 1;
+        }
+        task.set_completed(index + 1);
     }
+    task.finish(summarize_outcome(succeeded, total), None);
 }
 
 /// 按项目 ID 触发阶段 Hook(后台异步,不阻塞调用方)
@@ -436,6 +567,110 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         db::init(&conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn hook_outcome_only_counts_zero_exit_as_success() {
+        assert!(session_succeeded(TerminalSessionStatus::Exited, Some(0)));
+        assert!(!session_succeeded(TerminalSessionStatus::Exited, Some(1)));
+        assert!(!session_succeeded(TerminalSessionStatus::Exited, None));
+        assert!(!session_succeeded(TerminalSessionStatus::Stopped, Some(0)));
+        assert!(!session_succeeded(TerminalSessionStatus::SpawnFailed, None));
+        assert_eq!(summarize_outcome(3, 3), TaskOutcome::Succeeded);
+        assert_eq!(summarize_outcome(2, 3), TaskOutcome::Partial);
+        assert_eq!(summarize_outcome(0, 3), TaskOutcome::Failed);
+        assert_eq!(stage_label("code_update"), "代码更新");
+        assert_eq!(stage_label("wiki_update"), "Wiki 更新");
+    }
+
+    #[test]
+    fn inserts_hooks_at_requested_position() {
+        let conn = test_conn();
+        let dir = temp_project_dir("insert-at");
+        let pid = project::add(&conn, &dir, "demo", "").unwrap().id;
+        let manifest = Path::new(&dir).join("package.json");
+        std::fs::write(
+            &manifest,
+            r#"{"name":"demo","packageManager":"pnpm@11.10.0","scripts":{"a":"vite","b":"vite build","c":"oxlint","d":"tsc"}}"#,
+        )
+        .unwrap();
+        let h1 = create_hook(&conn, pid, "code_update", "packageScript", ".\na").unwrap();
+        let h2 = create_hook(&conn, pid, "code_update", "packageScript", ".\nb").unwrap();
+
+        // 插入到开头
+        let hd =
+            create_hook_at(&conn, pid, "code_update", "packageScript", ".\nd", Some(0)).unwrap();
+        let ids: Vec<i64> = list_stage_hooks(&conn, pid, "code_update")
+            .unwrap()
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        assert_eq!(ids, vec![hd.id, h1.id, h2.id]);
+
+        // 插入到中间(index 1 -> b 之前、d 之后)
+        let hc =
+            create_hook_at(&conn, pid, "code_update", "packageScript", ".\nc", Some(1)).unwrap();
+        let ids: Vec<i64> = list_stage_hooks(&conn, pid, "code_update")
+            .unwrap()
+            .into_iter()
+            .map(|h| h.id)
+            .collect();
+        assert_eq!(ids, vec![hd.id, hc.id, h1.id, h2.id]);
+
+        // 已存在的命令指定新位置 -> 移动而非重复;不传 index -> 原位保留
+        create_hook_at(&conn, pid, "code_update", "packageScript", ".\na", Some(0)).unwrap();
+        let all = list_stage_hooks(&conn, pid, "code_update").unwrap();
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[0].id, h1.id);
+        create_hook_at(&conn, pid, "code_update", "packageScript", ".\nb", None).unwrap();
+        let all = list_stage_hooks(&conn, pid, "code_update").unwrap();
+        assert_eq!(all.last().map(|h| h.id), Some(h2.id));
+
+        // index 超界夹到末尾
+        let he =
+            create_hook_at(&conn, pid, "code_update", "packageScript", ".\nd", Some(99)).unwrap();
+        assert_eq!(he.id, hd.id);
+        let all = list_stage_hooks(&conn, pid, "code_update").unwrap();
+        assert_eq!(all.last().map(|h| h.id), Some(hd.id));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reorders_stage_hooks_without_touching_other_stages() {
+        let conn = test_conn();
+        let dir = temp_project_dir("reorder");
+        let pid = project::add(&conn, &dir, "demo", "").unwrap().id;
+        let manifest = Path::new(&dir).join("package.json");
+        std::fs::write(
+            &manifest,
+            r#"{"name":"demo","packageManager":"pnpm@11.10.0","scripts":{"dev":"vite","build":"vite build","lint":"oxlint"}}"#,
+        )
+        .unwrap();
+        let h1 = create_hook(&conn, pid, "code_update", "packageScript", ".\ndev").unwrap();
+        let h2 = create_hook(&conn, pid, "code_update", "packageScript", ".\nbuild").unwrap();
+        let h3 = create_hook(&conn, pid, "code_update", "packageScript", ".\nlint").unwrap();
+        let other_stage =
+            create_hook(&conn, pid, "wiki_update", "packageScript", ".\nbuild").unwrap();
+
+        reorder_hooks(&conn, pid, "code_update", &[h3.id, 99999, h1.id, h2.id]).unwrap();
+
+        let ordered = list_stage_hooks(&conn, pid, "code_update").unwrap();
+        assert_eq!(
+            ordered.iter().map(|h| h.id).collect::<Vec<_>>(),
+            vec![h3.id, h1.id, h2.id]
+        );
+        assert_eq!(
+            ordered.iter().map(|h| h.sort_order).collect::<Vec<_>>(),
+            vec![0, 1, 2]
+        );
+        let other = list_stage_hooks(&conn, pid, "wiki_update").unwrap();
+        assert_eq!(other.len(), 1);
+        assert_eq!(other[0].id, other_stage.id);
+        assert_eq!(other[0].sort_order, 0);
+        assert!(reorder_hooks(&conn, pid, "unknown", &[h1.id]).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn temp_project_dir(tag: &str) -> String {

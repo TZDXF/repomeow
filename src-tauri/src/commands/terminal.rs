@@ -638,14 +638,15 @@ pub fn list_command_sessions(
         .collect())
 }
 
-/// 查询会话当前状态(阶段 Hook 顺序执行时等待前一条命令结束;会话已移除返回 None)。
-pub(crate) fn session_status_impl(
+/// 会话状态与退出码:Hook 顺序执行器据此判断上一条是否正常完成(exit_code = 0),会话已移除返回 None。
+pub(crate) fn session_status_with_exit_code_impl(
     manager: &Arc<TerminalManager>,
     id: u64,
-) -> Option<TerminalSessionStatus> {
-    service::get(&manager.0, id)
-        .ok()
-        .map(|entry| tab(entry).status)
+) -> Option<(TerminalSessionStatus, Option<i32>)> {
+    service::get(&manager.0, id).ok().map(|entry| {
+        let info = tab(entry);
+        (info.status, info.exit_code)
+    })
 }
 
 /// 全部会话:运行中优先,其余按启动时间倒序。

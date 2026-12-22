@@ -166,6 +166,53 @@ describe("background tasks store", () => {
     );
   });
 
+  it("接收 Hook 后台任务进度并关联项目跳转与历史", () => {
+    const store = useBackgroundTasksStore();
+    store.applyProgress({
+      task_id: "hook-1",
+      kind: "hook",
+      label: "RepoMeow · 代码更新",
+      completed: 0,
+      total: 2,
+      status: "running",
+      project_id: 12,
+    });
+    expect(store.tasks[0]).toEqual(
+      expect.objectContaining({
+        kind: "hook",
+        completed: 0,
+        total: 2,
+        target: { kind: "project", projectId: 12 },
+      }),
+    );
+
+    store.applyProgress({
+      task_id: "hook-1",
+      kind: "hook",
+      label: "RepoMeow · 代码更新",
+      completed: 2,
+      total: 2,
+      status: "finished",
+      outcome: "succeeded",
+      project_id: 12,
+    });
+    expect(store.tasks).toEqual([]);
+    expect(store.history[0]).toEqual(
+      expect.objectContaining({
+        kind: "hook",
+        outcome: "succeeded",
+        completed: 2,
+        total: 2,
+        target: { kind: "project", projectId: 12 },
+      }),
+    );
+
+    setActivePinia(createPinia());
+    const restored = useBackgroundTasksStore().history[0];
+    expect(restored?.kind).toBe("hook");
+    expect(restored?.target).toEqual({ kind: "project", projectId: 12 });
+  });
+
   it("重复终态不会覆盖较新的记录", () => {
     const store = useBackgroundTasksStore();
     store.applyProgress({

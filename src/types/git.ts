@@ -120,7 +120,7 @@ export type TaskDelivery = "succeeded" | "partial" | "failed";
 /** Rust 后台任务统一进度事件（定时报告等）。 */
 export interface BackgroundTaskProgressPayload {
   task_id: string;
-  kind: "report" | "wiki" | string;
+  kind: "report" | "wiki" | "hook" | string;
   label: string;
   completed: number;
   total: number;

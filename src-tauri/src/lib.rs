@@ -365,6 +365,7 @@ pub fn run() {
             commands::hook::list_project_hooks,
             commands::hook::create_project_hook,
             commands::hook::delete_project_hook,
+            commands::hook::reorder_project_hooks,
             commands::terminal::run_command_session,
             commands::terminal::create_shell_session,
             commands::terminal::list_command_sessions,
