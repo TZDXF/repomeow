@@ -471,6 +471,27 @@ pub(crate) async fn collect_report_groups(
 /// 汇总模式只产出一份;分作者模式下每位有提交的作者各一份(无提交者跳过)。
 /// 某一位作者的生成/落库失败不会丢弃其它已完成的报告:错误聚合后仅在
 /// 「一份都没成功」时上抛。
+fn report_hook_context(
+    project: &ReportProject,
+    stage: &str,
+    trigger_source: &str,
+) -> crate::models::HookTriggerContext {
+    crate::models::HookTriggerContext {
+        project_id: project.id,
+        project_name: project.name.clone(),
+        project_path: project.path.clone(),
+        work_dir: Some(crate::path_util::clean_str(&project.path)),
+        branch: None,
+        trigger_source: trigger_source.to_string(),
+        stage: stage.to_string(),
+        old_head: None,
+        new_head: None,
+        changed_files: Vec::new(),
+        wiki_updated_pages: Vec::new(),
+        report_schedule_name: None,
+    }
+}
+
 async fn generate_reports_core(
     app: Option<&AppHandle>,
     data_dir: &Path,
@@ -479,6 +500,26 @@ async fn generate_reports_core(
     filter: &AuthorFilter,
     cancel: &CancellationToken,
 ) -> AppResult<Vec<GeneratedReport>> {
+    // app 为 None 时是 CLI headless 管线,不触发应用内手动报告 Hook。
+    let hook_projects = match app {
+        Some(app_handle) => {
+            let projects = load_report_projects(db, &request.project_ids)?;
+            for project in &projects {
+                let ctx = report_hook_context(project, "before_report", "manual");
+                if let Err(error) =
+                    crate::commands::hook::runner::run_pre_stage_hooks(app_handle, &ctx).await
+                {
+                    eprintln!(
+                        "[report] 手动报告前置 Hook 中止生成: project_id={} name={} error={error}",
+                        project.id, project.name
+                    );
+                    return Err(error);
+                }
+            }
+            projects
+        }
+        None => Vec::new(),
+    };
     let groups = collect_report_groups(
         db,
         &request.project_ids,
@@ -535,6 +576,11 @@ async fn generate_reports_core(
     if reports.is_empty() {
         if let Some(error) = failures.into_iter().next() {
             return Err(error);
+        }
+    } else if let Some(app_handle) = app {
+        for project in &hook_projects {
+            let ctx = report_hook_context(project, "report_after", "manual");
+            crate::commands::hook::runner::spawn_stage_hooks_with_context(app_handle, ctx);
         }
     }
     Ok(reports)
@@ -702,6 +748,17 @@ mod tests {
             name: name.to_string(),
             description: String::new(),
         }
+    }
+
+    #[test]
+    fn manual_report_hook_context_uses_project_work_dir_and_manual_source() {
+        let ctx = report_hook_context(&project(7, "demo"), "before_report", "manual");
+        assert_eq!(ctx.project_id, 7);
+        assert_eq!(ctx.project_name, "demo");
+        assert_eq!(ctx.work_dir, Some(crate::path_util::clean_str("/tmp/demo")));
+        assert_eq!(ctx.stage, "before_report");
+        assert_eq!(ctx.trigger_source, "manual");
+        assert_eq!(ctx.report_schedule_name, None);
     }
 
     fn commit(subject: &str, author: &str) -> GitCommitInfo {

@@ -19,35 +19,33 @@ pub async fn ai_update_wiki(
     let notify = request.automatic
         && crate::commands::notify::project_wiki_notify_enabled(&db, &request.project_path);
     let project_path = request.project_path.clone();
+    let automatic = request.automatic;
     let result = update_wiki_at(&data_dir, &db, request, &run.id, &run.token, &|event| {
         let _ = on_event.send(event);
     })
     .await?;
     if !result.updated_page_ids.is_empty() {
         // Wiki 更新阶段 Hook:自动/手动增量更新只要有页面更新就触发
-        if let Some(project_id) = project_id_at(&db, &project_path) {
-            crate::commands::hook::spawn_stage_hooks(&app, project_id, "wiki_update");
+        let titles = updated_page_titles(&data_dir, &project_path, &result.updated_page_ids);
+        let mut ctx = crate::commands::hook::runner::build_trigger_context(
+            &app,
+            &project_path,
+            "wiki_update",
+            if automatic { "automatic" } else { "manual" },
+        );
+        if ctx.project_id > 0 {
+            ctx.work_dir = Some(crate::path_util::clean_str(&project_path));
+            ctx.wiki_updated_pages = titles.clone();
+            ctx.changed_files = Vec::new();
+            crate::commands::hook::runner::spawn_stage_hooks_with_context(&app, ctx);
         }
         if notify {
             let project_name = project_name_at(&db, &project_path);
-            let titles = updated_page_titles(&data_dir, &project_path, &result.updated_page_ids);
             // 通知是旁路:dispatch 内部已写投递记录与 stderr,失败不影响返回值
             crate::commands::notify::notify_wiki_update(&app, &project_name, &titles).await;
         }
     }
     Ok(result)
-}
-
-/// 已登记且未归档的项目 id(按路径归一化查找;CLI/未登记路径返回 None)
-fn project_id_at(db: &Db, project_path: &str) -> Option<i64> {
-    let clean = crate::path_util::clean_str(project_path);
-    let conn = db.0.lock().unwrap();
-    conn.query_row(
-        "SELECT id FROM projects WHERE archived_at IS NULL AND path = ?1",
-        rusqlite::params![clean],
-        |row| row.get::<_, i64>(0),
-    )
-    .ok()
 }
 
 /// 项目名(供通知展示):优先取 projects 表,取不到退回路径末段
