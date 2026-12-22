@@ -132,7 +132,8 @@ fn resolve_package_script(
     let cwd = if relative.as_os_str().is_empty() {
         None
     } else {
-        Some(package_dir.to_string_lossy().to_string())
+        // 统一走 path_util 规范化(平台原生分隔符),避免 project_path 与相对目录拼出混合分隔符
+        Some(crate::path_util::clean_str(&package_dir.to_string_lossy()))
     };
     Some((name.to_string(), format!("{manager} run {name}"), cwd))
 }
@@ -618,15 +619,9 @@ mod tests {
         let wiki_hooks = resolve_stage_hooks(&conn, pid, &dir, "wiki_update").unwrap();
         assert_eq!(wiki_hooks.len(), 1);
         assert_eq!(wiki_hooks[0].command, "npm run start");
-        assert_eq!(
-            wiki_hooks[0].cwd.as_deref(),
-            Some(
-                Path::new(&dir)
-                    .join("packages/api")
-                    .to_string_lossy()
-                    .as_ref()
-            )
-        );
+        let expected_cwd =
+            crate::path_util::clean_str(&Path::new(&dir).join("packages/api").to_string_lossy());
+        assert_eq!(wiki_hooks[0].cwd.as_deref(), Some(expected_cwd.as_str()));
 
         // 脚本被删后触发时跳过,不阻塞其他 Hook
         std::fs::write(
