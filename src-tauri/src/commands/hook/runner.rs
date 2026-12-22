@@ -581,9 +581,9 @@ fn base_cwd_for_hook(hook: &ProjectHook, ctx: &HookTriggerContext) -> String {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(clean_str)
-            .unwrap_or_else(|| ctx.project_path.clone())
+            .unwrap_or_else(|| clean_str(&ctx.project_path))
     } else {
-        ctx.project_path.clone()
+        clean_str(&ctx.project_path)
     }
 }
 

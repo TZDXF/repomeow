@@ -157,7 +157,7 @@ mod tests {
         assert!(raw.starts_with(r"\\?\"));
         let cleaned = canonical_clean(&dir);
         assert!(!cleaned.starts_with(r"\\?\"));
-        assert_eq!(cleaned, clean_str(&dir.to_string_lossy()));
+        assert_eq!(cleaned, clean_str(raw.strip_prefix(r"\\?\").unwrap()));
     }
 
     #[cfg(windows)]
