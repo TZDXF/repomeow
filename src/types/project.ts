@@ -61,22 +61,126 @@ export interface CustomCommand {
   sort_order: number;
 }
 
-/** Hook 阶段:代码更新 / Wiki 更新 */
-export type ProjectHookStage = "code_update" | "wiki_update";
-/** Hook 可引用的已有命令来源 */
-export type ProjectHookKind = "packageScript" | "customCommand";
+/** Hook 阶段:前 7 个为事后旁路阶段,后 3 个为前置拦截型阶段(失败会中止触发方主流程) */
+export type ProjectHookStage =
+  | "code_update"
+  | "branch_switch"
+  | "commit"
+  | "push"
+  | "worktree_create"
+  | "wiki_update"
+  | "report_after"
+  | "before_pull"
+  | "before_push"
+  | "before_report";
 
-/** 项目阶段 Hook 配置(只能引用项目已有命令) */
+/** Hook 种类:前 4 种为命令型,后 2 种为非命令动作 */
+export type ProjectHookKind =
+  | "packageScript"
+  | "customCommand"
+  | "inlineCommand"
+  | "dockerCompose"
+  | "webhook"
+  | "aiPrompt";
+
+export type ProjectHookWaitMode = "exit" | "spawn";
+export type ProjectHookOnFailure = "continue" | "stop";
+export type ProjectHookSourceFilter = "all" | "manual" | "automatic";
+export type ProjectHookCwdMode = "project" | "worktree";
+export type ProjectHookRunStatus =
+  | "queued"
+  | "running"
+  | "succeeded"
+  | "failed"
+  | "timeout"
+  | "skipped";
+
+/** 项目阶段 Hook 配置 */
 export interface ProjectHook {
   id: number;
   project_id: number;
   stage: ProjectHookStage;
   kind: ProjectHookKind;
-  /** packageScript = "<dir>\n<name>";customCommand = 命令 id */
+  /**
+   * packageScript = "<dir>\n<name>";customCommand = 命令 id 字符串;
+   * inlineCommand / aiPrompt = 命令或提示词文本;dockerCompose / webhook = compose 文件相对路径或 URL
+   */
   target_key: string;
   label: string;
+  args: string;
+  /** 动作附加 JSON 字符串(webhook: method/headers;dockerCompose: action/services/build;aiPrompt: systemPrompt/maxOutputTokens) */
+  action_config: string;
+  /** 相对基础工作目录的子目录 cwd 覆盖 */
+  working_dir: string;
+  enabled: boolean;
+  /** 0 表示不限时 */
+  timeout_secs: number;
+  wait_mode: ProjectHookWaitMode;
+  on_failure: ProjectHookOnFailure;
+  branch_filter: string;
+  path_filter: string;
+  source_filter: ProjectHookSourceFilter;
+  cwd_mode: ProjectHookCwdMode;
+  notify_on_failure: boolean;
   sort_order: number;
   created_at: number;
+  updated_at: number;
+}
+
+export interface ProjectHookInput {
+  stage: ProjectHookStage;
+  kind: ProjectHookKind;
+  targetKey: string;
+  label: string;
+  args: string;
+  actionConfig: string;
+  workingDir: string;
+  enabled: boolean;
+  timeoutSecs: number;
+  waitMode: ProjectHookWaitMode;
+  onFailure: ProjectHookOnFailure;
+  branchFilter: string;
+  pathFilter: string;
+  sourceFilter: ProjectHookSourceFilter;
+  cwdMode: ProjectHookCwdMode;
+  notifyOnFailure: boolean;
+}
+
+export interface ProjectHookRun {
+  id: number;
+  batch_id: string;
+  hook_id: number | null;
+  project_id: number;
+  stage: string;
+  label: string;
+  kind: string;
+  status: ProjectHookRunStatus;
+  trigger_source: string;
+  exit_code: number | null;
+  session_id: number | null;
+  error_message: string;
+  output_summary: string;
+  started_at: number;
+  finished_at: number | null;
+  duration_ms: number | null;
+}
+
+export interface CopyHooksResult {
+  added: number;
+  skipped_labels: string[];
+}
+
+export interface NativeGitHookEntry {
+  name: string;
+  path: string;
+  exists: boolean;
+  executable: boolean;
+}
+
+export interface NativeGitHooksInfo {
+  hooks_dir: string;
+  core_hooks_path: string | null;
+  hooks: NativeGitHookEntry[];
 }
 
 /** 一条可浏览器访问的端口映射:宿主机发布端口 -> 容器端口 */
