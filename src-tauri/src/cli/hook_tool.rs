@@ -78,8 +78,8 @@ pub(super) enum HookCommands {
         /// 展示标签(为空时按目标自动推导)
         #[arg(long)]
         label: Option<String>,
-        /// 追加命令参数
-        #[arg(long)]
+        /// 追加命令参数(允许以 -- 开头的参数,如 --args --watch)
+        #[arg(long, allow_hyphen_values = true)]
         args: Option<String>,
         /// 动作配置 JSON 字符串(webhook/dockerCompose/aiPrompt 等使用)
         #[arg(long)]
@@ -959,6 +959,31 @@ async fn run_hooks(
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn hook_save_accepts_hyphen_prefixed_args_value() {
+        use clap::Parser;
+        let cli = super::super::Cli::try_parse_from([
+            "repomeow",
+            "hook",
+            "save",
+            "--project-id",
+            "1",
+            "--stage",
+            "before_push",
+            "--kind",
+            "packageScript",
+            "--target-key",
+            ".\nbuild",
+            "--args",
+            "--watch --mode production",
+        ])
+        .unwrap();
+        let super::super::Commands::Hook(HookCommands::Save { args, .. }) = cli.command else {
+            panic!("expected hook save");
+        };
+        assert_eq!(args.as_deref(), Some("--watch --mode production"));
+    }
     use super::*;
     use rusqlite::Connection;
 

@@ -12,7 +12,7 @@ pub(crate) mod native;
 pub(crate) mod runner;
 pub(crate) mod store;
 
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, State};
 
 use crate::db::Db;
 use crate::error::AppResult;
@@ -20,8 +20,7 @@ use crate::models::{
     CopyHooksResult, NativeGitHooksInfo, ProjectHook, ProjectHookInput, ProjectHookRun,
 };
 
-#[allow(unused_imports)]
-pub(crate) use store::{is_pre_stage, resolve_project_for_path, KINDS, STAGES};
+pub(crate) use store::resolve_project_for_path;
 
 pub(crate) const HOOKS_CHANGED_EVENT: &str = "projects://hooks-changed";
 
@@ -133,7 +132,12 @@ pub fn list_project_hook_runs(
     limit: Option<u32>,
 ) -> AppResult<Vec<ProjectHookRun>> {
     let conn = db.0.lock().unwrap();
-    store::list_hook_runs(&conn, project_id, stage.as_deref(), i64::from(limit.unwrap_or(100)))
+    store::list_hook_runs(
+        &conn,
+        project_id,
+        stage.as_deref(),
+        i64::from(limit.unwrap_or(100)),
+    )
 }
 
 #[tauri::command]
@@ -190,34 +194,4 @@ pub fn import_project_hooks(
 #[tauri::command]
 pub fn get_native_git_hooks(path: String) -> AppResult<NativeGitHooksInfo> {
     native::native_git_hooks(&path)
-}
-
-/// 兼容旧调用方:按项目主工作区构造上下文触发后台 Hook(新代码优先用 spawn_stage_hooks_with_context)。
-#[allow(dead_code)]
-pub(crate) fn spawn_stage_hooks(app: &AppHandle, project_id: i64, stage: &str) {
-    if let Some(db) = app.try_state::<Db>() {
-        let path = {
-            let conn = db.0.lock().unwrap();
-            conn.query_row(
-                "SELECT path FROM projects WHERE id = ?1 AND archived_at IS NULL",
-                rusqlite::params![project_id],
-                |row| row.get::<_, String>(0),
-            )
-            .ok()
-        };
-        if let Some(path) = path {
-            let mut ctx = runner::build_trigger_context(app, &path, stage, "manual");
-            ctx.project_id = project_id;
-            runner::spawn_stage_hooks_with_context(app, ctx);
-        }
-    }
-}
-
-/// 兼容旧调用方:按仓库路径(含 worktree)触发后台 Hook。
-#[allow(dead_code)]
-pub(crate) fn spawn_stage_hooks_for_path(app: &AppHandle, path: &str, stage: &str) {
-    let ctx = runner::build_trigger_context(app, path, stage, "manual");
-    if ctx.project_id > 0 {
-        runner::spawn_stage_hooks_with_context(app, ctx);
-    }
 }

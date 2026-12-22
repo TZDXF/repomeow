@@ -3,7 +3,7 @@
 
 -- 阶段 Hook 扩展:新增开关、超时、长驻启动模式、失败策略、参数与动作配置、触发过滤、工作目录作用域与失败通知;
 -- 去除旧的 (project_id, stage, kind, target_key) 唯一约束(改由 store 按参数/标签判重,允许同一脚本带不同参数多次引用);
--- 新增 project_hook_runs 运行历史表(与配置解耦外键,删除 Hook 不抹掉历史,删除项目级联清理)。
+-- 新增 project_hook_runs 运行历史表(hook_id 不设外键,删除单条 Hook 时由 store 同步清理其记录,删除项目按 FK 级联清理)。
 CREATE TABLE project_hooks_new (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id         INTEGER NOT NULL,

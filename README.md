@@ -58,6 +58,7 @@
 - 绑定 GitHub / Gitee / GitLab 账号后，可以浏览远端仓库、一键克隆并添加到项目列表。
 - 用过 GitLab CLI 的用户可在「设置 → 账号绑定」开启 GitLab CLI（glab），然后在「添加项目 → 账号仓库」选择已登录的实例，通过 HTTPS 克隆仓库。首次登录可运行 `glab auth login`。
 - 可选「自动拉取」，定期把远端更新拿下来。
+- **阶段 Hook**：代码更新、分支切换、提交/推送、创建 Worktree、Wiki 更新、报告前后等阶段自动执行脚本/命令、Docker Compose、Webhook 或 AI 任务，支持推送前/拉取前/报告前拦截检查、超时与长驻模式、变更路径/分支/来源过滤和运行历史；支持 CLI 触发与跨项目复制/导入导出，详见 [docs/project-hooks.md](docs/project-hooks.md)。
 
 ### 阅读与文档
 

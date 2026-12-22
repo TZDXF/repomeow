@@ -11,14 +11,10 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::background_task::{BackgroundTask, TaskOutcome};
 use crate::commands::open::resolve_shell;
-use crate::commands::terminal::{
-    session_status_with_exit_code_impl, shell_name, TerminalManager,
-};
+use crate::commands::terminal::{session_status_with_exit_code_impl, shell_name, TerminalManager};
 use crate::db::Db;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::models::{
-    HookTriggerContext, ProjectHook, TerminalSessionStatus,
-};
+use crate::models::{HookTriggerContext, ProjectHook, TerminalSessionStatus};
 use crate::path_util::clean_str;
 use crate::service::{self, ServiceSpec, ServiceStatus};
 use crate::time_util::{now_ms, now_ts, now_ts_nanos};
@@ -300,7 +296,9 @@ fn ensure_worker_spawned(app: &AppHandle, key: (i64, String)) {
 
 /// 按项目触发后台阶段 Hook(应用过滤条件,相同 project+stage 正在运行时合并为运行结束后补跑一次)。
 pub(crate) fn spawn_stage_hooks_with_context(app: &AppHandle, ctx: HookTriggerContext) {
-    if ctx.project_id <= 0 || !store::STAGES.contains(&ctx.stage.as_str()) || store::is_pre_stage(&ctx.stage)
+    if ctx.project_id <= 0
+        || !store::STAGES.contains(&ctx.stage.as_str())
+        || store::is_pre_stage(&ctx.stage)
     {
         return;
     }
@@ -337,6 +335,7 @@ pub(crate) fn spawn_run_now(
     if !store::STAGES.contains(&stage) {
         return Err(AppError::coded(ErrorCode::HookStageUnknown, stage));
     }
+    let mut effective_stage = stage.to_string();
     let db = app
         .try_state::<Db>()
         .ok_or_else(|| AppError::coded(ErrorCode::ProjectNotFound, project_id.to_string()))?;
@@ -357,9 +356,14 @@ pub(crate) fn spawn_run_now(
             ));
         };
         let hooks = match hook_id {
-            Some(hid) => vec![store::get_hook(&conn, hid, project_id)?.ok_or_else(|| {
-                AppError::coded(ErrorCode::HookCommandNotFound, hid.to_string())
-            })?],
+            Some(hid) => {
+                let hook = store::get_hook(&conn, hid, project_id)?.ok_or_else(|| {
+                    AppError::coded(ErrorCode::HookCommandNotFound, hid.to_string())
+                })?;
+                // 以 Hook 自身所属阶段为准:队列键与运行记录 stage 保持一致,避免跨阶段错配。
+                effective_stage = hook.stage.clone();
+                vec![hook]
+            }
             None => store::list_stage_hooks(&conn, project_id, stage)?
                 .into_iter()
                 .filter(|h| h.enabled)
@@ -382,7 +386,7 @@ pub(crate) fn spawn_run_now(
         work_dir: Some(work_dir_clean),
         branch,
         trigger_source: "manual".into(),
-        stage: stage.to_string(),
+        stage: effective_stage.clone(),
         old_head: None,
         new_head,
         changed_files: Vec::new(),
@@ -407,7 +411,7 @@ pub(crate) fn spawn_run_now(
         hook_ids,
         precreated_run_ids,
     };
-    let key = (project_id, stage.to_string());
+    let key = (project_id, effective_stage);
     let should_spawn = {
         let mut map = lock_poison(queues());
         let state = map.entry(key.clone()).or_default();
@@ -509,9 +513,15 @@ fn session_log_summary(
     max_lines: usize,
     max_chars: usize,
 ) -> String {
-    service::logs(&manager.0, id, Some(max_lines * 3), None, service::LOG_READ_MAX_BYTES)
-        .map(|l| tail_lines_and_chars(&l.content, max_lines, max_chars))
-        .unwrap_or_default()
+    service::logs(
+        &manager.0,
+        id,
+        Some(max_lines * 3),
+        None,
+        service::LOG_READ_MAX_BYTES,
+    )
+    .map(|l| tail_lines_and_chars(&l.content, max_lines, max_chars))
+    .unwrap_or_default()
 }
 
 async fn poll_session_exit(
@@ -585,7 +595,15 @@ async fn run_command_hook(
     let base_cwd = base_cwd_for_hook(hook, ctx);
 
     let args_rendered = actions::render_template(&hook.args, ctx);
-    let (command, cwd) = match actions::resolve_command_action(&base_cwd, hook, &args_rendered) {
+    // 复用应用当前 Db 连接解析 customCommand,避免另开文件连接在自定义数据目录/测试环境下路径不一致;
+    // 锁作用域限制在本表达式内,不跨 await 持锁。
+    let resolved_command = if let Some(db) = app.try_state::<Db>() {
+        let conn = lock_poison(&db.0);
+        actions::resolve_command_action_with_conn(&conn, &base_cwd, hook, &args_rendered)
+    } else {
+        actions::resolve_command_action(&base_cwd, hook, &args_rendered)
+    };
+    let (command, cwd) = match resolved_command {
         Ok(pair) => pair,
         Err(err) => {
             return HookOutcome {
@@ -845,8 +863,13 @@ async fn execute_batch(
                     }
                     Some(*rid)
                 }
-                None => match insert_running_run(&conn, batch_id, ctx.project_id, hook, &ctx.trigger_source)
-                {
+                None => match insert_running_run(
+                    &conn,
+                    batch_id,
+                    ctx.project_id,
+                    hook,
+                    &ctx.trigger_source,
+                ) {
                     Ok(rid) => Some(rid),
                     Err(err) => {
                         eprintln!("[hook] 插入运行记录失败(hook={}): {err}", hook.id);
@@ -912,8 +935,10 @@ async fn execute_batch(
             }
             if hook.on_failure == "stop" {
                 // 剩余未执行项:若有预创建记录则标记 skipped
-                let remaining_run_ids: Vec<i64> =
-                    pairs[idx + 1..].iter().filter_map(|(_, rid)| *rid).collect();
+                let remaining_run_ids: Vec<i64> = pairs[idx + 1..]
+                    .iter()
+                    .filter_map(|(_, rid)| *rid)
+                    .collect();
                 if !remaining_run_ids.is_empty() {
                     if let Some(db) = app.try_state::<Db>() {
                         let conn = lock_poison(&db.0);
@@ -988,10 +1013,13 @@ pub(crate) async fn run_pre_stage_hooks(
 }
 
 async fn run_queue_item(app: &AppHandle, item: QueueItem) {
-    let project_id = match &item {
-        QueueItem::Auto(ctx) => ctx.project_id,
-        QueueItem::Manual(job) => job.ctx.project_id,
+    let (project_id, stage) = match &item {
+        QueueItem::Auto(ctx) => (ctx.project_id, ctx.stage.clone()),
+        QueueItem::Manual(job) => (job.ctx.project_id, job.ctx.stage.clone()),
     };
+    // 与前置同步路径共用同一把阶段锁,保证同一 (project, stage) 的 PTY 会话不被手动队列与真实事件并发重启。
+    let lock = pre_stage_lock(project_id, &stage);
+    let _stage_guard = lock.lock().await;
     match item {
         QueueItem::Auto(ctx) => {
             let hooks = app
@@ -1030,16 +1058,7 @@ async fn run_queue_item(app: &AppHandle, item: QueueItem) {
                     mark_hook_runs_skipped(&conn, &deleted_runs);
                 }
             }
-            execute_batch(
-                app,
-                &job.batch_id,
-                &job.ctx,
-                hooks,
-                pre_ids,
-                true,
-                false,
-            )
-            .await;
+            execute_batch(app, &job.batch_id, &job.ctx, hooks, pre_ids, true, false).await;
         }
     }
     if let Some(db) = app.try_state::<Db>() {
@@ -1097,7 +1116,10 @@ mod tests {
     fn wraps_env_by_shell_with_escaping() {
         let env = vec![
             ("REPOMEOW_HOOK_STAGE".to_string(), "commit".to_string()),
-            ("REPOMEOW_CHANGED_FILES".to_string(), "a'b\nc.md".to_string()),
+            (
+                "REPOMEOW_CHANGED_FILES".to_string(),
+                "a'b\nc.md".to_string(),
+            ),
         ];
         let ps = wrap_command_with_env("pnpm lint", &env, Some("powershell"));
         assert_eq!(
@@ -1124,7 +1146,10 @@ mod tests {
         let char_tail = tail_lines_and_chars("甲乙丙丁戊己庚辛", 10, 3);
         assert_eq!(char_tail, "己庚辛");
         let long_line = "x".repeat(5000);
-        assert_eq!(tail_lines_and_chars(&long_line, 20, 100).chars().count(), 100);
+        assert_eq!(
+            tail_lines_and_chars(&long_line, 20, 100).chars().count(),
+            100
+        );
     }
 
     #[test]
@@ -1201,5 +1226,96 @@ mod tests {
             ..ctx
         };
         assert_eq!(base_cwd_for_hook(&hook, &no_wt), "/repo/main");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cross_module_command_env_and_template_run_in_real_shell() {
+        use crate::commands::hook::actions;
+        use crate::commands::script;
+        use crate::models::ProjectHookInput;
+
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init(&conn).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "repomeow-hook-e2e-{}-{}",
+            std::process::id(),
+            now_ts_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir_str = clean_str(&dir.to_string_lossy());
+        std::fs::write(
+            dir.join("package.json"),
+            r#"{"name":"demo","scripts":{"greet":"printf 'script-ran'"}}"#,
+        )
+        .unwrap();
+        let project = crate::commands::project::add(&conn, &dir_str, "demo", "").unwrap();
+        let custom =
+            script::create_command(&conn, project.id, "echo-custom", "echo custom-out", "", "")
+                .unwrap();
+
+        // 1. 自定义命令 + 模板参数 + shell 环境变量前缀在真实 sh 下执行
+        let input = ProjectHookInput {
+            stage: "code_update".into(),
+            kind: "customCommand".into(),
+            target_key: custom.id.to_string(),
+            label: String::new(),
+            args: "--stage {{STAGE}} --branch {{BRANCH}}".into(),
+            timeout_secs: 30,
+            ..ProjectHookInput::default()
+        };
+        let saved = store::save_hook(&conn, None, project.id, &input, None).unwrap();
+        assert_eq!(saved.label, "echo-custom");
+        // args 拼接后为 `echo custom-out --stage code_update --branch feature/hook-test`
+        let ctx = HookTriggerContext {
+            project_id: project.id,
+            project_name: project.name.clone(),
+            project_path: dir_str.clone(),
+            work_dir: Some(dir_str.clone()),
+            branch: Some("feature/hook-test".into()),
+            trigger_source: "manual".into(),
+            stage: "code_update".into(),
+            ..HookTriggerContext::default()
+        };
+        let args_rendered = actions::render_template(&saved.args, &ctx);
+        let (cmd, cwd) =
+            actions::resolve_command_action_with_conn(&conn, &dir_str, &saved, &args_rendered)
+                .unwrap();
+        let wrapped = wrap_command_with_env(&cmd, &actions::build_hook_env(&ctx), None);
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&wrapped)
+            .current_dir(&cwd)
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("custom-out"), "stdout: {stdout}");
+        assert!(stdout.contains("--stage code_update"), "stdout: {stdout}");
+        assert!(
+            stdout.contains("--branch feature/hook-test"),
+            "stdout: {stdout}"
+        );
+
+        // 2. packageScript 解析命令可在真实 sh 中运行
+        let pkg_input = ProjectHookInput {
+            stage: "wiki_update".into(),
+            kind: "packageScript".into(),
+            target_key: ".\ngreet".into(),
+            ..ProjectHookInput::default()
+        };
+        let pkg_hook = store::save_hook(&conn, None, project.id, &pkg_input, None).unwrap();
+        let (pkg_cmd, pkg_cwd) =
+            actions::resolve_command_action_with_conn(&conn, &dir_str, &pkg_hook, "").unwrap();
+        let pkg_out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&pkg_cmd)
+            .current_dir(&pkg_cwd)
+            .output()
+            .unwrap();
+        assert!(pkg_out.status.success());
+        assert!(String::from_utf8_lossy(&pkg_out.stdout).contains("script-ran"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

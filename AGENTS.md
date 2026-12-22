@@ -73,6 +73,7 @@ src-tauri/src/
   bin/repomeow-cli.rs    console CLI 入口(含 Windows release);与 GUI 共用 cli/ 分发
   data_sync.rs          CLI 写锁/持久化域版本、GUI 监视与调度/缓存失效
   commands/             Tauri 命令域。目录模块:account / agent / ai / chat / files / git
+                        / hook(store/runner/actions/native,详见 docs/project-hooks.md)
                         / java / notify / open / project / report / toolchain / wiki;
                         单文件:docker / editor_icon / hidden / cli / overview / pin
                         / prompt / scan / script / tag / usage / walk / window

@@ -100,7 +100,11 @@ pub(crate) fn hook_select(where_clause: &str) -> String {
     format!("SELECT {HOOK_COLS} FROM project_hooks WHERE {where_clause}")
 }
 
-pub(crate) fn get_hook(conn: &Connection, id: i64, project_id: i64) -> AppResult<Option<ProjectHook>> {
+pub(crate) fn get_hook(
+    conn: &Connection,
+    id: i64,
+    project_id: i64,
+) -> AppResult<Option<ProjectHook>> {
     Ok(conn
         .query_row(
             &hook_select("id = ?1 AND project_id = ?2"),
@@ -300,7 +304,7 @@ fn save_hook_inner(
         )
         .optional()?
         .ok_or_else(|| AppError::coded(ErrorCode::HookCommandNotFound, hook_id.to_string()))?
-            .into()
+        .into()
     } else {
         None
     };
@@ -393,7 +397,10 @@ fn save_hook_inner(
             _ => target_rows.len(),
         },
     };
-    let mut ordered: Vec<i64> = target_rows.into_iter().map(|(other_id, _)| other_id).collect();
+    let mut ordered: Vec<i64> = target_rows
+        .into_iter()
+        .map(|(other_id, _)| other_id)
+        .collect();
     ordered.insert(target_pos.min(ordered.len()), hook_id);
     for (pos, hid) in ordered.iter().enumerate() {
         tx.execute(
@@ -553,7 +560,13 @@ pub(crate) fn resolve_project_for_path(
     if common_dir.is_none() {
         // 回退 git CLI
         if let Ok(out) = std::process::Command::new("git")
-            .args(["-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"])
+            .args([
+                "-C",
+                path,
+                "rev-parse",
+                "--path-format=absolute",
+                "--git-common-dir",
+            ])
             .output()
         {
             if out.status.success() {
@@ -590,7 +603,9 @@ fn compile_matcher(pattern: &str) -> Option<GlobMatcher> {
 
 fn pattern_matches(pattern: &str, value: &str) -> bool {
     match compile_matcher(pattern) {
-        Some(m) => m.is_match(value) || (value.contains('\\') && m.is_match(value.replace('\\', "/"))),
+        Some(m) => {
+            m.is_match(value) || (value.contains('\\') && m.is_match(value.replace('\\', "/")))
+        }
         None => pattern == value,
     }
 }
@@ -679,7 +694,10 @@ pub(crate) fn validate_input(
         )));
     }
     if !matches!(input.wait_mode.as_str(), "exit" | "spawn") {
-        return Err(invalid_config(format!("invalid wait_mode: {}", input.wait_mode)));
+        return Err(invalid_config(format!(
+            "invalid wait_mode: {}",
+            input.wait_mode
+        )));
     }
     if !matches!(input.on_failure.as_str(), "continue" | "stop") {
         return Err(invalid_config(format!(
@@ -694,9 +712,13 @@ pub(crate) fn validate_input(
         )));
     }
     if !matches!(input.cwd_mode.as_str(), "project" | "worktree") {
-        return Err(invalid_config(format!("invalid cwd_mode: {}", input.cwd_mode)));
+        return Err(invalid_config(format!(
+            "invalid cwd_mode: {}",
+            input.cwd_mode
+        )));
     }
-    if !input.working_dir.trim().is_empty() && safe_relative_dir(input.working_dir.trim()).is_none() {
+    if !input.working_dir.trim().is_empty() && safe_relative_dir(input.working_dir.trim()).is_none()
+    {
         return Err(invalid_config(format!(
             "invalid working_dir: {}",
             input.working_dir
@@ -705,11 +727,10 @@ pub(crate) fn validate_input(
 
     match input.kind.as_str() {
         "customCommand" => {
-            let command_id: i64 = input
-                .target_key
-                .trim()
-                .parse()
-                .map_err(|_| AppError::coded(ErrorCode::HookCommandNotFound, &input.target_key))?;
+            let command_id: i64 =
+                input.target_key.trim().parse().map_err(|_| {
+                    AppError::coded(ErrorCode::HookCommandNotFound, &input.target_key)
+                })?;
             let exists: bool = conn.query_row(
                 "SELECT COUNT(*) > 0 FROM custom_commands WHERE id = ?1 AND project_id = ?2",
                 params![command_id, project_id],
@@ -739,8 +760,9 @@ pub(crate) fn validate_input(
             }
         }
         "webhook" => {
-            let parsed = reqwest::Url::parse(input.target_key.trim())
-                .map_err(|_| invalid_config(format!("invalid webhook url: {}", input.target_key)))?;
+            let parsed = reqwest::Url::parse(input.target_key.trim()).map_err(|_| {
+                invalid_config(format!("invalid webhook url: {}", input.target_key))
+            })?;
             if !matches!(parsed.scheme(), "http" | "https")
                 || !parsed.host_str().is_some_and(|h| !h.is_empty())
             {
@@ -1146,19 +1168,58 @@ mod tests {
 
         // 各类枚举/范围/相对路径校验
         for bad in [
-            ProjectHookInput { timeout_secs: -1, ..base_input("push", "inlineCommand", "ls") },
-            ProjectHookInput { timeout_secs: 86_401, ..base_input("push", "inlineCommand", "ls") },
-            ProjectHookInput { wait_mode: "forever".into(), ..base_input("push", "inlineCommand", "ls") },
-            ProjectHookInput { on_failure: "panic".into(), ..base_input("push", "inlineCommand", "ls") },
-            ProjectHookInput { source_filter: "cron".into(), ..base_input("push", "inlineCommand", "ls") },
-            ProjectHookInput { cwd_mode: "home".into(), ..base_input("push", "inlineCommand", "ls") },
-            ProjectHookInput { working_dir: "../outside".into(), ..base_input("push", "inlineCommand", "ls") },
-            ProjectHookInput { working_dir: "/abs".into(), ..base_input("push", "inlineCommand", "ls") },
-            ProjectHookInput { target_key: "  ".into(), ..base_input("push", "inlineCommand", "ls") },
-            ProjectHookInput { stage: "nope".into(), ..base_input("push", "inlineCommand", "ls") },
-            ProjectHookInput { kind: "nope".into(), ..base_input("push", "inlineCommand", "ls") },
-            ProjectHookInput { target_key: "../compose.yml".into(), ..base_input("push", "dockerCompose", "../compose.yml") },
-            ProjectHookInput { action_config: "{broken".into(), ..base_input("push", "dockerCompose", "docker-compose.yml") },
+            ProjectHookInput {
+                timeout_secs: -1,
+                ..base_input("push", "inlineCommand", "ls")
+            },
+            ProjectHookInput {
+                timeout_secs: 86_401,
+                ..base_input("push", "inlineCommand", "ls")
+            },
+            ProjectHookInput {
+                wait_mode: "forever".into(),
+                ..base_input("push", "inlineCommand", "ls")
+            },
+            ProjectHookInput {
+                on_failure: "panic".into(),
+                ..base_input("push", "inlineCommand", "ls")
+            },
+            ProjectHookInput {
+                source_filter: "cron".into(),
+                ..base_input("push", "inlineCommand", "ls")
+            },
+            ProjectHookInput {
+                cwd_mode: "home".into(),
+                ..base_input("push", "inlineCommand", "ls")
+            },
+            ProjectHookInput {
+                working_dir: "../outside".into(),
+                ..base_input("push", "inlineCommand", "ls")
+            },
+            ProjectHookInput {
+                working_dir: "/abs".into(),
+                ..base_input("push", "inlineCommand", "ls")
+            },
+            ProjectHookInput {
+                target_key: "  ".into(),
+                ..base_input("push", "inlineCommand", "ls")
+            },
+            ProjectHookInput {
+                stage: "nope".into(),
+                ..base_input("push", "inlineCommand", "ls")
+            },
+            ProjectHookInput {
+                kind: "nope".into(),
+                ..base_input("push", "inlineCommand", "ls")
+            },
+            ProjectHookInput {
+                target_key: "../compose.yml".into(),
+                ..base_input("push", "dockerCompose", "../compose.yml")
+            },
+            ProjectHookInput {
+                action_config: "{broken".into(),
+                ..base_input("push", "dockerCompose", "docker-compose.yml")
+            },
         ] {
             assert!(
                 matches!(
@@ -1242,7 +1303,10 @@ mod tests {
         assert_eq!(push_ids, vec![other.id, hd.id]);
         let commit_hooks = list_stage_hooks(&conn, pid, "commit").unwrap();
         assert_eq!(
-            commit_hooks.iter().map(|h| h.sort_order).collect::<Vec<_>>(),
+            commit_hooks
+                .iter()
+                .map(|h| h.sort_order)
+                .collect::<Vec<_>>(),
             vec![0, 1, 2, 3]
         );
 
@@ -1318,35 +1382,89 @@ mod tests {
 
         // branch_filter:逗号/换行分隔 glob、无效 glob 回退字符串相等、None 分支不匹配
         let bf = base_hook("main, release/*\nfix-[0-9]*", "", "all");
-        assert!(hook_matches_context(&bf, &ctx_with(Some("main"), &[], "manual")));
-        assert!(hook_matches_context(&bf, &ctx_with(Some("release/1.0"), &[], "manual")));
-        assert!(hook_matches_context(&bf, &ctx_with(Some("fix-42"), &[], "manual")));
-        assert!(!hook_matches_context(&bf, &ctx_with(Some("develop"), &[], "manual")));
+        assert!(hook_matches_context(
+            &bf,
+            &ctx_with(Some("main"), &[], "manual")
+        ));
+        assert!(hook_matches_context(
+            &bf,
+            &ctx_with(Some("release/1.0"), &[], "manual")
+        ));
+        assert!(hook_matches_context(
+            &bf,
+            &ctx_with(Some("fix-42"), &[], "manual")
+        ));
+        assert!(!hook_matches_context(
+            &bf,
+            &ctx_with(Some("develop"), &[], "manual")
+        ));
         assert!(!hook_matches_context(&bf, &ctx_with(None, &[], "manual")));
         let invalid_glob = base_hook("a[unclosed", "", "all");
-        assert!(hook_matches_context(&invalid_glob, &ctx_with(Some("a[unclosed"), &[], "manual")));
-        assert!(!hook_matches_context(&invalid_glob, &ctx_with(Some("abc"), &[], "manual")));
+        assert!(hook_matches_context(
+            &invalid_glob,
+            &ctx_with(Some("a[unclosed"), &[], "manual")
+        ));
+        assert!(!hook_matches_context(
+            &invalid_glob,
+            &ctx_with(Some("abc"), &[], "manual")
+        ));
 
         // path_filter:包含+排除、仅排除、仅包含、空 changed_files
         let inc_exc = base_hook("", "src/**/*.ts\n!src/generated/**", "all");
-        assert!(hook_matches_context(&inc_exc, &ctx_with(None, &["src/a/b.ts"], "manual")));
-        assert!(!hook_matches_context(&inc_exc, &ctx_with(None, &["src/generated/x.ts"], "manual")));
-        assert!(hook_matches_context(&inc_exc, &ctx_with(None, &["src/generated/x.ts", "src/ok.ts"], "manual")));
-        assert!(!hook_matches_context(&inc_exc, &ctx_with(None, &["README.md"], "manual")));
-        assert!(!hook_matches_context(&inc_exc, &ctx_with(None, &[], "manual")));
+        assert!(hook_matches_context(
+            &inc_exc,
+            &ctx_with(None, &["src/a/b.ts"], "manual")
+        ));
+        assert!(!hook_matches_context(
+            &inc_exc,
+            &ctx_with(None, &["src/generated/x.ts"], "manual")
+        ));
+        assert!(hook_matches_context(
+            &inc_exc,
+            &ctx_with(None, &["src/generated/x.ts", "src/ok.ts"], "manual")
+        ));
+        assert!(!hook_matches_context(
+            &inc_exc,
+            &ctx_with(None, &["README.md"], "manual")
+        ));
+        assert!(!hook_matches_context(
+            &inc_exc,
+            &ctx_with(None, &[], "manual")
+        ));
 
         let only_exc = base_hook("", "!docs/**\n!*.lock", "all");
-        assert!(hook_matches_context(&only_exc, &ctx_with(None, &["src/main.rs"], "manual")));
-        assert!(!hook_matches_context(&only_exc, &ctx_with(None, &["docs/a.md", "pnpm.lock"], "manual")));
-        assert!(!hook_matches_context(&only_exc, &ctx_with(None, &[], "manual")));
+        assert!(hook_matches_context(
+            &only_exc,
+            &ctx_with(None, &["src/main.rs"], "manual")
+        ));
+        assert!(!hook_matches_context(
+            &only_exc,
+            &ctx_with(None, &["docs/a.md", "pnpm.lock"], "manual")
+        ));
+        assert!(!hook_matches_context(
+            &only_exc,
+            &ctx_with(None, &[], "manual")
+        ));
 
         let only_inc = base_hook("", "packages/web/**\npackage.json", "all");
-        assert!(hook_matches_context(&only_inc, &ctx_with(None, &["packages/web/src/a.ts"], "manual")));
-        assert!(!hook_matches_context(&only_inc, &ctx_with(None, &["packages/api/a.ts"], "manual")));
+        assert!(hook_matches_context(
+            &only_inc,
+            &ctx_with(None, &["packages/web/src/a.ts"], "manual")
+        ));
+        assert!(!hook_matches_context(
+            &only_inc,
+            &ctx_with(None, &["packages/api/a.ts"], "manual")
+        ));
         // 包含逗号的 glob 不被逗号拆坏
         let comma_glob = base_hook("", "*.{ts,tsx}", "all");
-        assert!(hook_matches_context(&comma_glob, &ctx_with(None, &["src/a.tsx"], "manual")));
-        assert!(hook_matches_context(&base_hook("", "", "all"), &ctx_with(None, &[], "manual")));
+        assert!(hook_matches_context(
+            &comma_glob,
+            &ctx_with(None, &["src/a.tsx"], "manual")
+        ));
+        assert!(hook_matches_context(
+            &base_hook("", "", "all"),
+            &ctx_with(None, &[], "manual")
+        ));
     }
 
     #[test]
@@ -1386,10 +1504,16 @@ mod tests {
         let wt_dir = temp_project_dir("wt-linked");
         std::fs::remove_dir_all(&wt_dir).unwrap();
         let status = std::process::Command::new("git")
-            .args(["-C", &main_path, "worktree", "add", &wt_dir, "-b", "wt-test"])
+            .args([
+                "-C", &main_path, "worktree", "add", &wt_dir, "-b", "wt-test",
+            ])
             .output()
             .expect("run git worktree add");
-        assert!(status.status.success(), "worktree add failed: {:?}", status.stderr);
+        assert!(
+            status.status.success(),
+            "worktree add failed: {:?}",
+            status.stderr
+        );
         assert_eq!(
             resolve_project_for_path(&conn, &wt_dir),
             Some((p.id, "主项目".into(), main_path.clone()))
@@ -1413,8 +1537,7 @@ mod tests {
 
     #[test]
     fn copy_export_import_and_history_lifecycle() {
-        let (src_conn, src_pid, src_path) =
-            setup_project("copy-src", r#"{"build":"vite build"}"#);
+        let (src_conn, src_pid, src_path) = setup_project("copy-src", r#"{"build":"vite build"}"#);
         // 共享同一内存库以跨项目复制
         let dst_dir = temp_project_dir("copy-dst");
         std::fs::write(
@@ -1424,9 +1547,13 @@ mod tests {
         .unwrap();
         let dst_pid = project::add(&src_conn, &dst_dir, "dst", "").unwrap().id;
 
-        let src_custom = script::create_command(&src_conn, src_pid, "源命令", "pnpm lint", "", "").unwrap();
-        script::create_command(&src_conn, dst_pid, "目标已有同名命令", "pnpm lint", "", "").unwrap();
-        let other_custom = script::create_command(&src_conn, src_pid, "独有命令", "pnpm test:e2e", "", "").unwrap();
+        let src_custom =
+            script::create_command(&src_conn, src_pid, "源命令", "pnpm lint", "", "").unwrap();
+        script::create_command(&src_conn, dst_pid, "目标已有同名命令", "pnpm lint", "", "")
+            .unwrap();
+        let other_custom =
+            script::create_command(&src_conn, src_pid, "独有命令", "pnpm test:e2e", "", "")
+                .unwrap();
 
         let src_cc = save_hook(
             &src_conn,
@@ -1482,13 +1609,20 @@ mod tests {
         assert_eq!(dst_commit[1].kind, "inlineCommand");
         assert_eq!(dst_commit[1].target_key, "pnpm test:e2e");
         assert_eq!(dst_commit[1].label, src_only.label);
-        assert!(list_stage_hooks(&src_conn, dst_pid, "push").unwrap().is_empty());
+        assert!(list_stage_hooks(&src_conn, dst_pid, "push")
+            .unwrap()
+            .is_empty());
 
         // 再复制 push(含缺失 packageScript)且 replace=true 指定阶段 -> 只替换 push,不动 commit
         let res2 = copy_hooks(&src_conn, src_pid, dst_pid, Some("push"), true).unwrap();
         assert_eq!(res2.added, 0);
         assert_eq!(res2.skipped_labels, vec!["build".to_string()]);
-        assert_eq!(list_stage_hooks(&src_conn, dst_pid, "commit").unwrap().len(), 2);
+        assert_eq!(
+            list_stage_hooks(&src_conn, dst_pid, "commit")
+                .unwrap()
+                .len(),
+            2
+        );
 
         // 导出/导入往返:customCommand 在目标项目(源项目自身替换回环)保持映射
         let exported = export_hooks_json(&src_conn, src_pid).unwrap();
@@ -1537,9 +1671,20 @@ mod tests {
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].id, run_ids[1]); // 同秒按 id DESC
         assert!(listed.iter().all(|r| r.status == "queued"));
-        assert_eq!(list_hook_runs(&src_conn, src_pid, None, 1).unwrap().len(), 1);
-        assert_eq!(list_hook_runs(&src_conn, src_pid, None, 0).unwrap().len(), 1);
-        assert_eq!(list_hook_runs(&src_conn, src_pid, None, 99999).unwrap().len(), 2);
+        assert_eq!(
+            list_hook_runs(&src_conn, src_pid, None, 1).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            list_hook_runs(&src_conn, src_pid, None, 0).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            list_hook_runs(&src_conn, src_pid, None, 99999)
+                .unwrap()
+                .len(),
+            2
+        );
 
         delete_hook(&src_conn, src_cc.id).unwrap();
         assert!(list_hook_runs(&src_conn, src_pid, None, 100)
@@ -1568,10 +1713,18 @@ mod tests {
         assert_eq!(count, 500);
 
         // 项目删除级联清理运行历史(FK ON DELETE CASCADE)
-        src_conn.execute("DELETE FROM projects WHERE id = ?1", params![src_pid]).unwrap();
-        assert_eq!(list_hook_runs(&src_conn, src_pid, None, 100).unwrap().len(), 0);
+        src_conn
+            .execute("DELETE FROM projects WHERE id = ?1", params![src_pid])
+            .unwrap();
+        assert_eq!(
+            list_hook_runs(&src_conn, src_pid, None, 100).unwrap().len(),
+            0
+        );
         clear_hook_runs(&src_conn, dst_pid).unwrap();
-        assert_eq!(list_hook_runs(&src_conn, dst_pid, None, 100).unwrap().len(), 0);
+        assert_eq!(
+            list_hook_runs(&src_conn, dst_pid, None, 100).unwrap().len(),
+            0
+        );
         let _ = src_path;
         let _ = std::fs::remove_dir_all(&dst_dir);
     }
