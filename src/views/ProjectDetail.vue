@@ -4,6 +4,7 @@ import { useI18n } from "vue-i18n";
 import { useRoute, useRouter } from "vue-router";
 import { toast } from "vue-sonner";
 import {
+  BookMarked,
   BookOpenText,
   Bot,
   FolderOpen,
@@ -35,6 +36,7 @@ import AiAssetsView from "@/components/project/AiAssetsView.vue";
 import SpringBootCard from "@/components/java/SpringBootCard.vue";
 import RelocateProjectDialog from "@/components/project/RelocateProjectDialog.vue";
 import ProjectNotifySettings from "@/components/project/ProjectNotifySettings.vue";
+import ProjectIntro from "@/components/project/ProjectIntro.vue";
 import CommandCards from "@/components/scripts/CommandCards.vue";
 import CustomCommands from "@/components/scripts/CustomCommands.vue";
 import ProjectHooks from "@/components/scripts/ProjectHooks.vue";
@@ -221,13 +223,18 @@ useGitFocusRefresh(
 
 // --- 视图切换:执行(脚本/服务/命令卡片网格)、AI(项目 AI 资产,全宽非卡片)与 Hook(阶段 Hook 配置) ---
 // 各项目独立记忆视图,避免另一个 tab 的选择覆盖当前项目。
-type DetailView = "overview" | "ai" | "hooks";
+type DetailView = "overview" | "ai" | "hooks" | "intro";
 const detailViews = useLocalStorage<Record<string, DetailView>>(
     "repomeow.project-detail-views",
     {},
   ),
   detailView = computed<DetailView>({
-    get: () => detailViews.value[String(project.value?.id)] ?? "overview",
+    get: () => {
+      const saved = detailViews.value[String(project.value?.id)];
+      return saved === "overview" || saved === "ai" || saved === "hooks" || saved === "intro"
+        ? saved
+        : "overview";
+    },
     set: (value) => {
       if (project.value) {
         detailViews.value = { ...detailViews.value, [project.value.id]: value };
@@ -536,6 +543,21 @@ async function saveDesc() {
                   <div class="segmented-control view-toggle flex gap-1 rounded-lg bg-muted p-1">
                     <button
                       type="button"
+                      class="view-toggle-btn flex items-center gap-1.5 rounded-md px-3 py-1 text-sm transition-colors"
+                      :class="
+                        detailView === 'intro'
+                          ? 'bg-background shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground'
+                      "
+                      :data-active="detailView === 'intro' || undefined"
+                      :aria-pressed="detailView === 'intro'"
+                      @click="detailView = 'intro'"
+                    >
+                      <BookMarked class="h-3.5 w-3.5" />
+                      {{ t("projects.detail.viewIntro") }}
+                    </button>
+                    <button
+                      type="button"
                       class="view-toggle-btn group flex items-center gap-1.5 rounded-md px-3 py-1 text-sm transition-colors"
                       :class="
                         detailView === 'overview'
@@ -665,10 +687,15 @@ async function saveDesc() {
               :project="project"
               :disabled="!!activeWorktreePath"
             />
+            <ProjectIntro
+              v-else-if="detailView === 'intro'"
+              :key="(worktreeProject ?? project).path"
+              :project="worktreeProject ?? project"
+            />
           </ScrollArea>
           <TerminalPanel
             ref="terminalPanel"
-            v-if="project.path_exists"
+            v-if="project.path_exists && detailView !== 'intro'"
             :project="worktreeProject ?? project"
           />
         </div>

@@ -446,6 +446,15 @@ pub struct FilePreview {
     pub token_count: Option<i64>,
 }
 
+/// 项目根目录 README(read_project_readme)
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectReadme {
+    pub file_name: String,
+    pub content: String,
+    pub truncated: bool,
+}
+
 /// 项目文件清单条目(list_project_files / search_project_files)
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

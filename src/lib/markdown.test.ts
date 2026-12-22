@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { resolvePath, safeLinkHref, safeMarkdownImage } from "./markdown";
+import { resolvePath, safeLinkHref, safeMarkdownImage, truncateMarkdownLines } from "./markdown";
 
 describe("safeLinkHref", () => {
   it("放行 http/https/mailto 外链", () => {
@@ -87,5 +87,20 @@ describe("safeMarkdownImage", () => {
 describe("resolvePath", () => {
   it("保留 POSIX 绝对路径的根斜杠", () => {
     expect(resolvePath("/home/user/project", "docs/a.md")).toBe("/home/user/project/docs/a.md");
+  });
+});
+
+describe("truncateMarkdownLines", () => {
+  it("README 预览最多保留 25 行并报告省略行数", () => {
+    const source = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n"),
+      result = truncateMarkdownLines(source);
+    expect(result.content.split("\n")).toHaveLength(25);
+    expect(result.content).not.toContain("line 26");
+    expect(result.omittedLines).toBe(5);
+  });
+
+  it("25 行带末尾换行时不误报截断", () => {
+    const source = `${Array.from({ length: 25 }, (_, i) => `line ${i + 1}`).join("\r\n")}\r\n`;
+    expect(truncateMarkdownLines(source).omittedLines).toBe(0);
   });
 });

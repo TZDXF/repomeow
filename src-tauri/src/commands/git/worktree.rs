@@ -105,7 +105,7 @@ pub(super) fn main_worktree_root(repo: &Repository) -> Option<PathBuf> {
     commondir.parent().map(PathBuf::from)
 }
 
-pub(super) fn list_worktrees_blocking(path: &str) -> AppResult<Vec<GitWorktree>> {
+pub(crate) fn list_worktrees_blocking(path: &str) -> AppResult<Vec<GitWorktree>> {
     let Some(repo) = open_repo(path)? else {
         return Err(not_a_repo());
     };

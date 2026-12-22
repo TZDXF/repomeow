@@ -1,0 +1,1045 @@
+//! 「代码心跳」实时代码量监听：覆盖主工作区与全部本地 worktree。
+//! 使用 notify 监听文件写入，短去抖后重算源码行数；每次产生增删行都生成一根
+//! 以总行数（open/close）与区间毛增删（high/low）描述的 K 线，并通过事件广播给页面与悬浮窗。
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use notify::event::{EventKind, ModifyKind};
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
+
+use crate::commands::git::list_worktrees_blocking;
+use crate::db::Db;
+use crate::error::{AppError, AppResult, ErrorCode};
+use crate::models::{GitWorktree, Project};
+use crate::time_util::now_ms;
+
+pub const CODE_PULSE_EVENT: &str = "code-pulse://snapshot";
+const MAX_CANDLES: usize = 240;
+const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_FILES_PER_WORKTREE: usize = 50_000;
+const DEBOUNCE_QUIET: Duration = Duration::from_millis(350);
+const DEBOUNCE_MAX: Duration = Duration::from_millis(1_000);
+const SAFETY_SCAN_INTERVAL: Duration = Duration::from_secs(10);
+
+const CODE_EXTENSIONS: &[&str] = &[
+    "rs", "ts", "tsx", "js", "jsx", "mjs", "cjs", "vue", "svelte", "py", "pyw", "go", "java", "kt",
+    "kts", "c", "h", "cc", "cpp", "cxx", "hpp", "cs", "php", "rb", "swift", "dart", "scala", "sh",
+    "bash", "zsh", "fish", "ps1", "lua", "sql", "html", "htm", "css", "scss", "less", "sass",
+    "xml", "yml", "yaml", "json", "toml",
+];
+
+const SPECIAL_CODE_FILES: &[&str] = &["dockerfile", "makefile", "cmakelists.txt"];
+
+/// 依赖/构建产物目录不计入业务代码，也不对其文件事件做出反应。
+fn is_skipped_dir_name(name: &std::ffi::OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(
+            ".git"
+                | ".hg"
+                | ".svn"
+                | "node_modules"
+                | "target"
+                | "dist"
+                | "build"
+                | ".next"
+                | ".nuxt"
+                | ".output"
+                | "coverage"
+                | ".venv"
+                | "venv"
+                | "__pycache__"
+                | "vendor"
+                | "Pods"
+        )
+    )
+}
+
+fn relative_has_skipped_dir(path: &Path) -> bool {
+    path.components()
+        .any(|part| matches!(part, Component::Normal(name) if is_skipped_dir_name(name)))
+}
+
+fn is_code_file(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    if SPECIAL_CODE_FILES.contains(&name.to_ascii_lowercase().as_str()) {
+        return true;
+    }
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| CODE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+fn count_non_empty_lines(bytes: &[u8]) -> u64 {
+    if bytes[..bytes.len().min(8_000)].contains(&0) {
+        return 0;
+    }
+    bytes
+        .split(|byte| *byte == b'\n')
+        .filter(|line| line.iter().any(|byte| !byte.is_ascii_whitespace()))
+        .count() as u64
+}
+
+#[derive(Clone)]
+struct WorktreeScan {
+    info: GitWorktree,
+    files: HashMap<String, u64>,
+    total_lines: u64,
+    code_files: u64,
+}
+
+fn scan_worktree(info: GitWorktree) -> WorktreeScan {
+    let root = PathBuf::from(&info.path);
+    let mut files = HashMap::new();
+    if root.is_dir() {
+        let walker = ignore::WalkBuilder::new(&root)
+            .require_git(false)
+            .hidden(false)
+            .git_ignore(true)
+            .git_global(true)
+            .git_exclude(true)
+            .filter_entry(|entry| {
+                !(entry.file_type().is_some_and(|kind| kind.is_dir())
+                    && is_skipped_dir_name(entry.file_name()))
+            })
+            .build();
+        for entry in walker.into_iter().filter_map(Result::ok) {
+            if files.len() >= MAX_FILES_PER_WORKTREE {
+                break;
+            }
+            if !entry.file_type().is_some_and(|kind| kind.is_file()) {
+                continue;
+            }
+            let path = entry.path();
+            if !is_code_file(path) {
+                continue;
+            }
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.len() > MAX_FILE_BYTES {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(path) else {
+                continue;
+            };
+            let lines = count_non_empty_lines(&bytes);
+            let rel = crate::path_util::to_forward_slash(path.strip_prefix(&root).unwrap_or(path));
+            files.insert(rel, lines);
+        }
+    }
+    let total_lines = files.values().copied().sum();
+    WorktreeScan {
+        info,
+        code_files: files.len() as u64,
+        files,
+        total_lines,
+    }
+}
+
+fn collect_worktrees(root_path: &str) -> Vec<GitWorktree> {
+    let mut worktrees: Vec<GitWorktree> = list_worktrees_blocking(root_path)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|wt| !wt.missing && Path::new(&wt.path).is_dir())
+        .map(|mut wt| {
+            wt.path = crate::path_util::clean_str(&wt.path);
+            wt
+        })
+        .collect();
+    if worktrees.is_empty() && Path::new(root_path).is_dir() {
+        worktrees.push(GitWorktree {
+            path: crate::path_util::clean_str(root_path),
+            branch: None,
+            head: String::new(),
+            is_main: true,
+            detached: false,
+            missing: false,
+            base_branch: None,
+            base_behind: None,
+        });
+    }
+    worktrees.sort_by_key(|wt| !wt.is_main);
+    worktrees.dedup_by(|a, b| a.path == b.path);
+    worktrees
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodePulseCandle {
+    pub timestamp_ms: i64,
+    pub open: i64,
+    pub close: i64,
+    pub low: i64,
+    pub high: i64,
+    pub added: i64,
+    pub removed: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodePulseSeries {
+    pub id: String,
+    pub label: String,
+    pub branch: Option<String>,
+    pub path: Option<String>,
+    pub is_main: bool,
+    pub total_lines: i64,
+    pub code_files: u64,
+    pub net_lines: i64,
+    pub candles: Vec<CodePulseCandle>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodePulseWorktree {
+    pub path: String,
+    pub branch: Option<String>,
+    pub head: String,
+    pub is_main: bool,
+    pub total_lines: u64,
+    pub code_files: u64,
+    pub net_lines: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodePulseSnapshot {
+    pub project_id: i64,
+    pub project_name: String,
+    pub root_path: String,
+    pub updated_at_ms: i64,
+    pub total_lines: i64,
+    pub code_files: u64,
+    pub net_lines: i64,
+    pub session_added: i64,
+    pub session_removed: i64,
+    pub worktrees: Vec<CodePulseWorktree>,
+    pub series: Vec<CodePulseSeries>,
+}
+
+struct SeriesIdentity {
+    id: String,
+    label: String,
+    branch: Option<String>,
+    path: Option<String>,
+    is_main: bool,
+}
+
+struct TrackedSeries {
+    meta: SeriesIdentity,
+    initial_total: i64,
+    total_lines: i64,
+    code_files: u64,
+    files: HashMap<String, u64>,
+    candles: Vec<CodePulseCandle>,
+}
+
+impl TrackedSeries {
+    fn new(
+        meta: SeriesIdentity,
+        total_lines: u64,
+        code_files: u64,
+        files: HashMap<String, u64>,
+        now: i64,
+    ) -> Self {
+        let total = total_lines as i64;
+        Self {
+            meta,
+            initial_total: total,
+            total_lines: total,
+            code_files,
+            files,
+            candles: vec![CodePulseCandle {
+                timestamp_ms: now,
+                open: total,
+                close: total,
+                low: total,
+                high: total,
+                added: 0,
+                removed: 0,
+            }],
+        }
+    }
+
+    fn update(&mut self, scan: &WorktreeScan, label: String, now: i64) -> (i64, i64) {
+        let (added, removed) = diff_file_lines(&self.files, &scan.files);
+        self.meta.label = label;
+        self.meta.branch = scan.info.branch.clone();
+        self.meta.is_main = scan.info.is_main;
+        self.total_lines = scan.total_lines as i64;
+        self.code_files = scan.code_files;
+        self.files.clone_from(&scan.files);
+        if added > 0 || removed > 0 {
+            let open = self
+                .candles
+                .last()
+                .map(|c| c.close)
+                .unwrap_or(self.total_lines);
+            self.candles.push(CodePulseCandle {
+                timestamp_ms: now,
+                open,
+                close: self.total_lines,
+                low: open - removed,
+                high: open + added,
+                added,
+                removed,
+            });
+            trim_candles(&mut self.candles);
+        }
+        (added, removed)
+    }
+
+    fn to_public(&self) -> CodePulseSeries {
+        CodePulseSeries {
+            id: self.meta.id.clone(),
+            label: self.meta.label.clone(),
+            branch: self.meta.branch.clone(),
+            path: self.meta.path.clone(),
+            is_main: self.meta.is_main,
+            total_lines: self.total_lines,
+            code_files: self.code_files,
+            net_lines: self.total_lines - self.initial_total,
+            candles: self.candles.clone(),
+        }
+    }
+}
+
+fn diff_file_lines(old: &HashMap<String, u64>, new: &HashMap<String, u64>) -> (i64, i64) {
+    let mut added = 0i64;
+    let mut removed = 0i64;
+    for (path, new_lines) in new {
+        let old_lines = old.get(path).copied().unwrap_or(0);
+        added += new_lines.saturating_sub(old_lines) as i64;
+    }
+    for (path, old_lines) in old {
+        let new_lines = new.get(path).copied().unwrap_or(0);
+        removed += old_lines.saturating_sub(new_lines) as i64;
+    }
+    (added, removed)
+}
+
+fn trim_candles(candles: &mut Vec<CodePulseCandle>) {
+    if candles.len() > MAX_CANDLES {
+        candles.drain(..candles.len() - MAX_CANDLES);
+    }
+}
+
+fn worktree_label(wt: &GitWorktree) -> String {
+    wt.branch.clone().unwrap_or_else(|| {
+        Path::new(&wt.path)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| wt.path.clone())
+    })
+}
+
+fn aggregate_label() -> String {
+    "all".to_string()
+}
+
+#[derive(Default)]
+struct SeriesStore {
+    aggregate: Option<TrackedSeries>,
+    aggregate_files: HashMap<String, u64>,
+    worktrees: HashMap<String, TrackedSeries>,
+    session_added: i64,
+    session_removed: i64,
+}
+
+impl SeriesStore {
+    fn apply(&mut self, scans: &[WorktreeScan]) {
+        let now = now_ms();
+        let mut aggregate_files = HashMap::new();
+        for scan in scans {
+            for (rel, lines) in &scan.files {
+                aggregate_files.insert(format!("{}\0{rel}", scan.info.path), *lines);
+            }
+        }
+
+        if let Some(series) = self.aggregate.as_mut() {
+            let (added, removed) = diff_file_lines(&self.aggregate_files, &aggregate_files);
+            let total: u64 = scans.iter().map(|s| s.total_lines).sum();
+            series.total_lines = total as i64;
+            series.code_files = scans.iter().map(|s| s.code_files).sum();
+            if added > 0 || removed > 0 {
+                let open = series
+                    .candles
+                    .last()
+                    .map(|c| c.close)
+                    .unwrap_or(series.total_lines);
+                series.candles.push(CodePulseCandle {
+                    timestamp_ms: now,
+                    open,
+                    close: series.total_lines,
+                    low: open - removed,
+                    high: open + added,
+                    added,
+                    removed,
+                });
+                trim_candles(&mut series.candles);
+            }
+            self.session_added += added;
+            self.session_removed += removed;
+        }
+        if self.aggregate.is_none() {
+            let total: u64 = scans.iter().map(|s| s.total_lines).sum();
+            self.aggregate = Some(TrackedSeries::new(
+                SeriesIdentity {
+                    id: aggregate_label(),
+                    label: aggregate_label(),
+                    branch: None,
+                    path: None,
+                    is_main: true,
+                },
+                total,
+                scans.iter().map(|s| s.code_files).sum(),
+                HashMap::new(),
+                now,
+            ));
+        }
+        self.aggregate_files = aggregate_files;
+
+        let active_paths: HashSet<&str> = scans.iter().map(|s| s.info.path.as_str()).collect();
+        self.worktrees
+            .retain(|path, _| active_paths.contains(path.as_str()));
+        for scan in scans {
+            let label = worktree_label(&scan.info);
+            if let Some(series) = self.worktrees.get_mut(&scan.info.path) {
+                series.update(scan, label, now);
+            } else {
+                self.worktrees.insert(
+                    scan.info.path.clone(),
+                    TrackedSeries::new(
+                        SeriesIdentity {
+                            id: scan.info.path.clone(),
+                            label,
+                            branch: scan.info.branch.clone(),
+                            path: Some(scan.info.path.clone()),
+                            is_main: scan.info.is_main,
+                        },
+                        scan.total_lines,
+                        scan.code_files,
+                        scan.files.clone(),
+                        now,
+                    ),
+                );
+            }
+        }
+    }
+
+    fn snapshot(&self) -> Vec<CodePulseSeries> {
+        let mut series = Vec::with_capacity(self.worktrees.len() + 1);
+        if let Some(aggregate) = &self.aggregate {
+            series.push(aggregate.to_public());
+        }
+        let mut worktrees: Vec<&TrackedSeries> = self.worktrees.values().collect();
+        worktrees.sort_by(|a, b| {
+            b.meta
+                .is_main
+                .cmp(&a.meta.is_main)
+                .then_with(|| a.meta.label.cmp(&b.meta.label))
+        });
+        series.extend(worktrees.into_iter().map(TrackedSeries::to_public));
+        series
+    }
+}
+
+struct PulseData {
+    project_id: i64,
+    project_name: String,
+    root_path: String,
+    store: SeriesStore,
+    snapshot: CodePulseSnapshot,
+}
+
+impl PulseData {
+    fn initial(project: &Project, root_path: String) -> Self {
+        let mut store = SeriesStore::default();
+        let scans = collect_worktrees(&root_path)
+            .into_iter()
+            .map(scan_worktree)
+            .collect::<Vec<_>>();
+        store.apply(&scans);
+        let snapshot = build_snapshot(project.id, &project.name, &root_path, &store, &scans);
+        Self {
+            project_id: project.id,
+            project_name: project.name.clone(),
+            root_path,
+            store,
+            snapshot,
+        }
+    }
+
+    fn refresh(&mut self) -> CodePulseSnapshot {
+        let scans = collect_worktrees(&self.root_path)
+            .into_iter()
+            .map(scan_worktree)
+            .collect::<Vec<_>>();
+        self.store.apply(&scans);
+        self.snapshot = build_snapshot(
+            self.project_id,
+            &self.project_name,
+            &self.root_path,
+            &self.store,
+            &scans,
+        );
+        self.snapshot.clone()
+    }
+}
+
+fn build_snapshot(
+    project_id: i64,
+    project_name: &str,
+    root_path: &str,
+    store: &SeriesStore,
+    scans: &[WorktreeScan],
+) -> CodePulseSnapshot {
+    let initial_by_path: HashMap<&str, i64> = store
+        .worktrees
+        .iter()
+        .map(|(path, s)| (path.as_str(), s.initial_total))
+        .collect();
+    let worktrees = scans
+        .iter()
+        .map(|scan| CodePulseWorktree {
+            path: scan.info.path.clone(),
+            branch: scan.info.branch.clone(),
+            head: scan.info.head.clone(),
+            is_main: scan.info.is_main,
+            total_lines: scan.total_lines,
+            code_files: scan.code_files,
+            net_lines: scan.total_lines as i64
+                - initial_by_path
+                    .get(scan.info.path.as_str())
+                    .copied()
+                    .unwrap_or(scan.total_lines as i64),
+        })
+        .collect();
+    CodePulseSnapshot {
+        project_id,
+        project_name: project_name.to_string(),
+        root_path: root_path.to_string(),
+        updated_at_ms: now_ms(),
+        total_lines: store
+            .aggregate
+            .as_ref()
+            .map(|s| s.total_lines)
+            .unwrap_or_default(),
+        code_files: store
+            .aggregate
+            .as_ref()
+            .map(|s| s.code_files)
+            .unwrap_or_default(),
+        net_lines: store
+            .aggregate
+            .as_ref()
+            .map(|s| s.total_lines - s.initial_total)
+            .unwrap_or_default(),
+        session_added: store.session_added,
+        session_removed: store.session_removed,
+        worktrees,
+        series: store.snapshot(),
+    }
+}
+
+struct PulseSession {
+    subscribers: Mutex<HashSet<String>>,
+    data: Mutex<PulseData>,
+    stop: AtomicBool,
+}
+
+static SESSIONS: OnceLock<Mutex<HashMap<i64, Arc<PulseSession>>>> = OnceLock::new();
+
+fn sessions() -> &'static Mutex<HashMap<i64, Arc<PulseSession>>> {
+    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn project_for(app: &AppHandle, project_id: i64) -> AppResult<Project> {
+    let db = app.state::<Db>();
+    let conn = db.0.lock().unwrap();
+    crate::commands::project::get(&conn, project_id)
+}
+
+fn emit_snapshot(app: &AppHandle, snapshot: &CodePulseSnapshot) {
+    let _ = app.emit(CODE_PULSE_EVENT, snapshot);
+}
+
+fn insert_subscriber(session: &PulseSession, subscriber: &str) {
+    session
+        .subscribers
+        .lock()
+        .unwrap()
+        .insert(subscriber.to_string());
+}
+
+fn remove_subscriber(project_id: i64, subscriber: &str) {
+    let mut map = sessions().lock().unwrap();
+    let should_remove = map.get(&project_id).is_some_and(|session| {
+        let mut subscribers = session.subscribers.lock().unwrap();
+        subscribers.remove(subscriber);
+        subscribers.is_empty()
+    });
+    if should_remove {
+        if let Some(session) = map.remove(&project_id) {
+            session.stop.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+fn remove_window_subscribers(project_id: i64, window_label: &str) {
+    let prefix = format!("{window_label}:");
+    let mut map = sessions().lock().unwrap();
+    let should_remove = map.get(&project_id).is_some_and(|session| {
+        let mut subscribers = session.subscribers.lock().unwrap();
+        subscribers.retain(|id| !id.starts_with(&prefix));
+        subscribers.is_empty()
+    });
+    if should_remove {
+        if let Some(session) = map.remove(&project_id) {
+            session.stop.store(true, Ordering::SeqCst);
+        }
+    }
+}
+
+fn is_relevant_event(event: &notify::Event, root: &Path) -> bool {
+    if matches!(
+        event.kind,
+        EventKind::Access(_) | EventKind::Modify(ModifyKind::Metadata(_))
+    ) {
+        return false;
+    }
+    if event.paths.is_empty() {
+        return true;
+    }
+    event.paths.iter().any(|path| {
+        let relative = path.strip_prefix(root).unwrap_or(path.as_path());
+        !relative_has_skipped_dir(relative)
+    })
+}
+
+fn sync_watchers(
+    roots: &[String],
+    watched: &mut HashMap<String, RecommendedWatcher>,
+    tx: &mpsc::SyncSender<()>,
+) {
+    watched.retain(|root, _| roots.iter().any(|candidate| candidate == root));
+    for root in roots {
+        if watched.contains_key(root) {
+            continue;
+        }
+        let sender = tx.clone();
+        let watch_root = PathBuf::from(root);
+        let mut watcher =
+            match notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                if res
+                    .as_ref()
+                    .is_ok_and(|event| is_relevant_event(event, &watch_root))
+                {
+                    let _ = sender.try_send(());
+                }
+            }) {
+                Ok(watcher) => watcher,
+                Err(_) => continue,
+            };
+        if watcher
+            .watch(Path::new(root), RecursiveMode::Recursive)
+            .is_ok()
+        {
+            watched.insert(root.clone(), watcher);
+        }
+    }
+}
+
+fn run_worker(app: AppHandle, session: Arc<PulseSession>) {
+    let (tx, rx) = mpsc::sync_channel::<()>(1_024);
+    let mut watchers: HashMap<String, RecommendedWatcher> = HashMap::new();
+    let initial_roots: Vec<String> = session
+        .data
+        .lock()
+        .unwrap()
+        .snapshot
+        .worktrees
+        .iter()
+        .map(|w| w.path.clone())
+        .collect();
+    sync_watchers(&initial_roots, &mut watchers, &tx);
+    let mut first_dirty_at: Option<Instant> = None;
+    let mut last_dirty_at = Instant::now();
+    let mut last_safety_scan = Instant::now();
+
+    while !session.stop.load(Ordering::SeqCst) {
+        let timeout = if let Some(first) = first_dirty_at {
+            let quiet_due = last_dirty_at + DEBOUNCE_QUIET;
+            let max_due = first + DEBOUNCE_MAX;
+            quiet_due
+                .min(max_due)
+                .saturating_duration_since(Instant::now())
+        } else {
+            Duration::from_millis(500)
+        };
+        match rx.recv_timeout(timeout) {
+            Ok(()) => {
+                let now = Instant::now();
+                first_dirty_at.get_or_insert(now);
+                last_dirty_at = now;
+                // 合并已排队的重复事件，避免保存一次产生几十个积压扫描。
+                for _ in 0..128 {
+                    if rx.try_recv().is_err() {
+                        break;
+                    }
+                }
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+
+        if session.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let now = Instant::now();
+        let debounce_due = first_dirty_at.is_some_and(|first| {
+            (now.duration_since(last_dirty_at) >= DEBOUNCE_QUIET)
+                || now.duration_since(first) >= DEBOUNCE_MAX
+        });
+        let safety_due = now.duration_since(last_safety_scan) >= SAFETY_SCAN_INTERVAL;
+        if debounce_due || safety_due {
+            first_dirty_at = None;
+            last_safety_scan = now;
+            let snapshot = {
+                let mut data = session.data.lock().unwrap();
+                data.refresh()
+            };
+            let roots: Vec<String> = snapshot.worktrees.iter().map(|w| w.path.clone()).collect();
+            sync_watchers(&roots, &mut watchers, &tx);
+            // 文件变更去抖后即时广播；周期兜底扫描也刷新一次状态与监听心跳。
+            emit_snapshot(&app, &snapshot);
+        }
+    }
+}
+
+fn subscribe_sync(
+    app: &AppHandle,
+    project_id: i64,
+    subscriber: &str,
+) -> AppResult<CodePulseSnapshot> {
+    if subscriber.trim().is_empty() {
+        return Err(AppError::coded(
+            ErrorCode::InvalidPath,
+            "empty code pulse subscriber",
+        ));
+    }
+    if let Some(session) = sessions().lock().unwrap().get(&project_id).cloned() {
+        if !session.stop.load(Ordering::SeqCst) {
+            insert_subscriber(&session, subscriber);
+            return Ok(session.data.lock().unwrap().snapshot.clone());
+        }
+    }
+
+    let project = project_for(app, project_id)?;
+    if !Path::new(&project.path).is_dir() {
+        return Err(AppError::coded(ErrorCode::InvalidPath, project.path));
+    }
+    let root_path = crate::path_util::clean_str(&project.path);
+    let data = PulseData::initial(&project, root_path);
+    let snapshot = data.snapshot.clone();
+    let session = Arc::new(PulseSession {
+        subscribers: Mutex::new(HashSet::from([subscriber.to_string()])),
+        data: Mutex::new(data),
+        stop: AtomicBool::new(false),
+    });
+
+    {
+        let mut map = sessions().lock().unwrap();
+        if let Some(existing) = map.get(&project_id).cloned() {
+            if !existing.stop.load(Ordering::SeqCst) {
+                insert_subscriber(&existing, subscriber);
+                return Ok(existing.data.lock().unwrap().snapshot.clone());
+            }
+        }
+        map.insert(project_id, session.clone());
+    }
+
+    let app_handle = app.clone();
+    if let Err(err) = std::thread::Builder::new()
+        .name(format!("code-pulse-{project_id}"))
+        .spawn(move || run_worker(app_handle, session.clone()))
+    {
+        remove_subscriber(project_id, subscriber);
+        return Err(AppError::coded(ErrorCode::IoError, err.to_string()));
+    }
+    emit_snapshot(app, &snapshot);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn subscribe_code_pulse(
+    app: AppHandle,
+    project_id: i64,
+    subscriber: String,
+) -> AppResult<CodePulseSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || subscribe_sync(&app, project_id, &subscriber))
+        .await
+        .map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?
+}
+
+#[tauri::command]
+pub fn unsubscribe_code_pulse(project_id: i64, subscriber: String) -> AppResult<()> {
+    remove_subscriber(project_id, &subscriber);
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn refresh_code_pulse(app: AppHandle, project_id: i64) -> AppResult<CodePulseSnapshot> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = sessions()
+            .lock()
+            .unwrap()
+            .get(&project_id)
+            .cloned()
+            .ok_or_else(|| AppError::coded(ErrorCode::ProjectNotFound, project_id.to_string()))?;
+        let snapshot = session.data.lock().unwrap().refresh();
+        emit_snapshot(&app, &snapshot);
+        Ok(snapshot)
+    })
+    .await
+    .map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?
+}
+
+/// 打开（或聚焦已有的）无边框代码心跳悬浮窗。
+#[tauri::command]
+pub fn open_code_pulse_window(app: AppHandle, project_id: i64) -> AppResult<()> {
+    let project = project_for(&app, project_id)?;
+    let label = format!("code-pulse-{project_id}");
+    if let Some(window) = app.get_webview_window(&label) {
+        window
+            .show()
+            .and_then(|_| window.unminimize())
+            .and_then(|_| window.set_focus())
+            .map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?;
+        return Ok(());
+    }
+    let window = WebviewWindowBuilder::new(
+        &app,
+        &label,
+        WebviewUrl::App(format!("index.html#/code-pulse/{project_id}").into()),
+    )
+    .title(format!("RepoMeow · {} · 代码心跳", project.name))
+    .inner_size(760.0, 520.0)
+    .min_inner_size(460.0, 340.0)
+    .decorations(false)
+    .resizable(true)
+    .maximizable(false)
+    .minimizable(true)
+    .always_on_top(true)
+    .transparent(true)
+    .visible(true)
+    .build()
+    .map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?;
+
+    configure_code_pulse_window_corners(&window);
+
+    let close_label = label.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Destroyed) {
+            remove_window_subscribers(project_id, &close_label);
+        }
+    });
+    Ok(())
+}
+
+#[cfg(windows)]
+fn configure_code_pulse_window_corners(window: &tauri::WebviewWindow) {
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+    };
+    if let Ok(hwnd) = window.hwnd() {
+        let preference = DWMWCP_ROUND;
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd.0 as _,
+                DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+                std::ptr::from_ref(&preference).cast(),
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn configure_code_pulse_window_corners(_window: &tauri::WebviewWindow) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fake_worktree(path: &str, branch: &str) -> GitWorktree {
+        GitWorktree {
+            path: path.to_string(),
+            branch: Some(branch.to_string()),
+            head: "abc123".to_string(),
+            is_main: path == "/repo",
+            detached: false,
+            missing: false,
+            base_branch: None,
+            base_behind: None,
+        }
+    }
+
+    fn fake_scan(path: &str, branch: &str, files: &[(&str, u64)]) -> WorktreeScan {
+        let map: HashMap<String, u64> = files.iter().map(|(p, l)| ((*p).to_string(), *l)).collect();
+        WorktreeScan {
+            info: fake_worktree(path, branch),
+            total_lines: map.values().sum(),
+            code_files: map.len() as u64,
+            files: map,
+        }
+    }
+
+    #[test]
+    fn candle_uses_net_body_and_gross_wicks() {
+        let mut store = SeriesStore::default();
+        store.apply(&[fake_scan("/repo", "main", &[("a.rs", 10), ("b.ts", 5)])]);
+        assert_eq!(store.session_added, 0);
+        store.apply(&[fake_scan(
+            "/repo",
+            "main",
+            &[("a.rs", 14), ("b.ts", 2), ("c.py", 3)],
+        )]);
+        let aggregate = store.aggregate.as_ref().unwrap();
+        assert_eq!(aggregate.candles.len(), 2);
+        let candle = aggregate.candles.last().unwrap();
+        assert_eq!(candle.open, 15);
+        assert_eq!(candle.close, 19);
+        assert_eq!(candle.added, 7);
+        assert_eq!(candle.removed, 3);
+        assert_eq!(candle.high, 22);
+        assert_eq!(candle.low, 12);
+    }
+
+    #[test]
+    fn multiple_worktrees_form_independent_and_aggregate_series() {
+        let mut store = SeriesStore::default();
+        store.apply(&[
+            fake_scan("/repo", "main", &[("a.rs", 10)]),
+            fake_scan("/wt", "feat/x", &[("a.rs", 20)]),
+        ]);
+        store.apply(&[
+            fake_scan("/repo", "main", &[("a.rs", 12)]),
+            fake_scan("/wt", "feat/x", &[("a.rs", 18)]),
+        ]);
+        let series = store.snapshot();
+        assert_eq!(series.len(), 3);
+        assert_eq!(series[0].total_lines, 30);
+        assert_eq!(series[0].candles.len(), 2);
+        assert_eq!(series[0].candles[1].added, 2);
+        assert_eq!(series[0].candles[1].removed, 2);
+        assert_eq!(series[0].candles[1].open, series[0].candles[1].close);
+        assert_eq!(series[1].label, "main");
+        assert_eq!(series[2].net_lines, -2);
+    }
+
+    #[test]
+    fn collects_main_and_linked_worktrees_with_uncommitted_changes() {
+        fn git(dir: &Path, args: &[&str]) {
+            let status = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .status()
+                .expect("run git");
+            assert!(status.success(), "git {args:?} failed");
+        }
+        let base = std::env::temp_dir().join(format!(
+            "repomeow-pulse-worktrees-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        let main_dir = base.join("main");
+        let linked_dir = base.join("linked");
+        std::fs::create_dir_all(main_dir.join("src")).unwrap();
+        git(&base, &["init", main_dir.to_str().unwrap()]);
+        git(&main_dir, &["config", "user.email", "pulse@example.com"]);
+        git(&main_dir, &["config", "user.name", "Pulse"]);
+        std::fs::write(main_dir.join("src/a.rs"), "one\ntwo\nthree\n").unwrap();
+        git(&main_dir, &["add", "src/a.rs"]);
+        git(&main_dir, &["commit", "-m", "init"]);
+        git(
+            &main_dir,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feature/pulse-test",
+                linked_dir.to_str().unwrap(),
+            ],
+        );
+
+        std::fs::write(main_dir.join("src/a.rs"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+        std::fs::write(linked_dir.join("src/a.rs"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(linked_dir.join("src/b.ts"), "a\nb\nc\nd\n").unwrap();
+
+        let worktrees = collect_worktrees(&crate::path_util::to_forward_slash(&main_dir));
+        assert_eq!(worktrees.len(), 2);
+        assert!(worktrees[0].is_main);
+        assert_eq!(worktrees[1].branch.as_deref(), Some("feature/pulse-test"));
+        let scans: Vec<WorktreeScan> = worktrees.into_iter().map(scan_worktree).collect();
+        assert_eq!(scans[0].total_lines, 5);
+        assert_eq!(scans[1].total_lines, 7);
+        let mut store = SeriesStore::default();
+        store.apply(&scans);
+        assert_eq!(store.snapshot()[0].total_lines, 12);
+
+        let _ = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&main_dir)
+            .args(["worktree", "remove", "--force"])
+            .arg(&linked_dir)
+            .status();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn directory_scan_skips_generated_and_dependency_dirs() {
+        let dir = std::env::temp_dir().join(format!(
+            "repomeow-pulse-scan-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+        std::fs::create_dir_all(dir.join("target/debug")).unwrap();
+        std::fs::write(dir.join("src/lib.rs"), "fn a() {}\n\nfn b() {}\n").unwrap();
+        std::fs::write(dir.join("README.md"), "# not code\n").unwrap();
+        std::fs::write(dir.join("node_modules/pkg/index.js"), "let x = 1;\n").unwrap();
+        std::fs::write(dir.join("target/debug/gen.rs"), "fn generated() {}\n").unwrap();
+        let mut info = fake_worktree(&crate::path_util::to_forward_slash(&dir), "main");
+        info.is_main = true;
+        let scan = scan_worktree(info);
+        assert_eq!(scan.total_lines, 2);
+        assert_eq!(scan.code_files, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn line_counter_skips_binary_and_ignores_blank_lines() {
+        assert_eq!(
+            count_non_empty_lines(b"fn main() {}\n\n  \nlet x = 1;\n"),
+            2
+        );
+        assert_eq!(count_non_empty_lines(b"abc\0def\n"), 0);
+        assert!(is_code_file(Path::new("src/lib.rs")));
+        assert!(!is_code_file(Path::new("README.md")));
+        assert!(relative_has_skipped_dir(Path::new(".git/index")));
+        assert!(!relative_has_skipped_dir(Path::new("src/lib.rs")));
+    }
+}

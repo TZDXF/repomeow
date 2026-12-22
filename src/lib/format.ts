@@ -155,3 +155,12 @@ export function formatAuditDate(text: string): string {
     day: "numeric",
   });
 }
+
+/** 毫秒时间戳 → 本地时分秒（K 线 tooltip / 最近更新时刻） */
+export function formatTimeWithSeconds(tsMs: number): string {
+  return new Date(tsMs).toLocaleTimeString(i18n.global.locale.value, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}

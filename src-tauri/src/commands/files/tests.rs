@@ -168,6 +168,9 @@ fn readme_missing_and_found() {
     let p = Path::new(&dir);
 
     assert!(read_readme(&dir).unwrap().is_none());
+    assert!(directory::read_project_readme_detail(&dir)
+        .unwrap()
+        .is_none());
 
     fs::write(p.join("readme.md"), "# Hello").unwrap();
     assert_eq!(read_readme(&dir).unwrap().as_deref(), Some("# Hello"));
@@ -178,6 +181,12 @@ fn readme_missing_and_found() {
     fs::remove_file(p.join("readme.md")).unwrap();
     fs::write(p.join("README.md"), "# Priority").unwrap();
     assert_eq!(read_readme(&dir).unwrap().as_deref(), Some("# Priority"));
+    let detail = directory::read_project_readme_detail(&dir)
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.file_name, "README.md");
+    assert_eq!(detail.content, "# Priority");
+    assert!(!detail.truncated);
 
     let _ = fs::remove_dir_all(&dir);
 }

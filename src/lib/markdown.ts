@@ -157,3 +157,21 @@ export function safeMarkdownImage(url: string, base: string, root: string): stri
     : normalize(`${cleanBase}/${decoded.replace(/^[\\/]+/, "")}`);
   return isInsidePath(cleanRoot, path) ? path : null;
 }
+
+export const README_PREVIEW_MAX_LINES = 25;
+
+/** README 卡片预览最多展示指定行数；末尾换行不额外计为一个空行。 */
+export function truncateMarkdownLines(
+  content: string,
+  maxLines = README_PREVIEW_MAX_LINES,
+): { content: string; omittedLines: number } {
+  const lines = content.split(/\r?\n/);
+  if (lines[lines.length - 1] === "") {
+    lines.pop();
+  }
+  const kept = lines.slice(0, Math.max(0, maxLines));
+  return {
+    content: kept.join("\n"),
+    omittedLines: Math.max(0, lines.length - kept.length),
+  };
+}

@@ -758,3 +758,28 @@ body.tray-popup-window {
   background-color: #ffec27;
   color: #1a1c2c;
 }
+
+/* 代码心跳无边框浮窗：外层透明，圆角与半径按宿主系统对齐。 */
+html.code-pulse-window,
+body.code-pulse-window {
+  background: transparent !important;
+  background-image: none !important;
+}
+
+.code-pulse-macos {
+  --code-pulse-window-radius: 10px;
+}
+
+.code-pulse-windows {
+  --code-pulse-window-radius: 8px;
+}
+
+.code-pulse-linux {
+  --code-pulse-window-radius: 8px;
+}
+
+.code-pulse-shell {
+  border-radius: var(--code-pulse-window-radius, 8px);
+  /* macOS 新版 WebKit 支持连续曲率圆角；不支持时平滑退回 border-radius。 */
+  corner-shape: squircle;
+}

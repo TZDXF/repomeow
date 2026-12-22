@@ -4,11 +4,14 @@
   "description": "Capability for the main window and the tray popup window",
   "windows": [
     "main",
-    "tray-popup"
+    "tray-popup",
+    "code-pulse-*"
   ],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",
+    "core:window:allow-set-size",
+    "core:window:allow-set-always-on-top",
     "core:window:allow-minimize",
     "core:window:allow-maximize",
     "core:window:allow-unmaximize",

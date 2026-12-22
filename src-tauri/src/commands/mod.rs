@@ -3,6 +3,7 @@ pub mod agent;
 pub mod ai;
 pub mod chat;
 pub mod cli;
+pub mod code_pulse;
 pub mod docker;
 pub mod editor_icon;
 pub mod file_history;

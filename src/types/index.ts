@@ -1,4 +1,5 @@
 export * from "./ai-assets";
+export * from "./code-pulse";
 export * from "./files";
 export * from "./git";
 export * from "./java";

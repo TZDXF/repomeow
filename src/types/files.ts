@@ -1,3 +1,10 @@
+/** 项目根目录 README(read_project_readme) */
+export interface ProjectReadme {
+  fileName: string;
+  content: string;
+  truncated: boolean;
+}
+
 /** 单个文件的预览内容(read_file_preview) */
 export interface FilePreview {
   /** 文本内容;二进制文件为 null */

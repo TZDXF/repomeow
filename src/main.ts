@@ -21,6 +21,18 @@ import "./style.css";
 import "./styles/markdown/index.css";
 import "vue-sonner/style.css";
 
+// 代码心跳浮窗使用透明无边框窗口，首帧即应用圆角与透明背景，避免挂载前闪出方形底色。
+if (window.location.hash.startsWith("#/code-pulse/")) {
+  let surfaceClass = "code-pulse-linux";
+  if (isMacOS()) {
+    surfaceClass = "code-pulse-macos";
+  } else if (/Windows/i.test(navigator.userAgent)) {
+    surfaceClass = "code-pulse-windows";
+  }
+  document.documentElement.classList.add("code-pulse-window", surfaceClass);
+  document.body.classList.add("code-pulse-window", surfaceClass);
+}
+
 const app = createApp(App);
 app.use(createPinia());
 app.use(router);

@@ -47,7 +47,9 @@ const ProjectLauncher = defineAsyncComponent(
   wikiStore = useWikiStore(),
   backgroundTasksStore = useBackgroundTasksStore(),
   // 托盘迷你弹窗窗口:仅加载主题/语言与项目列表,跳过标题栏、更新检查等主窗口专属逻辑
-  isTrayPopup = getCurrentWindow().label === "tray-popup";
+  isTrayPopup = getCurrentWindow().label === "tray-popup",
+  isCodePulseWindow = getCurrentWindow().label.startsWith("code-pulse-"),
+  isAuxiliaryWindow = isTrayPopup || isCodePulseWindow;
 
 // markdown 全屏弹窗(teleport 到 body)内直接滚轮缩放 mermaid/图片,无需 ctrl
 useStreamMarkdownWheelZoom();
@@ -94,7 +96,7 @@ let stopHourlyUpdateCheck: (() => void) | undefined,
   unlistenBackgroundTasks: UnlistenFn | undefined,
   unlistenConflictResolution: UnlistenFn | undefined;
 
-if (!isTrayPopup) {
+if (!isAuxiliaryWindow) {
   useEventListener(
     window,
     "keydown",
@@ -138,17 +140,19 @@ onMounted(async () => {
   // 首页工作空间与访问记录以 SQLite 为准：等 settings.init() 得到数据根后加载，
   // 并在首页搜索/渲染前完成（旧 localStorage 迁移失败只记录，不阻断 App 其余初始化）。
   await bench.init().catch((error) => console.warn("Failed to initialize workbench state", error));
-  unlistenCli = await onListen<CliRevisions>("data://cli-changed", (revisions) => {
-    if (!unmounted) {
-      applyCliRevisions(revisions);
+  if (!isCodePulseWindow) {
+    unlistenCli = await onListen<CliRevisions>("data://cli-changed", (revisions) => {
+      if (!unmounted) {
+        applyCliRevisions(revisions);
+      }
+    });
+    if (unmounted) {
+      unlistenCli();
+      return;
     }
-  });
-  if (unmounted) {
-    unlistenCli();
-    return;
+    void pollCliChanges();
   }
-  void pollCliChanges();
-  if (!isTrayPopup) {
+  if (!isAuxiliaryWindow) {
     updateStore.init();
     // 启动及每个本地整点静默检查;每次读取开关,设置变更即时生效。
     if (!import.meta.env.DEV) {
@@ -161,7 +165,7 @@ onMounted(async () => {
       stopHourlyUpdateCheck = scheduleHourly(checkAutomatically);
     }
   }
-  if (!isTrayPopup) {
+  if (!isAuxiliaryWindow) {
     unlistenBackgroundTasks = await onListen<BackgroundTaskProgressPayload>(
       "background://task-progress",
       (payload) => backgroundTasksStore.applyProgress(payload),
@@ -203,8 +207,10 @@ onMounted(async () => {
         });
     });
   }
-  store.fetchProjects({ withGit: !isTrayPopup });
-  void (isTrayPopup ? pinsStore.fetchPins() : pinsStore.initialize());
+  if (!isCodePulseWindow) {
+    store.fetchProjects({ withGit: !isTrayPopup });
+    void (isTrayPopup ? pinsStore.fetchPins() : pinsStore.initialize());
+  }
   // 另一窗口(托盘弹窗/主窗口)切换收藏后同步刷新;保留已有 git 状态避免闪烁
   onListen("projects://favorite-changed", () => {
     store.fetchProjects({ withGit: false });
@@ -230,7 +236,7 @@ onMounted(async () => {
       settingsStore.syncOpenWithFromExternal(payload);
     },
   );
-  if (isTrayPopup) {
+  if (isAuxiliaryWindow) {
     return;
   }
   tagsStore.fetchTags();
@@ -283,14 +289,20 @@ onUnmounted(() => {
   <!-- 托盘弹窗窗口:整体透明,背景交给 TrayPopup 根节点(玻璃皮肤下透出系统模糊) -->
   <main
     class="flex h-screen flex-col overflow-hidden text-foreground"
-    :class="isTrayPopup ? 'bg-transparent' : 'app-surface bg-background'"
+    :class="
+      isTrayPopup
+        ? 'bg-transparent'
+        : isCodePulseWindow
+          ? 'bg-transparent'
+          : 'app-surface bg-background'
+    "
   >
-    <TitleBar v-if="!isTrayPopup" />
+    <TitleBar v-if="!isAuxiliaryWindow" />
     <div class="min-h-0 flex-1">
       <WorkspaceRouterView />
     </div>
   </main>
-  <ProjectLauncher v-if="!isTrayPopup && bench.launcher" />
+  <ProjectLauncher v-if="!isAuxiliaryWindow && bench.launcher" />
   <Toaster position="bottom-right" />
-  <BatchProgressFloat v-if="!isTrayPopup" />
+  <BatchProgressFloat v-if="!isAuxiliaryWindow" />
 </template>

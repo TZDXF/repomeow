@@ -9,7 +9,7 @@ mod watch;
 use tauri::AppHandle;
 
 use crate::error::AppResult;
-use crate::models::{ComposeFile, FilePreview, ProjectFileEntry, TextSearchOutcome};
+use crate::models::{ComposeFile, FilePreview, ProjectFileEntry, ProjectReadme, TextSearchOutcome};
 
 /// 二进制嗅探:读取前缀内出现 NUL 字节即视为二进制(与 git diff 的嗅探口径一致)
 const BINARY_SNIFF_BYTES: usize = 8_000;
@@ -82,6 +82,11 @@ pub fn watch_project_files(app: AppHandle, root: String) -> AppResult<()> {
 #[tauri::command]
 pub fn unwatch_project_files(root: String) -> AppResult<()> {
     watch::unwatch_project_files(root)
+}
+
+#[tauri::command]
+pub fn read_project_readme(path: String) -> AppResult<Option<ProjectReadme>> {
+    directory::read_project_readme_detail(&path)
 }
 
 #[tauri::command]

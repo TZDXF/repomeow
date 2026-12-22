@@ -4,7 +4,7 @@ use std::path::Path;
 use crate::commands::usage::count_o200k_tokens;
 use crate::commands::walk;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::models::{FilePreview, ProjectFileEntry};
+use crate::models::{FilePreview, ProjectFileEntry, ProjectReadme};
 
 use super::BINARY_SNIFF_BYTES;
 
@@ -58,6 +58,21 @@ fn find_file(dir: &Path, candidates: &[&str]) -> Option<String> {
         .iter()
         .find(|name| existing.iter().any(|f| f == *name))
         .map(|name| name.to_string())
+}
+
+/// 读取项目根目录 README 供前端展示（含文件名与截断标记）。
+pub(super) fn read_project_readme_detail(path: &str) -> AppResult<Option<ProjectReadme>> {
+    ensure_dir(path)?;
+    let dir = Path::new(path);
+    let Some(file_name) = find_file(dir, README_CANDIDATES) else {
+        return Ok(None);
+    };
+    let (bytes, truncated) = read_prefix(&dir.join(&file_name))?;
+    Ok(Some(ProjectReadme {
+        file_name,
+        content: String::from_utf8_lossy(&bytes).into_owned(),
+        truncated,
+    }))
 }
 
 /// 读取项目根目录 README（最多 512 KiB）;不存在时返回 None。

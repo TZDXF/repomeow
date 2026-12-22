@@ -9,6 +9,7 @@ const Settings = () => import("@/views/Settings.vue");
 const ResourceSkillPreview = () => import("@/views/ResourceSkillPreview.vue");
 const ReportHistory = () => import("@/views/ReportHistory.vue");
 const TrayPopup = () => import("@/views/TrayPopup.vue");
+const CodePulseWindow = () => import("@/views/CodePulseWindow.vue");
 
 export const router = createRouter({
   history: createWebHashHistory(),
@@ -27,5 +28,7 @@ export const router = createRouter({
     { path: "/report-history", name: "history", component: ReportHistory },
     // 托盘迷你弹窗窗口加载 index.html#/tray 进入该路由
     { path: "/tray", name: "tray", component: TrayPopup },
+    // 代码心跳无边框悬浮窗
+    { path: "/code-pulse/:id", name: "code-pulse-window", component: CodePulseWindow },
   ],
 });
