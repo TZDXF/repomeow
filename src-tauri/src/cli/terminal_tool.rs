@@ -81,7 +81,7 @@ pub(super) async fn execute(command: TerminalCommands) -> Result<Value, ToolFail
     execute_via_desktop(request).await
 }
 
-async fn execute_via_desktop(request: TerminalIpcRequest) -> Result<Value, ToolFailure> {
+pub(super) async fn execute_via_desktop(request: TerminalIpcRequest) -> Result<Value, ToolFailure> {
     let (request_path, response_path) = create_request(&request)?;
     let result = launch_desktop_and_wait(&request_path, &response_path).await;
     let _ = std::fs::remove_file(&request_path);

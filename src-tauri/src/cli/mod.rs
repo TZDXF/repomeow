@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 mod account_tool;
 mod ai_tool;
 mod file_tool;
+mod hook_tool;
 mod pin_tool;
 mod project_tool;
 mod report_tool;
@@ -32,6 +33,7 @@ use crate::commands::pin::CardChange;
 use account_tool::*;
 use ai_tool::*;
 use file_tool::*;
+use hook_tool::*;
 use pin_tool::*;
 use project_tool::*;
 use report_tool::*;
@@ -74,6 +76,9 @@ enum Commands {
     /// 项目自定义命令管理
     #[command(subcommand)]
     Script(ScriptCommands),
+    /// 项目阶段 Hook 查询、配置与触发
+    #[command(subcommand)]
+    Hook(HookCommands),
     /// 常用命令标记(托盘快捷入口)
     #[command(subcommand)]
     Pin(PinCommands),
@@ -924,6 +929,7 @@ fn is_cli_head(arg: &str) -> bool {
                 | "report"
                 | "tag"
                 | "script"
+                | "hook"
                 | "pin"
                 | "hidden"
                 | "ai"
@@ -1082,6 +1088,13 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
         Commands::Tag(_) => &["tag", "project"],
         Commands::Script(ScriptCommands::List { .. }) => &[],
         Commands::Script(_) => &["script", "pin"],
+        Commands::Hook(
+            HookCommands::Save { .. }
+            | HookCommands::Delete { .. }
+            | HookCommands::SetEnabled { .. }
+            | HookCommands::Copy { .. }
+            | HookCommands::Import { .. },
+        ) => &["script"],
         Commands::Pin(PinCommands::List { .. }) => &[],
         Commands::Pin(_) => &["pin"],
         Commands::Hidden(HiddenCommands::Set { .. }) => &["hidden"],
@@ -1462,6 +1475,7 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
         Commands::Service(ServiceCommands::Remove { id }) => service_tool::remove_impl(id),
         // ── 项目文件 / 桌面终端 ───────────────────────────────────────
         Commands::Terminal(command) => terminal_tool::execute(command).await,
+        Commands::Hook(command) => hook_tool::execute(command).await,
         Commands::File(FileCommands::List {
             project_directory,
             dir,

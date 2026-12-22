@@ -66,7 +66,7 @@ repomeow-cli wiki config-set -p <项目目录> [--model providerId/modelId] [--t
 repomeow-cli wiki delete -p <项目目录>
 ```
 
-未生成 Wiki 时查询类命令返回 `wiki_not_generated` 错误。建议流程:先 `pages` 拿大纲,再按需 `read` 具体页面。`generate` 会覆盖现有 Wiki 页面;只需同步代码变更时优先用 `update`。两者均同步等待完成,输出新增/更新页面 id 清单。
+未生成 Wiki 时查询类命令返回 `wiki_not_generated` 错误。建议流程:先 `pages` 拿大纲,再按需 `read` 具体页面。`generate` 会覆盖现有 Wiki 页面;只需同步代码变更时优先用 `update`。两者均同步等待完成,输出新增/更新页面 id 清单。`wiki update` 成功且实际更新了页面时会经桌面 IPC 触发 `wiki_update` 阶段 Hook(触发失败只写 stderr `[hook]` 日志,不影响更新结果;`trigger_source` 按 `manual` 处理)。
 
 ## 项目文件
 
