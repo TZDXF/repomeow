@@ -1,6 +1,7 @@
 //! 调度执行:标记上次运行时间,执行一次定时任务(拉提交 → 调 AI → 落库 → emit)。
 //! 「指定作者」模式的定时任务在开启分作者后一次触发产出多份报告(每位作者一份),
 //! 每份各自落库、各自推送通知渠道;单份失败不丢弃其它作者的报告。
+use std::collections::HashSet;
 use std::path::Path;
 
 use chrono::Datelike;
@@ -241,6 +242,63 @@ pub(crate) async fn fire_schedule(
     result.map(|(id, _)| id)
 }
 
+#[derive(Debug, Clone)]
+struct ScheduleHookProject {
+    id: i64,
+    path: String,
+    name: String,
+}
+
+fn deduplicated_project_ids(project_ids: &[i64]) -> Vec<i64> {
+    let mut seen = HashSet::new();
+    project_ids
+        .iter()
+        .copied()
+        .filter(|id| *id > 0 && seen.insert(*id))
+        .collect()
+}
+
+fn load_schedule_hook_projects(
+    db: &crate::db::Db,
+    project_ids: &[i64],
+) -> AppResult<Vec<ScheduleHookProject>> {
+    let conn = db.0.lock().unwrap();
+    let mut stmt =
+        conn.prepare("SELECT path, name FROM projects WHERE id = ?1 AND archived_at IS NULL")?;
+    let mut projects = Vec::new();
+    for id in deduplicated_project_ids(project_ids) {
+        match stmt.query_row(rusqlite::params![id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        }) {
+            Ok((path, name)) => projects.push(ScheduleHookProject { id, path, name }),
+            Err(rusqlite::Error::QueryReturnedNoRows) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(projects)
+}
+
+fn schedule_report_hook_context(
+    project: &ScheduleHookProject,
+    stage: &str,
+    schedule_name: &str,
+) -> crate::models::HookTriggerContext {
+    crate::models::HookTriggerContext {
+        project_id: project.id,
+        project_name: project.name.clone(),
+        project_path: project.path.clone(),
+        work_dir: Some(crate::path_util::clean_str(&project.path)),
+        branch: None,
+        trigger_source: "automatic".to_string(),
+        stage: stage.to_string(),
+        old_head: None,
+        new_head: None,
+        changed_files: Vec::new(),
+        wiki_updated_pages: Vec::new(),
+        report_schedule_name: Some(schedule_name.to_string()),
+    }
+}
+
 fn delivery_outcome(summary: &DeliverySummary) -> Option<TaskOutcome> {
     match (summary.sent, summary.failed) {
         (0, 0) => None,
@@ -363,6 +421,17 @@ async fn execute_schedule(
                 error
             })?;
     let db_state = app.state::<crate::db::Db>();
+    let hook_projects = load_schedule_hook_projects(&db_state, &effective_project_ids)?;
+    for project in &hook_projects {
+        let ctx = schedule_report_hook_context(project, "before_report", &schedule_name);
+        if let Err(error) = crate::commands::hook::runner::run_pre_stage_hooks(app, &ctx).await {
+            eprintln!(
+                "[scheduler] {schedule_name}: 项目 {}({}) 报告前置 Hook 失败,中止本次报告: {error}",
+                project.id, project.name
+            );
+            return Err(error);
+        }
+    }
     let groups = crate::commands::ai::collect_report_groups(
         &db_state,
         &effective_project_ids,
@@ -512,6 +581,10 @@ async fn execute_schedule(
         }
         eprintln!("[scheduler] {schedule_name}: 报告已生成 (id={history_id})");
     }
+    for project in &hook_projects {
+        let ctx = schedule_report_hook_context(project, "report_after", &schedule_name);
+        crate::commands::hook::runner::spawn_stage_hooks_with_context(app, ctx);
+    }
     background_task.set_delivery(delivery_outcome(&delivery));
     Ok((
         first_history_id.unwrap_or_default(),
@@ -522,6 +595,32 @@ async fn execute_schedule(
 #[cfg(test)]
 mod task_tests {
     use super::*;
+
+    #[test]
+    fn schedule_hook_project_ids_dedup_preserve_order_and_skip_invalid() {
+        assert_eq!(
+            deduplicated_project_ids(&[3, 1, 3, 0, -2, 2, 1]),
+            vec![3, 1, 2]
+        );
+    }
+
+    #[test]
+    fn schedule_report_hook_context_carries_schedule_and_automatic_source() {
+        let project = ScheduleHookProject {
+            id: 5,
+            path: "/tmp/project".to_string(),
+            name: "项目五".to_string(),
+        };
+        let ctx = schedule_report_hook_context(&project, "before_report", "日报");
+        assert_eq!(ctx.project_id, 5);
+        assert_eq!(
+            ctx.work_dir,
+            Some(crate::path_util::clean_str("/tmp/project"))
+        );
+        assert_eq!(ctx.trigger_source, "automatic");
+        assert_eq!(ctx.stage, "before_report");
+        assert_eq!(ctx.report_schedule_name.as_deref(), Some("日报"));
+    }
 
     #[test]
     fn delivery_distinguishes_unsubscribed_failed_and_partial() {

@@ -219,15 +219,17 @@ pub async fn git_worktree_add(
     base_branch: Option<String>,
 ) -> AppResult<Vec<GitWorktree>> {
     let event_path = path.clone();
-    let worktrees = run_blocking(move || {
-        worktree_add_blocking(
+    let (before_worktrees, worktrees) = run_blocking(move || {
+        let before = list_worktrees_blocking(&path)?;
+        let after = worktree_add_blocking(
             &path,
             &worktree_path,
             &branch,
             create_branch,
             start_point.as_deref(),
             base_branch.as_deref(),
-        )
+        )?;
+        Ok((before, after))
     })
     .await?;
     if let Ok(status) = run_blocking({
@@ -238,7 +240,47 @@ pub async fn git_worktree_add(
     {
         publish_write_status(&app, &event_path, &status, "worktree_add", false);
     }
+    if let Some(added_path) = added_worktree_path(&before_worktrees, &worktrees) {
+        let worktree = worktrees
+            .iter()
+            .find(|w| worktree_path_key(&w.path) == worktree_path_key(&added_path));
+        let mut ctx = crate::commands::hook::runner::build_trigger_context(
+            &app,
+            &event_path,
+            "worktree_create",
+            "manual",
+        );
+        ctx.work_dir = Some(crate::path_util::clean_str(&added_path));
+        ctx.branch = worktree.and_then(|w| w.branch.clone());
+        ctx.new_head = worktree
+            .map(|w| w.head.clone())
+            .filter(|head| !head.is_empty());
+        if ctx.project_id > 0 {
+            crate::commands::hook::runner::spawn_stage_hooks_with_context(&app, ctx);
+        }
+    }
     Ok(worktrees)
+}
+
+fn worktree_path_key(path: &str) -> String {
+    let clean = crate::path_util::clean_str(path);
+    #[cfg(windows)]
+    {
+        clean.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        clean
+    }
+}
+
+fn added_worktree_path(before: &[GitWorktree], after: &[GitWorktree]) -> Option<String> {
+    let existing: std::collections::HashSet<String> =
+        before.iter().map(|w| worktree_path_key(&w.path)).collect();
+    after
+        .iter()
+        .find(|w| !existing.contains(&worktree_path_key(&w.path)))
+        .map(|w| w.path.clone())
 }
 
 pub(super) fn worktree_add_blocking(
@@ -250,8 +292,11 @@ pub(super) fn worktree_add_blocking(
     base_branch: Option<&str>,
 ) -> AppResult<Vec<GitWorktree>> {
     let branch = branch.trim();
-    if branch.is_empty() || branch.starts_with('-')
-        || start_point.map(str::trim).is_some_and(|s| s.starts_with('-'))
+    if branch.is_empty()
+        || branch.starts_with('-')
+        || start_point
+            .map(str::trim)
+            .is_some_and(|s| s.starts_with('-'))
     {
         return Err(AppError::coded(ErrorCode::GitBranchNameRequired, ""));
     }
@@ -439,4 +484,34 @@ pub(super) fn worktree_remove_blocking(
         }
     }
     list_worktrees_blocking(path)
+}
+
+#[cfg(test)]
+mod hook_trigger_tests {
+    use super::*;
+
+    #[test]
+    fn added_worktree_uses_path_difference() {
+        let wt = |path: &str, branch: &str| GitWorktree {
+            path: path.to_string(),
+            branch: Some(branch.to_string()),
+            head: "abc".to_string(),
+            is_main: false,
+            detached: false,
+            missing: false,
+            base_branch: None,
+            base_behind: None,
+        };
+        let before = vec![wt("/repo", "main"), wt("/wt/old/", "old")];
+        let after = vec![
+            wt("/wt/new", "feature/new"),
+            wt("/wt/old", "old"),
+            wt("/repo", "main"),
+        ];
+        assert_eq!(
+            added_worktree_path(&before, &after),
+            Some("/wt/new".to_string())
+        );
+        assert_eq!(added_worktree_path(&before, &before), None);
+    }
 }
