@@ -70,6 +70,12 @@ pub(crate) enum TerminalIpcRequest {
         id: u64,
         project_directory: Option<String>,
     },
+    RunHooks {
+        project_directory: String,
+        stage: String,
+        hook_id: Option<i64>,
+        work_dir: Option<String>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -279,6 +285,39 @@ fn dispatch(app: &AppHandle, request: TerminalIpcRequest) -> AppResult<Value> {
             let session = terminal::restart_command_session_impl(app, &manager, id)?;
             Ok(json!({ "started": true, "session": session }))
         }
+        TerminalIpcRequest::RunHooks {
+            project_directory,
+            stage,
+            hook_id,
+            work_dir,
+        } => {
+            let project_id = {
+                let db = app.state::<Db>();
+                let conn = db.0.lock().unwrap();
+                crate::commands::hook::resolve_project_for_path(&conn, &project_directory)
+                    .map(|(id, _, _)| id)
+            }
+            .ok_or_else(|| {
+                AppError::coded(ErrorCode::ProjectNotFound, clean_str(&project_directory))
+            })?;
+            let batch_id = crate::commands::hook::runner::spawn_run_now(
+                app, project_id, &stage, hook_id, work_dir,
+            )?;
+            let total: i64 = {
+                let db = app.state::<Db>();
+                let conn = db.0.lock().unwrap();
+                conn.query_row(
+                    "SELECT COUNT(*) FROM project_hook_runs WHERE batch_id = ?1",
+                    [&batch_id],
+                    |row| row.get(0),
+                )?
+            };
+            Ok(json!({
+                "batchId": batch_id,
+                "projectId": project_id,
+                "total": total,
+            }))
+        }
     }
 }
 
@@ -450,6 +489,46 @@ mod tests {
         assert_eq!(input["enter"], json!(true));
         let decoded: TerminalIpcRequest = serde_json::from_value(input).unwrap();
         assert!(matches!(decoded, TerminalIpcRequest::Input { id: 7, .. }));
+    }
+
+    #[test]
+    fn run_hooks_request_uses_run_hooks_action_and_camel_case_fields() {
+        let request = TerminalIpcRequest::RunHooks {
+            project_directory: "D:/repo-worktree".into(),
+            stage: "code_update".into(),
+            hook_id: Some(42),
+            work_dir: Some("D:/repo-worktree".into()),
+        };
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "action": "run_hooks",
+                "projectDirectory": "D:/repo-worktree",
+                "stage": "code_update",
+                "hookId": 42,
+                "workDir": "D:/repo-worktree",
+            })
+        );
+        let decoded: TerminalIpcRequest = serde_json::from_value(value).unwrap();
+        assert!(matches!(
+            decoded,
+            TerminalIpcRequest::RunHooks {
+                hook_id: Some(42),
+                ..
+            }
+        ));
+
+        let minimal = serde_json::to_value(TerminalIpcRequest::RunHooks {
+            project_directory: "D:/repo".into(),
+            stage: "commit".into(),
+            hook_id: None,
+            work_dir: None,
+        })
+        .unwrap();
+        assert_eq!(minimal["action"], json!("run_hooks"));
+        assert!(minimal.get("hookId").is_some());
+        assert!(minimal.get("workDir").is_some());
     }
 
     #[test]
