@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::commands::git::git_command;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{NativeGitHookEntry, NativeGitHooksInfo};
-use crate::path_util::clean_str;
+use crate::path_util::{canonical_clean, clean_str};
 
 const COMMON_HOOK_NAMES: [&str; 14] = [
     "pre-commit",
@@ -89,10 +89,7 @@ pub(crate) fn native_git_hooks(path: &str) -> AppResult<NativeGitHooksInfo> {
 }
 
 fn normalize_dir_string(path: &Path) -> String {
-    let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let text = resolved.to_string_lossy();
-    // Windows canonicalize 会加 `\\?\` 前缀,返回给前端前剥掉。
-    clean_str(text.strip_prefix(r"\\?\").unwrap_or(&text))
+    canonical_clean(path)
 }
 
 fn build_entries(hooks_dir: &str, base: &Path) -> Vec<NativeGitHookEntry> {
@@ -210,12 +207,7 @@ mod tests {
         let canonical_dir = dir.canonicalize().unwrap();
         assert_eq!(
             pre_push.path,
-            clean_str(
-                &canonical_dir
-                    .join("custom-hooks")
-                    .join("pre-push")
-                    .to_string_lossy()
-            )
+            canonical_clean(&canonical_dir.join("custom-hooks").join("pre-push"))
         );
 
         let _ = fs::remove_dir_all(&dir);

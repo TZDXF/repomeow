@@ -12,7 +12,7 @@ use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{
     CopyHooksResult, HookTriggerContext, ProjectHook, ProjectHookInput, ProjectHookRun,
 };
-use crate::path_util::clean_str;
+use crate::path_util::{canonical_clean, clean_str};
 use crate::time_util::now_ts;
 
 /// 支持的阶段(顺序即界面展示顺序;before_* 为前置拦截型,其余为事后旁路型)
@@ -578,15 +578,15 @@ pub(crate) fn resolve_project_for_path(
         }
     }
     if let Some(dir) = common_dir {
-        let canonical = dir.canonicalize().unwrap_or(dir);
+        let canonical = canonical_clean(&dir);
         // 常规布局:commondir = <主工作区>/.git,parent 即主工作区根
-        if let Some(parent) = canonical.parent() {
+        if let Some(parent) = Path::new(&canonical).parent() {
             if let Some(hit) = project_by_path(conn, &parent.to_string_lossy()) {
                 return Some(hit);
             }
         }
         // 兼容 commondir 本身即项目根的特殊布局
-        if let Some(hit) = project_by_path(conn, &canonical.to_string_lossy()) {
+        if let Some(hit) = project_by_path(conn, &canonical) {
             return Some(hit);
         }
     }
@@ -1074,7 +1074,7 @@ mod tests {
             crate::time_util::now_ts_nanos()
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        dir.canonicalize().unwrap().to_string_lossy().into_owned()
+        canonical_clean(&dir)
     }
 
     fn setup_project(tag: &str, scripts_json: &str) -> (Connection, i64, String) {
