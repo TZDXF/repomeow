@@ -8,6 +8,7 @@ import {
   Activity,
   GitBranch,
   Layers2,
+  Milestone,
   PictureInPicture2,
   Pin,
   PinOff,
@@ -19,10 +20,21 @@ import { nanoid } from "nanoid";
 import EChart from "@/components/common/EChart.vue";
 import { Button } from "@/components/ui/button";
 import { useChartTheme } from "@/composables/useChartTheme";
-import { signedLines, toCandlestickValues } from "@/lib/code-pulse";
+import {
+  MARKER_COLORS,
+  buildMarkerPoints,
+  signedLines,
+  toCandlestickValues,
+} from "@/lib/code-pulse";
 import { formatTimeWithSeconds } from "@/lib/format";
 import { cmd, onListen } from "@/lib/tauri";
-import type { CodePulseSeries, CodePulseSnapshot, Project } from "@/types";
+import type {
+  CodePulseMarker,
+  CodePulseMarkerKind,
+  CodePulseSeries,
+  CodePulseSnapshot,
+  Project,
+} from "@/types";
 
 type PulseMode = "merged" | "split";
 
@@ -59,6 +71,7 @@ const enabled = ref(props.standalone),
   loading = ref(false),
   errorMessage = ref(""),
   mode = ref<PulseMode>("merged"),
+  hiddenMarkerKinds = ref<CodePulseMarkerKind[]>([]),
   alwaysOnTop = ref(true),
   resizing = ref(false);
 
@@ -111,8 +124,97 @@ function escapeHtml(value: string): string {
     .replace(/"/g, "&quot;");
 }
 
+const MARKER_KINDS: CodePulseMarkerKind[] = [
+  "commit",
+  "branch",
+  "merge",
+  "pull",
+  "rebase",
+  "reset",
+  "tag",
+  "worktree_add",
+  "worktree_remove",
+  "surge",
+];
+
+function markerKindLabel(kind: CodePulseMarkerKind): string {
+  const labels: Record<CodePulseMarkerKind, string> = {
+    commit: t("codePulse.markers.commit"),
+    branch: t("codePulse.markers.branch"),
+    merge: t("codePulse.markers.merge"),
+    pull: t("codePulse.markers.pull"),
+    rebase: t("codePulse.markers.rebase"),
+    reset: t("codePulse.markers.reset"),
+    tag: t("codePulse.markers.tag"),
+    worktree_add: t("codePulse.markers.worktreeAdd"),
+    worktree_remove: t("codePulse.markers.worktreeRemove"),
+    surge: t("codePulse.markers.surge"),
+  };
+  return labels[kind];
+}
+
+function markerBadge(kind: CodePulseMarkerKind): string {
+  const badges: Record<CodePulseMarkerKind, string> = {
+    commit: t("codePulse.markerBadges.commit"),
+    branch: t("codePulse.markerBadges.branch"),
+    merge: t("codePulse.markerBadges.merge"),
+    pull: t("codePulse.markerBadges.pull"),
+    rebase: t("codePulse.markerBadges.rebase"),
+    reset: t("codePulse.markerBadges.reset"),
+    tag: t("codePulse.markerBadges.tag"),
+    worktree_add: t("codePulse.markerBadges.worktreeAdd"),
+    worktree_remove: t("codePulse.markerBadges.worktreeRemove"),
+    surge: t("codePulse.markerBadges.surge"),
+  };
+  return badges[kind];
+}
+
+function toggleMarkerKind(kind: CodePulseMarkerKind) {
+  hiddenMarkerKinds.value = hiddenMarkerKinds.value.includes(kind)
+    ? hiddenMarkerKinds.value.filter((item) => item !== kind)
+    : [...hiddenMarkerKinds.value, kind];
+}
+
+const availableMarkerKinds = computed(() => {
+  const present = new Set((snapshot.value?.markers ?? []).map((marker) => marker.kind));
+  return MARKER_KINDS.filter((kind) => present.has(kind));
+});
+
+const visibleMarkers = computed(() =>
+  (snapshot.value?.markers ?? []).filter(
+    (marker) => !hiddenMarkerKinds.value.includes(marker.kind),
+  ),
+);
+
+function tooltipMarker(data: unknown): CodePulseMarker | undefined {
+  if (data && typeof data === "object" && "marker" in data) {
+    return (data as { marker?: CodePulseMarker }).marker;
+  }
+  return undefined;
+}
+
+function markersTooltipHtml(
+  markers: CodePulseMarker[],
+  borderColor: string,
+  muted: string,
+): string {
+  if (!markers.length) {
+    return "";
+  }
+  const rows = markers
+    .map((marker) => {
+      const branch = marker.branch
+        ? ` <span style="color:${muted};font-size:10px">@${escapeHtml(marker.branch)}</span>`
+        : "";
+      return `<div style="margin:2px 0;line-height:1.35;overflow-wrap:anywhere"><span style="color:${MARKER_COLORS[marker.kind]}">●</span> <b>${escapeHtml(markerKindLabel(marker.kind))}</b> · ${escapeHtml(marker.detail)}${branch} <span style="color:${muted};font-size:10px">${formatTimeWithSeconds(marker.timestampMs)}</span></div>`;
+    })
+    .join("");
+  return `<div style="margin-top:4px;padding-top:3px;border-top:1px solid ${borderColor}">${rows}</div>`;
+}
+
 function makeChartOption(
   list: CodePulseSeries[],
+  markers: CodePulseMarker[],
   isSplit: boolean,
   isCompact: boolean,
 ): EChartsCoreOption {
@@ -121,6 +223,23 @@ function makeChartOption(
     borderColor = resolveCssColor("--border", "#e5e5e5"),
     mergedCandles = list[0]?.candles ?? [],
     mergedBaseline = mergedCandles[0]?.close ?? 0,
+    surfaceColor = resolveCssColor("--background", "#ffffff"),
+    markerPoints = buildMarkerPoints(list, markers, isSplit).map((point) => ({
+      ...point,
+      itemStyle: { ...point.itemStyle, borderColor: surfaceColor },
+    })),
+    markerBadges: Record<CodePulseMarkerKind, string> = {
+      commit: markerBadge("commit"),
+      branch: markerBadge("branch"),
+      merge: markerBadge("merge"),
+      pull: markerBadge("pull"),
+      rebase: markerBadge("rebase"),
+      reset: markerBadge("reset"),
+      tag: markerBadge("tag"),
+      worktree_add: markerBadge("worktree_add"),
+      worktree_remove: markerBadge("worktree_remove"),
+      surge: markerBadge("surge"),
+    },
     visibleCandles = 80,
     maxPoints = isSplit ? Math.max(...list.map((s) => s.candles.length), 1) : mergedCandles.length,
     startPercent = maxPoints > visibleCandles ? (1 - visibleCandles / maxPoints) * 100 : 0;
@@ -150,33 +269,54 @@ function makeChartOption(
         fontSize: isCompact ? 11 : 12,
       },
       formatter: (params: unknown) => {
-        const items = (Array.isArray(params) ? params : [params]) as {
+        interface TooltipItem {
           seriesName?: string;
           marker?: string;
           dataIndex?: number;
           value?: unknown;
-        }[];
+          data?: unknown;
+        }
+        const items = (Array.isArray(params) ? params : [params]) as TooltipItem[],
+          uniqueMarkers = [
+            ...new Map(
+              items
+                .map((item) => tooltipMarker(item.data))
+                .filter((marker): marker is CodePulseMarker => !!marker)
+                .map((marker) => [marker.id, marker] as const),
+            ).values(),
+          ],
+          normalItems = items.filter((item) => !tooltipMarker(item.data)),
+          markerHtml = markersTooltipHtml(uniqueMarkers, borderColor, axisColor);
         if (isSplit) {
-          const firstValue = items[0]?.value,
-            ts = Array.isArray(firstValue) ? Number(firstValue[0]) : 0,
-            rows = items
+          const firstValue = normalItems[0]?.value,
+            ts = Array.isArray(firstValue)
+              ? Number(firstValue[0])
+              : (uniqueMarkers[0]?.timestampMs ?? 0),
+            rows = normalItems
               .map((item) => {
                 const value = Array.isArray(item.value) ? Number(item.value[1]) : 0;
                 return `<div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px"><span style="min-width:0;overflow-wrap:anywhere">${item.marker ?? ""}${escapeHtml(item.seriesName ?? "")}</span><b style="flex-shrink:0">${signedLines(value)}</b></div>`;
               })
               .join("");
-          return `<div style="font-weight:600;margin-bottom:3px">${formatTimeWithSeconds(ts)}</div>${rows}`;
+          if (!rows && !markerHtml) {
+            return "";
+          }
+          return `<div style="font-weight:600;margin-bottom:3px">${formatTimeWithSeconds(ts)}</div>${rows}${markerHtml}`;
         }
-        const index = typeof items[0]?.dataIndex === "number" ? items[0].dataIndex : -1,
+        const candleItem = normalItems.find((item) => typeof item.dataIndex === "number"),
+          index = candleItem?.dataIndex ?? -1,
           c = mergedCandles[index];
-        if (!c) {
+        if (!c && !markerHtml) {
           return "";
         }
-        return [
-          `<div style="font-weight:600">${formatTimeWithSeconds(c.timestampMs)}</div>`,
-          `<div>${t("codePulse.netChange")}: <b>${signedLines(c.close - mergedBaseline)}</b></div>`,
-          `<div style="color:${UP_COLOR}">+${c.added.toLocaleString()}</div><div style="color:${DOWN_COLOR}">−${c.removed.toLocaleString()}</div>`,
-        ].join("");
+        const candleHtml = c
+          ? [
+              `<div style="font-weight:600">${formatTimeWithSeconds(c.timestampMs)}</div>`,
+              `<div>${t("codePulse.netChange")}: <b>${signedLines(c.close - mergedBaseline)}</b></div>`,
+              `<div style="color:${UP_COLOR}">+${c.added.toLocaleString()}</div><div style="color:${DOWN_COLOR}">−${c.removed.toLocaleString()}</div>`,
+            ].join("")
+          : `<div style="font-weight:600">${formatTimeWithSeconds(uniqueMarkers[0]?.timestampMs ?? 0)}</div>`;
+        return `${candleHtml}${markerHtml}`;
       },
     },
     xAxis: {
@@ -214,50 +354,74 @@ function makeChartOption(
             textStyle: { color: "transparent" },
           },
         ],
-    series: isSplit
-      ? list.map((series, index) => {
-          const color = SERIES_COLORS[index % SERIES_COLORS.length],
-            candles = series.candles,
-            baseline = candles[0]?.close ?? 0;
-          return {
-            name: seriesTitle(series),
-            type: "line",
-            data: candles.map((c) => [c.timestampMs, c.close - baseline]),
-            showSymbol: false,
-            symbolSize: 5,
-            lineStyle: { color, width: isCompact ? 1.4 : 1.8 },
-            itemStyle: { color },
-            sampling: "lttb",
-            emphasis: { focus: "series" },
-          };
-        })
-      : [
-          {
-            type: "candlestick",
-            data: toCandlestickValues(mergedCandles),
-            barMaxWidth: 14,
-            itemStyle: {
-              color: UP_COLOR,
-              color0: DOWN_COLOR,
-              borderColor: UP_COLOR,
-              borderColor0: DOWN_COLOR,
+    series: [
+      ...(isSplit
+        ? list.map((series, index) => {
+            const color = SERIES_COLORS[index % SERIES_COLORS.length],
+              candles = series.candles,
+              baseline = candles[0]?.close ?? 0;
+            return {
+              name: seriesTitle(series),
+              type: "line",
+              data: candles.map((c) => [c.timestampMs, c.close - baseline]),
+              showSymbol: false,
+              symbolSize: 5,
+              lineStyle: { color, width: isCompact ? 1.4 : 1.8 },
+              itemStyle: { color },
+              sampling: "lttb",
+              emphasis: { focus: "series" },
+            };
+          })
+        : [
+            {
+              type: "candlestick",
+              data: toCandlestickValues(mergedCandles),
+              barMaxWidth: 14,
+              itemStyle: {
+                color: UP_COLOR,
+                color0: DOWN_COLOR,
+                borderColor: UP_COLOR,
+                borderColor0: DOWN_COLOR,
+              },
             },
-          },
-          {
-            type: "line",
-            data: mergedCandles.map((c) => [c.timestampMs, c.close - mergedBaseline]),
-            showSymbol: false,
-            lineStyle: { color: LINE_COLOR, width: 1.2, opacity: 0.65 },
-            itemStyle: { color: LINE_COLOR },
-            sampling: "lttb",
-            emphasis: { disabled: true },
-          },
-        ],
+            {
+              type: "line",
+              data: mergedCandles.map((c) => [c.timestampMs, c.close - mergedBaseline]),
+              showSymbol: false,
+              lineStyle: { color: LINE_COLOR, width: 1.2, opacity: 0.65 },
+              itemStyle: { color: LINE_COLOR },
+              sampling: "lttb",
+              emphasis: { disabled: true },
+            },
+          ]),
+      {
+        name: t("codePulse.markers.label"),
+        type: "scatter",
+        data: markerPoints,
+        symbolSize: isCompact ? 10 : 17,
+        label: {
+          show: !isCompact,
+          formatter: (params: { data?: { marker?: CodePulseMarker } }) =>
+            params.data?.marker ? markerBadges[params.data.marker.kind] : "",
+          color: "#ffffff",
+          fontSize: 9,
+          fontWeight: 700,
+          lineHeight: 11,
+        },
+        emphasis: { focus: "none", scale: 1.2 },
+        z: 12,
+      },
+    ],
   };
 }
 
 const chartOption = computed(() =>
-  makeChartOption(displayedSeries.value, mode.value === "split", props.compact),
+  makeChartOption(
+    displayedSeries.value,
+    visibleMarkers.value,
+    mode.value === "split",
+    props.compact,
+  ),
 );
 
 function seriesTitle(series: CodePulseSeries): string {
@@ -270,6 +434,8 @@ function sameChartContent(a: CodePulseSnapshot, b: CodePulseSnapshot): boolean {
     a.netLines === b.netLines &&
     a.sessionAdded === b.sessionAdded &&
     a.series.length === b.series.length &&
+    a.markers.length === b.markers.length &&
+    a.markers[a.markers.length - 1]?.id === b.markers[b.markers.length - 1]?.id &&
     a.series.every((series, index) => {
       const other = b.series[index],
         lastA = series.candles[series.candles.length - 1],
@@ -630,6 +796,27 @@ onBeforeUnmount(() => {
               />
               {{ seriesTitle(series) }}
             </span>
+          </div>
+          <div
+            v-if="!compact && availableMarkerKinds.length"
+            class="flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-t border-border/50 px-2 py-1 text-[10px] text-muted-foreground"
+          >
+            <Milestone class="size-3 shrink-0" />
+            <button
+              v-for="kind in availableMarkerKinds"
+              :key="kind"
+              type="button"
+              class="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 transition-opacity hover:bg-muted"
+              :class="hiddenMarkerKinds.includes(kind) ? 'opacity-40' : 'opacity-100'"
+              :aria-pressed="!hiddenMarkerKinds.includes(kind)"
+              @click="toggleMarkerKind(kind)"
+            >
+              <span
+                class="size-1.5 rounded-full"
+                :style="{ backgroundColor: MARKER_COLORS[kind] }"
+              />
+              {{ markerKindLabel(kind) }}
+            </button>
           </div>
         </div>
       </template>

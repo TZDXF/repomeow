@@ -3,6 +3,7 @@
 //! 以总行数（open/close）与区间毛增删（high/low）描述的 K 线，并通过事件广播给页面与悬浮窗。
 
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
@@ -13,7 +14,7 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-use crate::commands::git::list_worktrees_blocking;
+use crate::commands::git::{list_worktrees_blocking, open_repo};
 use crate::db::Db;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{GitWorktree, Project};
@@ -21,6 +22,9 @@ use crate::time_util::now_ms;
 
 pub const CODE_PULSE_EVENT: &str = "code-pulse://snapshot";
 const MAX_CANDLES: usize = 240;
+const MAX_MARKERS: usize = 160;
+const MAX_REFLOG_SCAN: usize = 500;
+const MAX_REFLOG_MARKERS_PER_SCAN: usize = 50;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_FILES_PER_WORKTREE: usize = 50_000;
 const DEBOUNCE_QUIET: Duration = Duration::from_millis(350);
@@ -210,6 +214,32 @@ pub struct CodePulseWorktree {
     pub net_lines: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CodePulseMarkerKind {
+    Commit,
+    Branch,
+    Merge,
+    Pull,
+    Rebase,
+    Reset,
+    Tag,
+    WorktreeAdd,
+    WorktreeRemove,
+    Surge,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodePulseMarker {
+    pub id: String,
+    pub kind: CodePulseMarkerKind,
+    pub timestamp_ms: i64,
+    pub detail: String,
+    pub worktree_path: Option<String>,
+    pub branch: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CodePulseSnapshot {
@@ -224,6 +254,7 @@ pub struct CodePulseSnapshot {
     pub session_removed: i64,
     pub worktrees: Vec<CodePulseWorktree>,
     pub series: Vec<CodePulseSeries>,
+    pub markers: Vec<CodePulseMarker>,
 }
 
 struct SeriesIdentity {
@@ -356,8 +387,10 @@ struct SeriesStore {
 }
 
 impl SeriesStore {
-    fn apply(&mut self, scans: &[WorktreeScan]) {
+    /// 返回本次合计序列的毛新增与毛删除行数。
+    fn apply(&mut self, scans: &[WorktreeScan]) -> (i64, i64) {
         let now = now_ms();
+        let mut aggregate_churn = (0, 0);
         let mut aggregate_files = HashMap::new();
         for scan in scans {
             for (rel, lines) in &scan.files {
@@ -389,6 +422,7 @@ impl SeriesStore {
             }
             self.session_added += added;
             self.session_removed += removed;
+            aggregate_churn = (added, removed);
         }
         if self.aggregate.is_none() {
             let total: u64 = scans.iter().map(|s| s.total_lines).sum();
@@ -434,6 +468,7 @@ impl SeriesStore {
                 );
             }
         }
+        aggregate_churn
     }
 
     fn snapshot(&self) -> Vec<CodePulseSeries> {
@@ -459,6 +494,12 @@ struct PulseData {
     root_path: String,
     store: SeriesStore,
     snapshot: CodePulseSnapshot,
+    markers: Vec<CodePulseMarker>,
+    /// worktree path -> 当前已消费的最新 HEAD reflog 指纹（空串表示当时尚无记录）。
+    reflog_tips: HashMap<String, String>,
+    tags: HashMap<String, String>,
+    worktree_labels: HashMap<String, String>,
+    marker_seq: u64,
 }
 
 impl PulseData {
@@ -469,14 +510,139 @@ impl PulseData {
             .map(scan_worktree)
             .collect::<Vec<_>>();
         store.apply(&scans);
-        let snapshot = build_snapshot(project.id, &project.name, &root_path, &store, &scans);
+        let reflog_tips = scans
+            .iter()
+            .map(|scan| {
+                let tip = open_repo(&scan.info.path)
+                    .ok()
+                    .flatten()
+                    .and_then(|repo| {
+                        let reflog = repo.reflog("HEAD").ok()?;
+                        reflog.get(0).map(|entry| reflog_entry_key(&entry))
+                    })
+                    .unwrap_or_default();
+                (scan.info.path.clone(), tip)
+            })
+            .collect();
+        let tags = collect_tags(&root_path);
+        let worktree_labels = scans
+            .iter()
+            .map(|scan| (scan.info.path.clone(), worktree_label(&scan.info)))
+            .collect();
+        let snapshot = build_snapshot(project.id, &project.name, &root_path, &store, &scans, &[]);
         Self {
             project_id: project.id,
             project_name: project.name.clone(),
             root_path,
             store,
             snapshot,
+            markers: Vec::new(),
+            reflog_tips,
+            tags,
+            worktree_labels,
+            marker_seq: 0,
         }
+    }
+
+    fn make_marker(
+        &mut self,
+        kind: CodePulseMarkerKind,
+        timestamp_ms: i64,
+        detail: String,
+        worktree_path: Option<String>,
+        branch: Option<String>,
+        key: &str,
+    ) -> CodePulseMarker {
+        self.marker_seq += 1;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (kind, timestamp_ms, key, self.marker_seq).hash(&mut hasher);
+        CodePulseMarker {
+            id: format!("{:016x}", hasher.finish()),
+            kind,
+            timestamp_ms,
+            detail,
+            worktree_path,
+            branch,
+        }
+    }
+
+    fn collect_git_markers(&mut self, scans: &[WorktreeScan], now: i64) -> Vec<CodePulseMarker> {
+        let mut fresh = Vec::new();
+        for scan in scans {
+            let path = &scan.info.path;
+            let prev_tip = self.reflog_tips.get(path).cloned().unwrap_or_default();
+            let (tip, events) = collect_reflog_events(path, &prev_tip);
+            self.reflog_tips.insert(path.clone(), tip);
+            for (timestamp_ms, kind, detail, key) in events {
+                fresh.push(self.make_marker(
+                    kind,
+                    timestamp_ms,
+                    detail,
+                    Some(path.clone()),
+                    scan.info.branch.clone(),
+                    &key,
+                ));
+            }
+        }
+
+        // 标签为仓库共享引用，只从主路径读取一次，避免每个 worktree 重复上报。
+        let current_tags = collect_tags(&self.root_path);
+        for (name, target) in &current_tags {
+            if self.tags.get(name) != Some(target) {
+                fresh.push(self.make_marker(
+                    CodePulseMarkerKind::Tag,
+                    now,
+                    name.clone(),
+                    None,
+                    None,
+                    &format!("tag:{name}:{target}"),
+                ));
+            }
+        }
+        self.tags = current_tags;
+
+        let current_worktrees: HashMap<String, (String, Option<String>)> = scans
+            .iter()
+            .map(|scan| {
+                (
+                    scan.info.path.clone(),
+                    (worktree_label(&scan.info), scan.info.branch.clone()),
+                )
+            })
+            .collect();
+        for (path, (label, branch)) in &current_worktrees {
+            if !self.worktree_labels.contains_key(path) {
+                fresh.push(self.make_marker(
+                    CodePulseMarkerKind::WorktreeAdd,
+                    now,
+                    label.clone(),
+                    Some(path.clone()),
+                    branch.clone(),
+                    &format!("wt-add:{path}"),
+                ));
+            }
+        }
+        let removed_worktrees: Vec<(String, String)> = self
+            .worktree_labels
+            .iter()
+            .filter(|(path, _)| !current_worktrees.contains_key(*path))
+            .map(|(path, label)| (path.clone(), label.clone()))
+            .collect();
+        for (path, label) in removed_worktrees {
+            fresh.push(self.make_marker(
+                CodePulseMarkerKind::WorktreeRemove,
+                now,
+                label,
+                None,
+                None,
+                &format!("wt-remove:{path}:{now}"),
+            ));
+        }
+        self.worktree_labels = current_worktrees
+            .into_iter()
+            .map(|(path, (label, _))| (path, label))
+            .collect();
+        fresh
     }
 
     fn refresh(&mut self) -> CodePulseSnapshot {
@@ -484,16 +650,224 @@ impl PulseData {
             .into_iter()
             .map(scan_worktree)
             .collect::<Vec<_>>();
-        self.store.apply(&scans);
+        let now = now_ms();
+        let mut fresh = self.collect_git_markers(&scans, now);
+        let (added, removed) = self.store.apply(&scans);
+        let total_lines = self
+            .store
+            .aggregate
+            .as_ref()
+            .map(|series| series.total_lines)
+            .unwrap_or_default()
+            .max(1);
+        let churn = added.saturating_add(removed);
+        let has_structural_jump = fresh.iter().any(|marker| {
+            !matches!(
+                marker.kind,
+                CodePulseMarkerKind::Commit | CodePulseMarkerKind::Tag | CodePulseMarkerKind::Surge
+            )
+        });
+        if !has_structural_jump && churn >= (total_lines / 5).max(50) {
+            fresh.push(self.make_marker(
+                CodePulseMarkerKind::Surge,
+                now,
+                format!("+{added} / −{removed}"),
+                None,
+                None,
+                "surge",
+            ));
+        }
+
+        self.markers.extend(fresh);
+        self.markers.sort_by_key(|marker| marker.timestamp_ms);
+        if self.markers.len() > MAX_MARKERS {
+            self.markers.drain(..self.markers.len() - MAX_MARKERS);
+        }
         self.snapshot = build_snapshot(
             self.project_id,
             &self.project_name,
             &self.root_path,
             &self.store,
             &scans,
+            &self.markers,
         );
         self.snapshot.clone()
     }
+}
+
+fn clean_marker_detail(value: &str) -> String {
+    value
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(120)
+        .collect()
+}
+
+fn classify_reflog_message(message: &str) -> Option<(CodePulseMarkerKind, String)> {
+    let trimmed = message.trim();
+    if trimmed.starts_with("commit:") || trimmed.starts_with("commit (") || trimmed == "commit" {
+        let detail = trimmed
+            .split_once(':')
+            .map(|(_, rest)| rest)
+            .unwrap_or("commit");
+        return Some((CodePulseMarkerKind::Commit, clean_marker_detail(detail)));
+    }
+    if let Some(rest) = trimmed.strip_prefix("checkout:") {
+        let rest = rest.trim();
+        let movement = rest.strip_prefix("moving from ").unwrap_or(rest);
+        let detail = movement
+            .rsplit_once(" to ")
+            .map(|(from, to)| format!("{from} → {to}"))
+            .unwrap_or_else(|| movement.to_string());
+        return Some((CodePulseMarkerKind::Branch, clean_marker_detail(&detail)));
+    }
+    if let Some(rest) = trimmed.strip_prefix("rebase") {
+        let is_boundary = rest.trim().is_empty()
+            || rest.trim_start().starts_with(':')
+            || rest.starts_with(" (start)");
+        if is_boundary {
+            let tail = rest
+                .split_once(':')
+                .map(|(_, value)| value)
+                .unwrap_or(rest)
+                .trim();
+            let detail = tail.strip_prefix("checkout ").unwrap_or(tail);
+            return Some((
+                CodePulseMarkerKind::Rebase,
+                clean_marker_detail(if detail.is_empty() { "rebase" } else { detail }),
+            ));
+        }
+        return None;
+    }
+    for (prefix, kind) in [
+        ("merge", CodePulseMarkerKind::Merge),
+        ("pull", CodePulseMarkerKind::Pull),
+        ("reset", CodePulseMarkerKind::Reset),
+    ] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            if rest.starts_with(':') || rest.starts_with(' ') {
+                let tail = rest.trim_start_matches([':', ' ']).trim();
+                let detail = match kind {
+                    CodePulseMarkerKind::Merge => tail
+                        .split_once(':')
+                        .map(|(head, _)| head)
+                        .unwrap_or(tail)
+                        .trim(),
+                    CodePulseMarkerKind::Reset => {
+                        tail.strip_prefix("moving to ").unwrap_or(tail).trim()
+                    }
+                    _ => tail,
+                };
+                return Some((
+                    kind,
+                    clean_marker_detail(if detail.is_empty() { prefix } else { detail }),
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn reflog_entry_key(entry: &git2::ReflogEntry<'_>) -> String {
+    format!(
+        "{}:{}:{}:{}",
+        entry.id_new(),
+        entry.id_old(),
+        entry.committer().when().seconds(),
+        entry.message().ok().flatten().unwrap_or("")
+    )
+}
+
+/// 读取自上次游标以来的新 reflog 记录，按时间从旧到新返回。
+fn collect_reflog_events(
+    path: &str,
+    prev_tip: &str,
+) -> (String, Vec<(i64, CodePulseMarkerKind, String, String)>) {
+    let Ok(Some(repo)) = open_repo(path) else {
+        return (prev_tip.to_string(), Vec::new());
+    };
+    let Ok(reflog) = repo.reflog("HEAD") else {
+        return (prev_tip.to_string(), Vec::new());
+    };
+    let current_tip = reflog
+        .get(0)
+        .map(|entry| reflog_entry_key(&entry))
+        .unwrap_or_default();
+    if current_tip == prev_tip {
+        return (current_tip, Vec::new());
+    }
+
+    let mut events = Vec::new();
+    for index in 0..reflog.len().min(MAX_REFLOG_SCAN) {
+        let Some(entry) = reflog.get(index) else {
+            break;
+        };
+        let key = reflog_entry_key(&entry);
+        if !prev_tip.is_empty() && key == prev_tip {
+            break;
+        }
+        if let Some((kind, fallback_detail)) = entry
+            .message()
+            .ok()
+            .flatten()
+            .and_then(classify_reflog_message)
+        {
+            let detail = if kind == CodePulseMarkerKind::Commit {
+                repo.find_commit(entry.id_new())
+                    .ok()
+                    .and_then(|commit| commit.summary().ok().flatten().map(str::to_owned))
+                    .map(|summary| clean_marker_detail(&summary))
+                    .filter(|summary| !summary.is_empty())
+                    .unwrap_or(fallback_detail)
+            } else {
+                fallback_detail
+            };
+            events.push((
+                entry.committer().when().seconds().saturating_mul(1_000),
+                kind,
+                detail,
+                key,
+            ));
+            if events.len() >= MAX_REFLOG_MARKERS_PER_SCAN {
+                break;
+            }
+        }
+    }
+    events.reverse();
+    (current_tip, events)
+}
+
+fn collect_tags(path: &str) -> HashMap<String, String> {
+    let mut tags = HashMap::new();
+    let Ok(Some(repo)) = open_repo(path) else {
+        return tags;
+    };
+    let Ok(refs) = repo.references() else {
+        return tags;
+    };
+    for reference in refs.flatten() {
+        let Some(name) = reference.name().ok() else {
+            continue;
+        };
+        let Some(short) = name.strip_prefix("refs/tags/") else {
+            continue;
+        };
+        let target = reference
+            .target()
+            .map(|oid| oid.to_string())
+            .or_else(|| {
+                reference
+                    .symbolic_target()
+                    .ok()
+                    .flatten()
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default();
+        tags.insert(short.to_string(), target);
+    }
+    tags
 }
 
 fn build_snapshot(
@@ -502,6 +876,7 @@ fn build_snapshot(
     root_path: &str,
     store: &SeriesStore,
     scans: &[WorktreeScan],
+    markers: &[CodePulseMarker],
 ) -> CodePulseSnapshot {
     let initial_by_path: HashMap<&str, i64> = store
         .worktrees
@@ -548,6 +923,7 @@ fn build_snapshot(
         session_removed: store.session_removed,
         worktrees,
         series: store.snapshot(),
+        markers: markers.to_vec(),
     }
 }
 
@@ -626,6 +1002,98 @@ fn is_relevant_event(event: &notify::Event, root: &Path) -> bool {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum GitWatchKind {
+    Head,
+    PackedRefs,
+    Reflog,
+    TagsTree,
+}
+
+fn is_git_metadata_event(event: &notify::Event, kind: GitWatchKind) -> bool {
+    if matches!(
+        event.kind,
+        EventKind::Access(_) | EventKind::Modify(ModifyKind::Metadata(_))
+    ) || event.paths.is_empty()
+    {
+        return false;
+    }
+    event.paths.iter().any(|path| {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_default();
+        match kind {
+            GitWatchKind::Head | GitWatchKind::Reflog => name == "HEAD",
+            GitWatchKind::PackedRefs => name == "packed-refs",
+            GitWatchKind::TagsTree => !name.ends_with(".lock"),
+        }
+    })
+}
+
+fn sync_git_watchers(
+    worktree_roots: &[String],
+    watched: &mut HashMap<String, RecommendedWatcher>,
+    tx: &mpsc::SyncSender<()>,
+) {
+    let mut targets: HashMap<String, (PathBuf, RecursiveMode, GitWatchKind)> = HashMap::new();
+    for root in worktree_roots {
+        let Ok(Some(repo)) = open_repo(root) else {
+            continue;
+        };
+        let gitdir = repo.path().to_path_buf();
+        let common = repo.commondir().to_path_buf();
+        for (dir, mode, kind) in [
+            (
+                gitdir.clone(),
+                RecursiveMode::NonRecursive,
+                GitWatchKind::Head,
+            ),
+            (
+                common.clone(),
+                RecursiveMode::NonRecursive,
+                GitWatchKind::PackedRefs,
+            ),
+            (
+                gitdir.join("logs"),
+                RecursiveMode::NonRecursive,
+                GitWatchKind::Reflog,
+            ),
+            (
+                common.join("refs"),
+                RecursiveMode::Recursive,
+                GitWatchKind::TagsTree,
+            ),
+        ] {
+            let key = format!("{dir:?}:{kind:?}");
+            targets.entry(key).or_insert((dir, mode, kind));
+        }
+    }
+
+    watched.retain(|key, _| targets.contains_key(key));
+    for (key, (dir, mode, kind)) in targets {
+        if watched.contains_key(&key) || !dir.is_dir() {
+            continue;
+        }
+        let sender = tx.clone();
+        let Ok(mut watcher) =
+            notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+                if res
+                    .as_ref()
+                    .is_ok_and(|event| is_git_metadata_event(event, kind))
+                {
+                    let _ = sender.try_send(());
+                }
+            })
+        else {
+            continue;
+        };
+        if watcher.watch(&dir, mode).is_ok() {
+            watched.insert(key, watcher);
+        }
+    }
+}
+
 fn sync_watchers(
     roots: &[String],
     watched: &mut HashMap<String, RecommendedWatcher>,
@@ -662,6 +1130,7 @@ fn sync_watchers(
 fn run_worker(app: AppHandle, session: Arc<PulseSession>) {
     let (tx, rx) = mpsc::sync_channel::<()>(1_024);
     let mut watchers: HashMap<String, RecommendedWatcher> = HashMap::new();
+    let mut git_watchers: HashMap<String, RecommendedWatcher> = HashMap::new();
     let initial_roots: Vec<String> = session
         .data
         .lock()
@@ -672,6 +1141,7 @@ fn run_worker(app: AppHandle, session: Arc<PulseSession>) {
         .map(|w| w.path.clone())
         .collect();
     sync_watchers(&initial_roots, &mut watchers, &tx);
+    sync_git_watchers(&initial_roots, &mut git_watchers, &tx);
     let mut first_dirty_at: Option<Instant> = None;
     let mut last_dirty_at = Instant::now();
     let mut last_safety_scan = Instant::now();
@@ -721,6 +1191,7 @@ fn run_worker(app: AppHandle, session: Arc<PulseSession>) {
             };
             let roots: Vec<String> = snapshot.worktrees.iter().map(|w| w.path.clone()).collect();
             sync_watchers(&roots, &mut watchers, &tx);
+            sync_git_watchers(&roots, &mut git_watchers, &tx);
             // 文件变更去抖后即时广播；周期兜底扫描也刷新一次状态与监听心跳。
             emit_snapshot(&app, &snapshot);
         }
@@ -1027,5 +1498,100 @@ mod tests {
         assert!(!is_code_file(Path::new("README.md")));
         assert!(relative_has_skipped_dir(Path::new(".git/index")));
         assert!(!relative_has_skipped_dir(Path::new("src/lib.rs")));
+    }
+
+    #[test]
+    fn reflog_classification_covers_git_operations_and_skips_rebase_steps() {
+        assert_eq!(
+            classify_reflog_message("checkout: moving from main to feat/a"),
+            Some((CodePulseMarkerKind::Branch, "main → feat/a".to_string()))
+        );
+        assert_eq!(
+            classify_reflog_message("merge origin/feat: Fast-forward"),
+            Some((CodePulseMarkerKind::Merge, "origin/feat".to_string()))
+        );
+        assert_eq!(
+            classify_reflog_message("pull origin main: Fast-forward").map(|item| item.0),
+            Some(CodePulseMarkerKind::Pull)
+        );
+        assert_eq!(
+            classify_reflog_message("reset: moving to HEAD~2"),
+            Some((CodePulseMarkerKind::Reset, "HEAD~2".to_string()))
+        );
+        assert_eq!(
+            classify_reflog_message("rebase (start): checkout main"),
+            Some((CodePulseMarkerKind::Rebase, "main".to_string()))
+        );
+        assert!(classify_reflog_message("rebase (pick): deadbeef message").is_none());
+    }
+
+    #[test]
+    fn reflog_cursor_and_tags_only_report_events_after_baseline() {
+        fn git(dir: &Path, args: &[&str]) -> String {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(dir)
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(output.status.success(), "git {args:?} failed: {output:?}");
+            String::from_utf8_lossy(&output.stdout).trim().to_string()
+        }
+        let dir = std::env::temp_dir().join(format!(
+            "repomeow-pulse-markers-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        git(&dir, &["init"]);
+        git(&dir, &["config", "user.email", "pulse@example.com"]);
+        git(&dir, &["config", "user.name", "Pulse"]);
+        std::fs::write(dir.join("src/a.rs"), "one\ntwo\nthree\n").unwrap();
+        git(&dir, &["add", "src/a.rs"]);
+        git(&dir, &["commit", "-m", "initial commit"]);
+
+        let path_str = crate::path_util::to_forward_slash(&dir);
+        let baseline_tip = open_repo(&path_str)
+            .unwrap()
+            .unwrap()
+            .reflog("HEAD")
+            .ok()
+            .and_then(|reflog| reflog.get(0).map(|entry| reflog_entry_key(&entry)))
+            .unwrap_or_default();
+        assert_eq!(
+            collect_reflog_events(&path_str, &baseline_tip).1,
+            Vec::new(),
+            "baseline history must not be replayed"
+        );
+
+        git(
+            &dir,
+            &["commit", "--allow-empty", "-m", "empty marker commit"],
+        );
+        git(&dir, &["checkout", "-b", "feature/pulse-markers"]);
+        git(&dir, &["reset", "--hard", "HEAD~1"]);
+        git(&dir, &["tag", "v9.9.9"]);
+
+        let (next_tip, events) = collect_reflog_events(&path_str, &baseline_tip);
+        let kinds: Vec<CodePulseMarkerKind> = events.iter().map(|(_, kind, _, _)| *kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                CodePulseMarkerKind::Commit,
+                CodePulseMarkerKind::Branch,
+                CodePulseMarkerKind::Reset,
+            ]
+        );
+        assert_eq!(events[0].1, CodePulseMarkerKind::Commit);
+        assert_eq!(events[0].2, "empty marker commit");
+        assert!(events[1].2.ends_with("→ feature/pulse-markers"));
+        assert_eq!(events[2].2, "HEAD~1");
+        assert!(collect_reflog_events(&path_str, &next_tip).1.is_empty());
+        assert_eq!(
+            collect_tags(&path_str).get("v9.9.9").map(String::as_str),
+            Some(git(&dir, &["rev-parse", "refs/tags/v9.9.9"]).as_str())
+        );
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
