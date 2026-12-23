@@ -99,6 +99,11 @@ export function createShellSession(
   });
 }
 
+/** 修改会话展示名,重启后保留 */
+export function renameCommandSession(id: number, label: string): Promise<TerminalSessionInfo> {
+  return cmd<TerminalSessionInfo>("rename_command_session", { id, label });
+}
+
 /** 全部会话:运行中优先,其余按启动时间倒序 */
 export function listCommandSessions(): Promise<TerminalSessionInfo[]> {
   return cmd<TerminalSessionInfo[]>("list_command_sessions");

@@ -40,7 +40,17 @@ const pageActive = useProjectPageActive(),
   store = useTerminalStore(),
   creating = ref(false),
   /** Windows 下各 shell 的可用性(决定新建菜单项是否禁用);非 Windows 不显示类型选择 */
-  capabilities = ref<TerminalCapabilities | null>(null);
+  capabilities = ref<TerminalCapabilities | null>(null),
+  renamingId = ref<number | null>(null),
+  renameDraft = ref("");
+
+/** 编辑框挂载后自动聚焦并全选原名称 */
+const vFocus = {
+  mounted(el: HTMLInputElement) {
+    el.focus();
+    el.select();
+  },
+};
 
 onMounted(() => {
   void store.init();
@@ -129,6 +139,28 @@ function onTabReorder(sessions: TerminalSessionInfo[]) {
 }
 
 // ── 会话操作 ─────────────────────────────────────────────────────
+function startRename(session: TerminalSessionInfo) {
+  renamingId.value = session.id;
+  renameDraft.value = session.label;
+}
+
+async function finishRename(save: boolean) {
+  const id = renamingId.value;
+  if (id === null) {
+    return;
+  }
+  const label = renameDraft.value.trim(),
+    current = store.sessions.find((s) => s.id === id)?.label;
+  renamingId.value = null;
+  if (!save || !label || label === current) {
+    return;
+  }
+  try {
+    await store.rename(id, label);
+  } catch (e) {
+    toast.error(String(e));
+  }
+}
 
 async function createTerminal(shell?: TerminalKind) {
   if (creating.value) {
@@ -246,11 +278,27 @@ function selectTerminal(id: number) {
               :data-selection-active="active?.id === s.id"
               :class="active?.id === s.id && 'bg-accent text-foreground'"
               :data-tab-active="active?.id === s.id || undefined"
-              :title="`${s.command} · ${t(`terminal.status.${s.status}`)}`"
+              :title="`${s.command} · ${t(`terminal.status.${s.status}`)} · ${t('terminal.renameHint')}`"
               @click="selectTerminal(s.id)"
+              @dblclick.stop="startRename(s)"
             >
               <span class="h-1.5 w-1.5 shrink-0 rounded-full" :class="terminalStatusDotClass(s)" />
-              <span class="max-w-40 truncate">{{ s.label }}</span>
+              <input
+                v-if="renamingId === s.id"
+                v-focus
+                v-model="renameDraft"
+                type="text"
+                class="h-5 w-28 max-w-40 shrink rounded border border-input bg-background px-1 text-xs text-foreground outline-none focus:ring-1 focus:ring-ring"
+                :aria-label="t('terminal.rename')"
+                @click.stop
+                @dblclick.stop
+                @mousedown.stop
+                @pointerdown.stop
+                @keydown.enter.prevent="finishRename(true)"
+                @keydown.esc.prevent="finishRename(false)"
+                @blur="finishRename(true)"
+              />
+              <span v-else class="max-w-40 truncate">{{ s.label }}</span>
               <span
                 v-if="s.status === 'exited' && s.exit_code !== null && s.exit_code !== 0"
                 class="shrink-0 text-red-500"

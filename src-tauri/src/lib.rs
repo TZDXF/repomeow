@@ -374,6 +374,7 @@ pub fn run() {
             commands::hook::get_native_git_hooks,
             commands::terminal::run_command_session,
             commands::terminal::create_shell_session,
+            commands::terminal::rename_command_session,
             commands::terminal::list_command_sessions,
             commands::terminal::get_command_session_output,
             commands::terminal::stop_command_session,

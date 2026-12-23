@@ -2303,6 +2303,8 @@ export default {
     title: "Terminal",
     empty: "No terminal sessions",
     create: "New terminal",
+    rename: "Rename",
+    renameHint: "Double-click to rename",
     selectType: "Select terminal type",
     emptyHint: "Click + to create a terminal, or run a script or custom command to see its output",
     expand: "Expand terminal panel",

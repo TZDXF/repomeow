@@ -580,6 +580,20 @@ pub(crate) fn run_command_session_impl(
     }
     Ok(tab(entry))
 }
+/// 在同类型 Shell 名称后追加序号:已有 Shell 1 / Shell 2 时生成 Shell 3。
+fn next_numbered_label<'a>(labels: impl Iterator<Item = &'a str>, base: &str) -> String {
+    let prefix = format!("{base} ");
+    let max_number = labels.fold(0_u64, |max, label| {
+        let number = if label == base {
+            Some(0)
+        } else {
+            label.strip_prefix(&prefix).and_then(|rest| rest.parse::<u64>().ok())
+        };
+        number.map_or(max, |n| max.max(n))
+    });
+    format!("{base} {}", max_number + 1)
+}
+
 /// 在当前项目(或选中的 worktree)目录手动打开可输入命令的 shell 会话。
 /// shell 为前端显式选择的类型(cmd/powershell/gitbash),缺省按设置项;不可用时回退 cmd。
 #[tauri::command(async)]
@@ -599,9 +613,17 @@ pub fn create_shell_session(
         None => resolve_shell(&app),
     };
     #[cfg(windows)]
-    let label = shell_kind.label().to_string();
+    let base_label = shell_kind.label();
     #[cfg(not(windows))]
-    let label = "Shell".to_string();
+    let base_label = "Shell";
+    let existing = service::list(&manager.0, Some(project_id))?;
+    let label = next_numbered_label(
+        existing
+            .iter()
+            .filter(|entry| entry.kind == "shell")
+            .map(|entry| entry.label.as_str()),
+        base_label,
+    );
 
     let name = format!("shell-{}", crate::time_util::now_ts_nanos());
     let spec = ServiceSpec {
@@ -713,6 +735,17 @@ pub(crate) fn restart_command_session_impl(
     let _ = app;
     service::restart(&manager.0, id, "gui").map(tab)
 }
+
+/// 修改会话页签展示名(仅改 label,不影响命令与运行状态)。
+#[tauri::command]
+pub fn rename_command_session(
+    manager: State<'_, Arc<TerminalManager>>,
+    id: u64,
+    label: String,
+) -> AppResult<TerminalSessionInfo> {
+    service::rename(&manager.0, id, &label).map(tab)
+}
+
 /// PTY 输入统一换行:Enter、LF/CRLF 多行粘贴均映射为单个 CR。
 /// 焦点上报不是键盘输入,不应写进 ConPTY 被显示成字面字符。
 fn normalize_pty_input(data: &str) -> Option<String> {
@@ -773,6 +806,27 @@ mod tests {
     };
     /// 命令与常驻 Shell 均使用 PTY 子进程,共用等待退出与进程树管理逻辑。
     type SessionChild = Box<dyn portable_pty::Child + Send + Sync>;
+
+    #[test]
+    fn shell_labels_append_incrementing_suffix_per_shell_base() {
+        let labels = [
+            "Shell",
+            "Shell 1",
+            "Shell 2",
+            "PowerShell 8",
+            "Shell custom",
+            "Shell 2 copy",
+        ];
+        assert_eq!(next_numbered_label(labels.into_iter(), "Shell"), "Shell 3");
+        assert_eq!(
+            next_numbered_label([].into_iter(), "PowerShell"),
+            "PowerShell 1"
+        );
+        assert_eq!(
+            next_numbered_label(["Shell 7"].into_iter(), "Shell"),
+            "Shell 8"
+        );
+    }
 
     /// 一次拉起的全部句柄:子进程 + PTY 输出流 + 输入端 + PTY 主端
     struct Launched {

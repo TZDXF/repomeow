@@ -7,6 +7,7 @@ import {
   createShellSession,
   listCommandSessions,
   removeCommandSession,
+  renameCommandSession,
   restartCommandSession,
   runCommandSession,
   stopCommandSession,
@@ -118,7 +119,7 @@ export const useTerminalStore = defineStore("terminal", () => {
     if (idx >= 0) {
       sessions.value.splice(idx, 1, info);
     } else {
-      sessions.value.unshift(info);
+      sessions.value.push(info);
     }
   }
 
@@ -159,6 +160,17 @@ export const useTerminalStore = defineStore("terminal", () => {
     useWorkbenchStore().visit(project.id);
     activeId.value = info.id;
     open.value = true;
+  }
+
+  /** 修改会话展示名(原位更新,不改变页签顺序;期间被移除的会话不重新插入) */
+  async function rename(id: number, label: string) {
+    const info = await renameCommandSession(id, label),
+      idx = sessions.value.findIndex((s) => s.id === id);
+    if (idx >= 0) {
+      revision++;
+      sessions.value.splice(idx, 1, info);
+    }
+    return info;
   }
 
   /** 停止会话(整棵树);停止后刷新注册表 */
@@ -218,6 +230,7 @@ export const useTerminalStore = defineStore("terminal", () => {
     init,
     run,
     create,
+    rename,
     stop,
     restart,
     remove,

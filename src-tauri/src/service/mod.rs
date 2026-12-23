@@ -343,6 +343,24 @@ pub fn get(data_root: &Path, id: u64) -> AppResult<ServiceEntry> {
         .ok_or_else(|| not_found(id))
 }
 
+/// 修改会话展示名,不影响服务身份 name 与运行状态;重启后仍沿用该名称。
+pub fn rename(data_root: &Path, id: u64, label: &str) -> AppResult<ServiceEntry> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Err(AppError::coded(ErrorCode::ServiceNameRequired, ""));
+    }
+    registry::with_registry(data_root, |registry| {
+        registry.reconcile_all();
+        let key = registry.find_key_by_id(id).ok_or_else(|| not_found(id))?;
+        let entry = registry
+            .services
+            .get_mut(&key)
+            .ok_or_else(|| not_found(id))?;
+        entry.label = label.to_string();
+        Ok(entry.clone())
+    })
+}
+
 /// 按原命令/目录重启,id 不变;generation+1,输出重新计数,历史追加一条记录。
 pub fn restart(data_root: &Path, id: u64, source: &str) -> AppResult<ServiceEntry> {
     let (_, generation) = registry::with_registry(data_root, |registry| {

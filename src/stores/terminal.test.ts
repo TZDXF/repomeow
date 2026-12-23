@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   listCommandSessions: vi.fn(),
   runCommandSession: vi.fn(),
   createShellSession: vi.fn(),
+  renameCommandSession: vi.fn(),
   restartCommandSession: vi.fn(),
   runInTerminal: vi.fn(),
   cmd: vi.fn(async () => ({ at: Date.now(), count: 1 })),
@@ -25,6 +26,7 @@ vi.mock("@/lib/terminal", () => ({
   appendCapped: (prev: string, chunk: string) => prev + chunk,
   createShellSession: mocks.createShellSession,
   listCommandSessions: mocks.listCommandSessions,
+  renameCommandSession: mocks.renameCommandSession,
   removeCommandSession: vi.fn(),
   restartCommandSession: mocks.restartCommandSession,
   runCommandSession: mocks.runCommandSession,
@@ -189,6 +191,29 @@ describe("终端会话顺序", () => {
 
     expect(store.sessions.map((s) => s.id)).toEqual([1, 2, 3]);
     expect(store.sessions[1]?.status).toBe("exited");
+  });
+
+  it("新建会话追加到末尾,重命名原位更新展示名", async () => {
+    const first = { ...session, id: 1 },
+      second = { ...session, id: 2 };
+    mocks.listCommandSessions.mockResolvedValueOnce([first, second]);
+    const created = { ...session, id: 3, interactive: true, label: "PowerShell" };
+    mocks.createShellSession.mockResolvedValueOnce(created);
+    const store = useTerminalStore();
+    await store.init();
+
+    await store.create(project);
+
+    expect(store.sessions.map((s) => s.id)).toEqual([1, 2, 3]);
+    expect(store.activeId).toBe(3);
+
+    const renamed = { ...created, label: "构建终端" };
+    mocks.renameCommandSession.mockResolvedValueOnce(renamed);
+    await store.rename(3, "构建终端");
+
+    expect(mocks.renameCommandSession).toHaveBeenCalledExactlyOnceWith(3, "构建终端");
+    expect(store.sessions.map((s) => s.id)).toEqual([1, 2, 3]);
+    expect(store.sessions[2]?.label).toBe("构建终端");
   });
 });
 

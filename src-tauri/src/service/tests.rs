@@ -447,3 +447,20 @@ fn current_runner_uses_memory_for_output_input_and_resize() {
     assert!(!registry::log_file_path(&root, id).exists());
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn rename_updates_label_and_rejects_blank_label() {
+    let (root, project) = temp_dir("rename");
+    let mut spec = spec_for(&project, "shell-test", "Shell");
+    spec.label = "Shell".into();
+    let id = insert_entry(&root, &spec, ServiceStatus::Running, None);
+
+    let renamed = rename(&root, id, "  构建终端  ").unwrap();
+    assert_eq!(renamed.label, "构建终端");
+    assert_eq!(get(&root, id).unwrap().label, "构建终端");
+    assert_eq!(get(&root, id).unwrap().name, "shell-test");
+
+    assert!(rename(&root, id, "   ").is_err());
+    assert_eq!(get(&root, id).unwrap().label, "构建终端");
+    let _ = fs::remove_dir_all(root);
+}
