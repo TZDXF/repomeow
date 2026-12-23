@@ -613,6 +613,16 @@ body.tray-popup-window {
   app-region: no-drag;
 }
 
+/* ===== 拖拽占位克隆不吃指针事件(VueDraggable forceFallback)=====
+   Sortable 只给外层 fallback 设 pointer-events:none,而 ContextMenuTrigger 等浮层锚点
+   会在内层 div 上内联 pointer-events:auto(触屏悬停常驻规则也会写 auto),导致跟随鼠标的
+   克隆卡片在光标正下方被 elementFromPoint 命中,Sortable 把目标算成克隆自身而落回原位或末尾。
+   连同后代一起强制 pointer-events:none,放在 @layer 外并加 !important 压过内联样式。 */
+.sortable-fallback,
+.sortable-fallback * {
+  pointer-events: none !important;
+}
+
 /* ===== 触屏输入:悬停才出现的操作常驻 =====
    touch-input.ts 在手指/触笔操作期间给 <html> 加 data-pointer="touch"(鼠标真正移动才撤掉:
    触屏笔记本上鼠标与触摸并存;macOS 27 的触摸被模拟成鼠标事件,靠「按下位置不在鼠标指针处」识别)。触屏没有「悬停」,靠 group-hover 才浮现的操作要先点一下
