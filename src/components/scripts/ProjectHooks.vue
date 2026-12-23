@@ -5,13 +5,7 @@ import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, watch } fr
 import { useLocalStorage } from "@vueuse/core";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
-import {
-  Activity,
-  FolderGit2,
-  Layers,
-  ShieldAlert,
-  TriangleAlert,
-} from "@lucide/vue";
+import { Activity, FolderGit2, Layers, ShieldAlert, TriangleAlert } from "@lucide/vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import ScrollArea from "@/components/common/ScrollArea.vue";
