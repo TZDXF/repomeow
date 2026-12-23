@@ -136,6 +136,12 @@ function makeChartOption(
     },
     tooltip: {
       trigger: "axis",
+      // 原生窗口外的内容无法绘制，限制在图表可视区内避免被窗口边缘裁掉。
+      confine: true,
+      // 允许移入 tooltip 滚动查看超出最大高度的长 worktree 列表。
+      enterable: true,
+      extraCssText:
+        "max-width:calc(100vw - 32px);max-height:calc(100% - 8px);overflow:auto;box-sizing:border-box",
       axisPointer: { type: isSplit ? "line" : "cross", label: { show: false } },
       backgroundColor: resolveCssColor("--popover", "#ffffff"),
       borderColor,
@@ -156,7 +162,7 @@ function makeChartOption(
             rows = items
               .map((item) => {
                 const value = Array.isArray(item.value) ? Number(item.value[1]) : 0;
-                return `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px"><span>${item.marker ?? ""}${escapeHtml(item.seriesName ?? "")}</span><b>${signedLines(value)}</b></div>`;
+                return `<div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px"><span style="min-width:0;overflow-wrap:anywhere">${item.marker ?? ""}${escapeHtml(item.seriesName ?? "")}</span><b style="flex-shrink:0">${signedLines(value)}</b></div>`;
               })
               .join("");
           return `<div style="font-weight:600;margin-bottom:3px">${formatTimeWithSeconds(ts)}</div>${rows}`;
