@@ -816,8 +816,11 @@ pub async fn refresh_code_pulse(app: AppHandle, project_id: i64) -> AppResult<Co
 }
 
 /// 打开（或聚焦已有的）无边框代码心跳悬浮窗。
+///
+/// 必须是 async 命令:同步命令在主线程 WebView2 IPC 回调内同步 build(),
+/// 会与控制器初始化内部的消息泵冲突,导致 Chrome_WidgetWin 子窗口停在 0x0 不可见(白屏)。
 #[tauri::command]
-pub fn open_code_pulse_window(app: AppHandle, project_id: i64) -> AppResult<()> {
+pub async fn open_code_pulse_window(app: AppHandle, project_id: i64) -> AppResult<()> {
     let project = project_for(&app, project_id)?;
     let label = format!("code-pulse-{project_id}");
     if let Some(window) = app.get_webview_window(&label) {
