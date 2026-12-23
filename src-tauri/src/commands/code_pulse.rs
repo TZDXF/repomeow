@@ -798,23 +798,6 @@ pub fn unsubscribe_code_pulse(project_id: i64, subscriber: String) -> AppResult<
     Ok(())
 }
 
-#[tauri::command]
-pub async fn refresh_code_pulse(app: AppHandle, project_id: i64) -> AppResult<CodePulseSnapshot> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let session = sessions()
-            .lock()
-            .unwrap()
-            .get(&project_id)
-            .cloned()
-            .ok_or_else(|| AppError::coded(ErrorCode::ProjectNotFound, project_id.to_string()))?;
-        let snapshot = session.data.lock().unwrap().refresh();
-        emit_snapshot(&app, &snapshot);
-        Ok(snapshot)
-    })
-    .await
-    .map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?
-}
-
 /// 打开（或聚焦已有的）无边框代码心跳悬浮窗。
 ///
 /// 必须是 async 命令:同步命令在主线程 WebView2 IPC 回调内同步 build(),
@@ -837,8 +820,8 @@ pub async fn open_code_pulse_window(app: AppHandle, project_id: i64) -> AppResul
         WebviewUrl::App(format!("index.html#/code-pulse/{project_id}").into()),
     )
     .title(format!("RepoMeow · {} · 代码心跳", project.name))
-    .inner_size(760.0, 520.0)
-    .min_inner_size(460.0, 340.0)
+    .inner_size(520.0, 340.0)
+    .min_inner_size(280.0, 180.0)
     .decorations(false)
     .resizable(true)
     .maximizable(false)

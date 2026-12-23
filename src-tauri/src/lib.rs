@@ -398,7 +398,6 @@ pub fn run() {
             commands::files::read_project_readme,
             commands::code_pulse::subscribe_code_pulse,
             commands::code_pulse::unsubscribe_code_pulse,
-            commands::code_pulse::refresh_code_pulse,
             commands::code_pulse::open_code_pulse_window,
             commands::files::resolve_markdown_image,
             commands::files::watch_project_files,

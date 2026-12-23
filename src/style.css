@@ -776,20 +776,24 @@ body.code-pulse-window {
   background-image: none !important;
 }
 
-.code-pulse-macos {
-  --code-pulse-window-radius: 10px;
-}
-
-.code-pulse-windows {
-  --code-pulse-window-radius: 8px;
-}
-
-.code-pulse-linux {
-  --code-pulse-window-radius: 8px;
-}
-
+/* 外层与图表外框同心：图表外框内缩 = 外层 1px 描边 + 内容区 5px 内边距 = 6px，
+   内圆角半径 = 外圆角半径 - 内缩量，使内外圆角中心重合；不支持的引擎退回同心普通圆角。 */
 .code-pulse-shell {
-  border-radius: var(--code-pulse-window-radius, 8px);
-  /* macOS 新版 WebKit 支持连续曲率圆角；不支持时平滑退回 border-radius。 */
+  --code-pulse-window-radius: 18px;
+  --code-pulse-chart-inset: 6px;
+  border-radius: var(--code-pulse-window-radius);
+  corner-shape: squircle;
+}
+
+.code-pulse-body {
+  padding: calc(var(--code-pulse-chart-inset) - 1px);
+}
+
+.code-pulse-chart {
+  border-radius: calc(var(--code-pulse-window-radius) - var(--code-pulse-chart-inset));
+  corner-shape: squircle;
+}
+
+.code-pulse-toolbar {
   corner-shape: squircle;
 }

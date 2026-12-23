@@ -2236,7 +2236,6 @@ export default {
     start: "Start watching",
     resume: "Resume",
     starting: "Scanning…",
-    refresh: "Recalculate now",
     openWindow: "Float window",
     openWindowHint: "Open in a borderless always-on-top window",
     pinShort: "Pin",
@@ -2261,6 +2260,7 @@ export default {
       "Track source lines across all local worktree branches. Saving, deleting, or checking out code mints live red and green candles.",
     windowDragHint:
       "Drag any non-button area to move (mouse wheel zooms candles) · Drag bottom-right corner to resize",
+    dragWindow: "Drag the top edge or blank area of the hover toolbar to move",
     resizeWindow: "Resize window",
     loadingProject: "Loading project…",
     readmeTitle: "Project README",

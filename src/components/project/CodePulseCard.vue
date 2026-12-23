@@ -12,7 +12,6 @@ import {
   Pin,
   PinOff,
   Play,
-  RefreshCw,
   Square,
   X,
 } from "@lucide/vue";
@@ -42,6 +41,8 @@ const props = withDefaults(
   UP_COLOR = "#10b981",
   DOWN_COLOR = "#f43f5e",
   LINE_COLOR = "#6366f1",
+  MIN_WINDOW_WIDTH = 280,
+  MIN_WINDOW_HEIGHT = 180,
   SERIES_COLORS = [
     "#10b981",
     "#6366f1",
@@ -94,14 +95,12 @@ function resolveCssColor(name: string, fallback: string): string {
 }
 
 function abbrev(value: number): string {
-  const abs = Math.abs(value);
-  if (abs >= 10_000) {
-    return `${Math.round(value / 1000)}k`;
-  }
+  const rounded = Math.round(value),
+    abs = Math.abs(rounded);
   if (abs >= 1_000) {
-    return `${(value / 1000).toFixed(1)}k`;
+    return `${Math.round(rounded / 1000)}k`;
   }
-  return String(value);
+  return String(rounded);
 }
 
 function escapeHtml(value: string): string {
@@ -131,7 +130,7 @@ function makeChartOption(
     grid: {
       left: 6,
       right: 10,
-      top: isCompact ? 8 : 12,
+      top: isCompact ? 8 : 14,
       bottom: isCompact ? 4 : 22,
       containLabel: true,
     },
@@ -183,6 +182,7 @@ function makeChartOption(
     yAxis: {
       type: "value",
       scale: true,
+      minInterval: 1,
       axisLabel: {
         color: axisColor,
         formatter: (v: number) => `${v > 0 ? "+" : ""}${abbrev(v)}`,
@@ -330,19 +330,10 @@ async function toggleMonitoring() {
   await unsubscribeBackend();
 }
 
-async function refreshNow() {
-  if (!enabled.value || loading.value) {
-    return;
-  }
-  loading.value = true;
-  try {
-    snapshot.value = await cmd<CodePulseSnapshot>("refresh_code_pulse", {
-      projectId: props.project.id,
-    });
-  } catch (error) {
-    errorMessage.value = String(error instanceof Error ? error.message : error);
-  } finally {
-    loading.value = false;
+function onWindowFocus() {
+  // 已存在的悬浮窗再次从卡片打开并聚焦时，若此前监听失败则自动恢复。
+  if (props.standalone && !enabled.value && !loading.value) {
+    void startMonitoring();
   }
 }
 
@@ -365,17 +356,6 @@ async function toggleAlwaysOnTop() {
   }
 }
 
-function onWindowPointerDown(event: PointerEvent) {
-  if (!props.standalone || event.button !== 0 || resizing.value) {
-    return;
-  }
-  const target = event.target as HTMLElement | null;
-  if (target?.closest("button, input, select, a, [data-no-window-drag]")) {
-    return;
-  }
-  void getCurrentWindow().startDragging();
-}
-
 async function startResize(event: PointerEvent) {
   if (!props.standalone) {
     return;
@@ -393,8 +373,8 @@ async function startResize(event: PointerEvent) {
   const target = event.currentTarget as HTMLElement;
   target.setPointerCapture?.(event.pointerId);
   const onMove = (move: PointerEvent) => {
-    const width = Math.max(460, Math.round(startWidth + move.screenX - startX)),
-      height = Math.max(340, Math.round(startHeight + move.screenY - startY));
+    const width = Math.max(MIN_WINDOW_WIDTH, Math.round(startWidth + move.screenX - startX)),
+      height = Math.max(MIN_WINDOW_HEIGHT, Math.round(startHeight + move.screenY - startY));
     void win.setSize(new LogicalSize(width, height));
   };
   const onEnd = () => {
@@ -418,19 +398,22 @@ onMounted(async () => {
     }
     snapshot.value = payload;
   });
+  // 打开悬浮窗立即开始监听，不等待窗口置顶状态查询。
+  if (enabled.value) {
+    void startMonitoring();
+  }
   if (props.standalone) {
+    window.addEventListener("focus", onWindowFocus);
     try {
       alwaysOnTop.value = await getCurrentWindow().isAlwaysOnTop();
     } catch {
       // 保持默认置顶状态
     }
   }
-  if (enabled.value) {
-    void startMonitoring();
-  }
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("focus", onWindowFocus);
   disposed = true;
   subscriptionGeneration++;
   if (subscribed || enabled.value) {
@@ -444,18 +427,82 @@ onBeforeUnmount(() => {
   <section
     :class="
       standalone
-        ? 'code-pulse-shell relative flex h-full flex-col overflow-hidden border border-border/80 bg-background select-none'
+        ? 'code-pulse-shell group relative flex h-full flex-col overflow-hidden border border-border/80 bg-background select-none'
         : compact
           ? 'overflow-hidden rounded-xl border bg-card text-card-foreground shadow-sm'
           : 'overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-sm'
     "
-    @pointerdown="onWindowPointerDown"
   >
-    <header
-      class="flex items-center gap-2 border-b"
-      :class="[compact ? 'px-2.5 py-2' : 'px-3 py-2.5', standalone ? 'flex-nowrap' : 'flex-wrap']"
+    <div
+      v-if="standalone"
+      data-tauri-drag-region
+      class="app-drag-region absolute inset-x-0 top-0 z-20 flex h-2 items-center justify-center"
+      :title="t('codePulse.dragWindow')"
+      @dblclick.stop.prevent
     >
-      <div v-if="!standalone" class="flex min-w-0 items-center gap-2">
+      <span
+        class="pointer-events-none h-0.5 w-8 rounded-full bg-muted-foreground/40 opacity-0 transition-opacity group-hover:opacity-100"
+      />
+    </div>
+    <header
+      v-if="standalone"
+      data-tauri-drag-region="deep"
+      class="code-pulse-toolbar app-drag-region pointer-events-none absolute inset-x-2 top-2.5 z-30 flex items-center justify-between gap-2 rounded-[14px] border border-border/70 bg-background/90 px-2 py-1 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
+      @dblclick.stop.prevent
+    >
+      <div class="app-no-drag inline-flex shrink-0 rounded-lg bg-muted p-0.5">
+        <button
+          type="button"
+          class="rounded-md px-2 py-0.5 text-[11px] transition-colors"
+          :class="
+            mode === 'merged' ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground'
+          "
+          :aria-pressed="mode === 'merged'"
+          @click="mode = 'merged'"
+        >
+          {{ t("codePulse.modeMerged") }}
+        </button>
+        <button
+          type="button"
+          class="rounded-md px-2 py-0.5 text-[11px] transition-colors"
+          :class="
+            mode === 'split' ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground'
+          "
+          :aria-pressed="mode === 'split'"
+          @click="mode = 'split'"
+        >
+          {{ t("codePulse.modeSplit") }}
+        </button>
+      </div>
+      <div class="app-no-drag flex items-center gap-0.5">
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          class="size-7"
+          :class="alwaysOnTop ? 'text-primary hover:text-primary' : 'text-muted-foreground'"
+          :title="t('codePulse.alwaysOnTop')"
+          :aria-label="t('codePulse.alwaysOnTop')"
+          :aria-pressed="alwaysOnTop"
+          @click="toggleAlwaysOnTop"
+        >
+          <Pin v-if="alwaysOnTop" class="size-3.5" />
+          <PinOff v-else class="size-3.5" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          class="size-7 hover:bg-destructive/10 hover:text-destructive"
+          :title="t('common.close')"
+          :aria-label="t('common.close')"
+          @click="getCurrentWindow().close()"
+        >
+          <X class="size-4" />
+        </Button>
+      </div>
+    </header>
+
+    <header v-else class="flex flex-wrap items-center gap-2 border-b px-2.5 py-2">
+      <div class="flex min-w-0 items-center gap-2">
         <span
           class="relative flex shrink-0 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
           :class="compact ? 'size-6' : 'size-7'"
@@ -469,62 +516,10 @@ onBeforeUnmount(() => {
         <h2 class="truncate font-semibold" :class="compact ? 'text-xs' : 'text-sm'">
           {{ t("codePulse.title") }}
         </h2>
-        <span
-          v-if="snapshot"
-          class="text-xs font-semibold tabular-nums"
-          :class="
-            snapshot.netLines > 0
-              ? 'text-emerald-600 dark:text-emerald-400'
-              : snapshot.netLines < 0
-                ? 'text-rose-500'
-                : 'text-muted-foreground'
-          "
-        >
-          {{ signedLines(snapshot.netLines) }}
-        </span>
-      </div>
-
-      <div v-else class="inline-flex rounded-lg bg-muted p-0.5">
-        <button
-          type="button"
-          class="rounded-md px-2.5 py-1 text-xs transition-colors"
-          :class="
-            mode === 'merged' ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground'
-          "
-          :aria-pressed="mode === 'merged'"
-          @click="mode = 'merged'"
-        >
-          {{ t("codePulse.modeMerged") }}
-        </button>
-        <button
-          type="button"
-          class="rounded-md px-2.5 py-1 text-xs transition-colors"
-          :class="
-            mode === 'split' ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground'
-          "
-          :aria-pressed="mode === 'split'"
-          @click="mode = 'split'"
-        >
-          {{ t("codePulse.modeSplit") }}
-        </button>
       </div>
 
       <div class="ml-auto flex items-center gap-0.5">
-        <span
-          v-if="standalone && snapshot"
-          class="mr-1.5 text-xs font-semibold tabular-nums"
-          :class="
-            snapshot.netLines > 0
-              ? 'text-emerald-600 dark:text-emerald-400'
-              : snapshot.netLines < 0
-                ? 'text-rose-500'
-                : 'text-muted-foreground'
-          "
-        >
-          {{ signedLines(snapshot.netLines) }}
-        </span>
         <Button
-          v-if="!standalone"
           variant="ghost"
           size="icon-sm"
           :class="compact ? 'size-6' : 'size-8'"
@@ -537,19 +532,6 @@ onBeforeUnmount(() => {
           <Play v-else class="size-3.5" />
         </Button>
         <Button
-          v-if="!compact"
-          variant="ghost"
-          size="icon-sm"
-          class="size-8"
-          :disabled="!enabled || loading"
-          :title="t('codePulse.refresh')"
-          :aria-label="t('codePulse.refresh')"
-          @click="refreshNow"
-        >
-          <RefreshCw class="size-3.5" :class="loading ? 'animate-spin' : ''" />
-        </Button>
-        <Button
-          v-if="!standalone"
           variant="ghost"
           size="icon-sm"
           :class="compact ? 'size-6' : 'size-8'"
@@ -559,35 +541,13 @@ onBeforeUnmount(() => {
         >
           <PictureInPicture2 :class="compact ? 'size-3.5' : 'size-4'" />
         </Button>
-        <template v-if="standalone">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            class="size-8"
-            :class="alwaysOnTop ? 'text-primary hover:text-primary' : 'text-muted-foreground'"
-            :title="t('codePulse.alwaysOnTop')"
-            :aria-label="t('codePulse.alwaysOnTop')"
-            :aria-pressed="alwaysOnTop"
-            @click="toggleAlwaysOnTop"
-          >
-            <Pin v-if="alwaysOnTop" class="size-3.5" />
-            <PinOff v-else class="size-3.5" />
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            class="size-8 hover:bg-destructive/10 hover:text-destructive"
-            :title="t('common.close')"
-            :aria-label="t('common.close')"
-            @click="getCurrentWindow().close()"
-          >
-            <X class="size-4" />
-          </Button>
-        </template>
       </div>
     </header>
 
-    <div class="flex min-h-0 flex-1 flex-col gap-2" :class="compact ? 'p-2' : 'p-3'">
+    <div
+      class="flex min-h-0 flex-1 flex-col"
+      :class="standalone ? 'code-pulse-body gap-1' : compact ? 'gap-2 p-2' : 'gap-2 p-3'"
+    >
       <div
         v-if="errorMessage"
         class="rounded-lg bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
@@ -634,16 +594,17 @@ onBeforeUnmount(() => {
 
         <div
           v-if="displayedSeries.length"
-          class="relative flex flex-col rounded-xl border bg-background/60"
-          :class="
+          class="relative flex flex-col border bg-background/60"
+          :class="[
+            standalone ? 'code-pulse-chart' : 'rounded-xl',
             compact
               ? mode === 'split'
                 ? 'h-32 flex-none'
                 : 'h-28 flex-none'
               : standalone
-                ? 'min-h-[170px] flex-1'
-                : 'h-64 flex-none'
-          "
+                ? 'min-h-0 flex-1'
+                : 'h-64 flex-none',
+          ]"
         >
           <div class="min-h-0 flex-1">
             <EChart :option="chartOption" />
@@ -670,9 +631,9 @@ onBeforeUnmount(() => {
       <div
         v-else
         class="flex flex-1 flex-col items-center justify-center gap-2 rounded-xl border border-dashed"
-        :class="compact ? 'min-h-[120px]' : 'min-h-[240px]'"
+        :class="compact ? 'min-h-[120px]' : standalone ? 'min-h-0' : 'min-h-[240px]'"
       >
-        <Button v-if="!standalone" size="sm" :disabled="loading" @click="toggleMonitoring">
+        <Button size="sm" :disabled="loading" @click="toggleMonitoring">
           <Play class="size-3.5" />
           {{ loading ? t("codePulse.starting") : t("codePulse.start") }}
         </Button>
@@ -682,10 +643,9 @@ onBeforeUnmount(() => {
     <button
       v-if="standalone"
       type="button"
-      class="absolute right-0 bottom-0 z-20 size-5 cursor-nwse-resize text-muted-foreground/60 hover:text-primary"
+      class="app-no-drag absolute right-0 bottom-0 z-20 size-5 touch-none cursor-nwse-resize text-muted-foreground/60 hover:text-primary"
       :aria-label="t('codePulse.resizeWindow')"
       :title="t('codePulse.resizeWindow')"
-      data-no-window-drag
       @pointerdown="startResize"
     >
       <svg viewBox="0 0 20 20" class="size-full" aria-hidden="true">

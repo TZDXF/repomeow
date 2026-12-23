@@ -2133,7 +2133,6 @@ export default {
     start: "开启监听",
     resume: "继续监听",
     starting: "正在扫描…",
-    refresh: "立即重算",
     openWindow: "悬浮窗",
     openWindowHint: "在独立无边框置顶悬浮窗中查看",
     pinShort: "置顶",
@@ -2157,6 +2156,7 @@ export default {
     emptyDescription:
       "自动汇总本地所有 worktree 分支的代码行数。每次保存、删除或 checkout 产生的行数增减，都会实时生成一根红绿蜡烛。",
     windowDragHint: "按住界面任意非按钮区域拖拽移动（滚轮可缩放 K 线）· 右下角拖拽调整大小",
+    dragWindow: "按住顶部边缘或悬停工具栏空白处拖动窗口",
     resizeWindow: "调整窗口大小",
     loadingProject: "正在加载项目…",
     readmeTitle: "项目 README",
