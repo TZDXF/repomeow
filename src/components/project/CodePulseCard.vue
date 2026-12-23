@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { useLocalStorage } from "@vueuse/core";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { EChartsCoreOption } from "echarts/core";
@@ -40,7 +39,6 @@ const props = withDefaults(
   ),
   { t } = useI18n(),
   { themeStamp } = useChartTheme(),
-  savedEnabled = useLocalStorage<Record<string, boolean>>("repomeow.code-pulse-enabled", {}),
   UP_COLOR = "#10b981",
   DOWN_COLOR = "#f43f5e",
   LINE_COLOR = "#6366f1",
@@ -55,7 +53,7 @@ const props = withDefaults(
     "#84cc16",
   ];
 
-const enabled = ref(props.standalone || props.compact || !!savedEnabled.value[props.project.id]),
+const enabled = ref(props.standalone),
   snapshot = ref<CodePulseSnapshot | null>(null),
   loading = ref(false),
   errorMessage = ref(""),
@@ -282,12 +280,6 @@ function sameChartContent(a: CodePulseSnapshot, b: CodePulseSnapshot): boolean {
   );
 }
 
-function persistEnabled(value: boolean) {
-  if (props.standalone) {
-    return;
-  }
-  savedEnabled.value = { ...savedEnabled.value, [props.project.id]: value };
-}
 
 async function unsubscribeBackend() {
   try {
@@ -319,7 +311,6 @@ async function startMonitoring() {
     if (generation === subscriptionGeneration) {
       errorMessage.value = String(error instanceof Error ? error.message : error);
       enabled.value = false;
-      persistEnabled(false);
     }
   } finally {
     if (generation === subscriptionGeneration) {
@@ -330,7 +321,6 @@ async function startMonitoring() {
 
 async function toggleMonitoring() {
   enabled.value = !enabled.value;
-  persistEnabled(enabled.value);
   if (enabled.value) {
     await startMonitoring();
     return;
