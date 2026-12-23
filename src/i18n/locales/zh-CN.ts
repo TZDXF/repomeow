@@ -1823,6 +1823,24 @@ export default {
       descriptionPlaceholder: "命令用途说明",
       iconLabel: "图标(可选)",
       noIcon: "无图标",
+      hookEnv: {
+        title: "通过 Hook 触发时可用的上下文变量（点击展开）",
+        intro:
+          "此命令被 Hook 调用时会注入以下环境变量（直接手动运行时不注入）；点击变量名或示例可复制。",
+        copyHint: "点击复制",
+        examplesTitle: "命令正文引用示例（以分支为例）：",
+        vars: {
+          stage: "触发阶段名",
+          source: "触发来源（manual / automatic / cli）",
+          projectPath: "主项目根目录",
+          workDir: "本次事件工作目录（含 worktree）",
+          branch: "分支名",
+          oldHead: "触发前 HEAD",
+          newHead: "触发后 HEAD",
+          changedFiles: "变更文件列表（换行分隔）",
+          wikiPages: "更新的 Wiki 页面（换行分隔）",
+        },
+      },
       created: "命令已创建",
       updated: "命令已更新",
       deleted: "命令已删除",
@@ -2021,25 +2039,12 @@ export default {
     outputCopied: "输出已复制到剪贴板",
     native: {
       title: "原生 Git Hooks",
-      count: "已配置 {count}",
       readOnly: "只读",
-      defaultHooksPath: "默认目录（未自定义）",
-      overviewTitle: "常见 Hooks 状态总览",
-      configured: "已配置",
-      notConfigured: "未配置",
-      copyPath: "复制路径",
-      notGitRepo: "当前目录不是 Git 仓库，未检测到 Git Hooks 配置。",
-      description:
-        "查看仓库 Git 自身的 hooks 目录与 core.hooksPath 配置（.sample 示例文件不计入已启用）。",
-      hooksDir: "Hooks 目录",
-      copiedPath: "路径已复制",
-      coreHooksPathHint:
-        "检测到自定义 core.hooksPath。RepoMeow Hook 与该目录下的 Git 原生 hook 是两套独立机制，请确认没有重复触发同一任务。",
-      executable: "可执行",
+      overviewTitle: "已配置的 Hooks",
+      notGitRepo: "当前目录不是 Git 仓库。",
+      description: "仓库中已启用的 Git Hook 脚本（不含 .sample 示例）。",
       notExecutable: "不可执行",
-      empty: "该项目未配置自定义 Git hooks（Git 默认 sample 文件不算已启用）。",
-      distinctHint:
-        "RepoMeow Hook 由应用事件触发；而外部或应用内的 git pull / git commit 也会执行 Git 自身的 core.hooksPath 或 .git/hooks 脚本。请避免在两边重复配置同一脚本导致执行两次。",
+      empty: "暂未配置 Git Hook。",
     },
     stages: {
       code_update: {
@@ -2076,7 +2081,7 @@ export default {
         short: "新建或挂载 Worktree 成功后自动准备环境",
         tip1: "在应用内新建或挂载 Worktree 成功后触发。",
         tip2: "本阶段新建的 Hook 默认建议「工作目录 = 跟随 worktree」，便于直接在新建目录安装依赖或生成文件。",
-        tip3: "若切回「主项目工作区」，命令会在主工作区执行；模板变量 WORK_DIR 始终是本次解析后的工作目录。",
+        tip3: "若切回「主项目工作区」，命令会在主工作区执行；环境变量 REPOMEOW_WORK_DIR 始终是本次解析后的工作目录。",
       },
       wiki_update: {
         title: "Wiki 更新",
@@ -2084,7 +2089,7 @@ export default {
         tip1: "应用内或 CLI 增量更新 Wiki 且至少有 1 个页面实际更新后触发。",
         tip2: "无页面变化、更新被跳过或失败时不触发；CLI 触发经由桌面后台执行，按 manual 来源处理。",
         tip3: "可用来源过滤区分 manual 与 automatic，避免自动 Wiki 更新重复跑手动流程。",
-        tip4: "支持 WIKI_UPDATED_PAGES 模板变量获取本次更新页面。",
+        tip4: "可通过环境变量 REPOMEOW_WIKI_UPDATED_PAGES 获取本次更新页面（换行分隔）。",
       },
       report_after: {
         title: "报告生成后",

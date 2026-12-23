@@ -1911,6 +1911,24 @@ export default {
       descriptionPlaceholder: "What this command does",
       iconLabel: "Icon (optional)",
       noIcon: "No icon",
+      hookEnv: {
+        title: "Context variables available when triggered by a Hook (click to expand)",
+        intro:
+          "These environment variables are injected when a Hook runs this command (not when you run it manually). Click a variable name or example to copy it.",
+        copyHint: "Click to copy",
+        examplesTitle: "Shell examples (branch variable):",
+        vars: {
+          stage: "Trigger stage name",
+          source: "Trigger source (manual / automatic / cli)",
+          projectPath: "Main project root directory",
+          workDir: "Event working directory (including worktree)",
+          branch: "Branch name",
+          oldHead: "HEAD before the event",
+          newHead: "HEAD after the event",
+          changedFiles: "Changed files (newline-separated)",
+          wikiPages: "Updated Wiki pages (newline-separated)",
+        },
+      },
       created: "Command created.",
       updated: "Command updated.",
       deleted: "Command deleted.",
@@ -2123,26 +2141,12 @@ export default {
     outputCopied: "Output copied to clipboard",
     native: {
       title: "Native Git Hooks",
-      count: "{count} configured",
       readOnly: "Read-only",
-      defaultHooksPath: "Default directory (not customized)",
-      overviewTitle: "Common hook status overview",
-      configured: "Configured",
-      notConfigured: "Not configured",
-      copyPath: "Copy path",
-      notGitRepo: "This directory is not a Git repository; no Git Hooks setup was found.",
-      description:
-        "Inspect Git's own hooks directory and core.hooksPath (.sample examples are not counted as enabled).",
-      hooksDir: "Hooks directory",
-      copiedPath: "Path copied",
-      coreHooksPathHint:
-        "A custom core.hooksPath is configured. RepoMeow Hooks and Git native hooks are separate mechanisms; check that the same task is not run twice.",
-      executable: "Executable",
+      overviewTitle: "Configured hooks",
+      notGitRepo: "This directory is not a Git repository.",
+      description: "Enabled Git hook scripts in this repository (.sample files excluded).",
       notExecutable: "Not executable",
-      empty:
-        "This project has no custom Git hooks configured (default Git .sample files do not count).",
-      distinctHint:
-        "RepoMeow Hooks are driven by app events, while git pull / git commit also execute Git's own core.hooksPath or .git/hooks scripts. Avoid configuring the same script in both places.",
+      empty: "No Git hooks configured.",
     },
     stages: {
       code_update: {
@@ -2179,7 +2183,7 @@ export default {
         short: "Prepare environments after creating or attaching a worktree",
         tip1: "Runs after a Worktree is created or attached in the app.",
         tip2: "New hooks in this stage default to CWD mode Follow worktree so dependencies and files are prepared directly inside the new worktree.",
-        tip3: "Switch to Main project workspace to run in the main checkout instead. The WORK_DIR variable is the resolved working directory.",
+        tip3: "Switch to Main project workspace to run in the main checkout instead. The REPOMEOW_WORK_DIR environment variable is the resolved working directory.",
       },
       wiki_update: {
         title: "After Wiki update",
@@ -2187,7 +2191,7 @@ export default {
         tip1: "Runs after an in-app or CLI incremental Wiki update actually updates at least one page.",
         tip2: "Does not run when there are no page changes or the update is skipped. CLI triggers run via the desktop background process and count as manual source.",
         tip3: "Use the source filter to distinguish manual and automatic Wiki updates.",
-        tip4: "Use WIKI_UPDATED_PAGES to read the updated pages.",
+        tip4: "Use the REPOMEOW_WIKI_UPDATED_PAGES environment variable (newline-separated) to read the updated pages.",
       },
       report_after: {
         title: "After report",

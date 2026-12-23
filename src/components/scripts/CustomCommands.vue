@@ -16,6 +16,7 @@ import { DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/compon
 import { Input } from "@/components/ui/input";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import CommandEditor from "@/components/scripts/CommandEditor.vue";
+import CommandHookEnvHint from "@/components/scripts/CommandHookEnvHint.vue";
 import ScriptItem from "@/components/scripts/ScriptItem.vue";
 import { COMMAND_ICONS } from "@/lib/command-icons";
 import { cmd, onListen } from "@/lib/tauri";
@@ -261,6 +262,7 @@ onCliDataChanged(["script"], load);
             v-model="formCommand"
             :placeholder="t('scripts.custom.commandPlaceholder')"
           />
+          <CommandHookEnvHint />
         </div>
         <div class="flex flex-col gap-1.5">
           <label class="text-sm font-medium">{{ t("scripts.custom.descriptionLabel") }}</label>

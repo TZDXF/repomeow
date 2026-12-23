@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { VueDraggable } from "vue-draggable-plus";
 import { GripVertical, Plus, Search, SquareTerminal } from "@lucide/vue";
@@ -37,6 +37,55 @@ const props = withDefaults(
   }>(),
   { t } = useI18n(),
   query = ref("");
+
+// Sortable 的 fallbackTolerance 在真正触发 start 前不会禁用选择，需从按下可拖拽行起全局兜底。
+const DRAG_SELECTION_CLASS = "hook-command-library-dragging";
+let dragPointerActive = false;
+
+function preventDragSelection(event: Event) {
+  if (dragPointerActive) {
+    event.preventDefault();
+  }
+}
+
+function endDragSelectionGuard() {
+  if (!dragPointerActive) {
+    return;
+  }
+  dragPointerActive = false;
+  document.documentElement.classList.remove(DRAG_SELECTION_CLASS);
+  document.removeEventListener("selectstart", preventDragSelection, true);
+  window.removeEventListener("pointerup", endDragSelectionGuard, true);
+  window.removeEventListener("pointercancel", endDragSelectionGuard, true);
+  window.removeEventListener("mouseup", endDragSelectionGuard, true);
+  window.removeEventListener("touchend", endDragSelectionGuard, true);
+  window.removeEventListener("touchcancel", endDragSelectionGuard, true);
+  window.removeEventListener("blur", endDragSelectionGuard);
+}
+
+function onRowPointerDown(event: PointerEvent) {
+  if (props.disabled || props.adding || !props.draggable || event.button !== 0) {
+    return;
+  }
+  if (event.target instanceof Element && event.target.closest("button, a, input")) {
+    return;
+  }
+  window.getSelection()?.removeAllRanges();
+  if (dragPointerActive) {
+    return;
+  }
+  dragPointerActive = true;
+  document.documentElement.classList.add(DRAG_SELECTION_CLASS);
+  document.addEventListener("selectstart", preventDragSelection, true);
+  window.addEventListener("pointerup", endDragSelectionGuard, true);
+  window.addEventListener("pointercancel", endDragSelectionGuard, true);
+  window.addEventListener("mouseup", endDragSelectionGuard, true);
+  window.addEventListener("touchend", endDragSelectionGuard, true);
+  window.addEventListener("touchcancel", endDragSelectionGuard, true);
+  window.addEventListener("blur", endDragSelectionGuard);
+}
+
+onBeforeUnmount(endDragSelectionGuard);
 
 const filteredSections = computed(() => filterCommandSourceSections(props.sections, query.value)),
   totalCount = computed(() => props.sections.reduce((sum, section) => sum + section.count, 0));
@@ -102,6 +151,7 @@ function rowChoice(row: CommandSourceRow): string {
                   ? ''
                   : 'touch-none select-none cursor-grab active:cursor-grabbing'
               "
+              @pointerdown="onRowPointerDown"
             >
               <GripVertical
                 v-if="draggable"
@@ -151,3 +201,11 @@ function rowChoice(row: CommandSourceRow): string {
     </CardContent>
   </Card>
 </template>
+
+<style>
+html.hook-command-library-dragging,
+html.hook-command-library-dragging * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+}
+</style>

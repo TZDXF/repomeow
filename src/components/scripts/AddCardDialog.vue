@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import CommandEditor from "@/components/scripts/CommandEditor.vue";
+import CommandHookEnvHint from "@/components/scripts/CommandHookEnvHint.vue";
 import {
   buildCommandSourceSections,
   type CommandSourceRow,
@@ -163,6 +164,7 @@ async function create() {
               v-model="formCommand"
               :placeholder="t('scripts.custom.commandPlaceholder')"
             />
+            <CommandHookEnvHint />
           </div>
           <div class="flex flex-col gap-1.5">
             <label class="text-sm font-medium">{{ t("scripts.custom.descriptionLabel") }}</label>
