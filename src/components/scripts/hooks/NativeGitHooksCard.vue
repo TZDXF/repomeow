@@ -12,10 +12,12 @@ import { displayRelativeTo } from "@/lib/path";
 import { cmd } from "@/lib/tauri";
 import type { NativeGitHooksInfo } from "@/types";
 
-const props = defineProps<{ path: string }>();
+const props = withDefaults(defineProps<{ path: string; defaultOpen?: boolean }>(), {
+  defaultOpen: false,
+});
 const { t } = useI18n();
 
-const open = ref(false),
+const open = ref(props.defaultOpen),
   loading = ref(false),
   info = ref<NativeGitHooksInfo | null>(null),
   loadError = ref("");

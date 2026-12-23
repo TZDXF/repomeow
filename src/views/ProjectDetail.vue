@@ -675,7 +675,10 @@ async function saveDesc() {
           </header>
           <!-- clip-path 限制玻璃卡片的背景采样边界,避免下方终端输出变化在卡片下沿形成闪烁暗带。
                单纯 overflow 裁剪或 contain:paint 无法隔离 backdrop-filter 的背景采样。 -->
-          <ScrollArea v-if="project.path_exists" class="min-h-0 flex-1 [clip-path:inset(0)]">
+          <ScrollArea
+            v-if="project.path_exists && detailView !== 'hooks'"
+            class="min-h-0 flex-1 [clip-path:inset(0)]"
+          >
             <template v-if="detailView === 'overview'">
               <CommandCards
                 v-if="!showAll"
@@ -704,19 +707,20 @@ async function saveDesc() {
               </div>
             </template>
             <AiAssetsView v-else-if="detailView === 'ai'" :project="worktreeProject ?? project" />
-            <!-- Hook 配置属于项目主工作区:后端校验/解析/触发都按 projects.path;
-                 切到 worktree 时用主 project 展示并禁用编辑,避免选项来自 worktree 而后端校验主工作区。 -->
-            <ProjectHooks
-              v-else-if="detailView === 'hooks'"
-              :project="project"
-              :disabled="!!activeWorktreePath"
-            />
             <ProjectIntro
               v-else-if="detailView === 'intro'"
               :key="(worktreeProject ?? project).path"
               :project="worktreeProject ?? project"
             />
           </ScrollArea>
+          <!-- Hook 配置属于项目主工作区:后端校验/解析/触发都按 projects.path;
+               切到 worktree 时用主 project 展示并禁用编辑。页面自身固定高度,避免阶段与命令被纵向滚动拆散。 -->
+          <ProjectHooks
+            v-if="project.path_exists && detailView === 'hooks'"
+            class="min-h-0 flex-1"
+            :project="project"
+            :disabled="!!activeWorktreePath"
+          />
           <TerminalPanel
             ref="terminalPanel"
             v-if="project.path_exists && detailView !== 'intro'"

@@ -8,9 +8,7 @@ import { toast } from "vue-sonner";
 import {
   Activity,
   ArrowLeftRight,
-  GitBranch,
-  Layers,
-  ListChecks,
+  FolderGit2,
   ShieldAlert,
   Sparkles,
   TriangleAlert,
@@ -19,7 +17,13 @@ import type { UnlistenFn } from "@tauri-apps/api/event";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   HOOK_POST_STAGES,
   HOOK_PRE_STAGES,
@@ -27,7 +31,6 @@ import {
   buildHookCommandOptions,
   decodeHookChoice,
   hookNavigation,
-  isPreHookStage,
   latestRunForStage,
   latestRunsByHook,
 } from "@/lib/project-hooks";
@@ -370,14 +373,8 @@ const configOpen = ref(false),
   historyOpen = ref(false),
   historyInitialStage = ref<ProjectHookStage | "all">("all"),
   historyFocusHookId = ref<number | null>(null),
-  transferOpen = ref(false);
-
-function openCreate(kind: ProjectHookKind) {
-  editingHook.value = null;
-  configInitialKind.value = kind;
-  configInitialStage.value = activeStage.value;
-  configOpen.value = true;
-}
+  transferOpen = ref(false),
+  nativeOpen = ref(false);
 
 function openEdit(hook: ProjectHook) {
   editingHook.value = hook;
@@ -460,190 +457,185 @@ watch(
 </script>
 
 <template>
-  <div class="flex flex-col gap-4 px-4 pb-6 pt-3 sm:px-6">
+  <div class="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden px-4 pb-3 pt-2.5 sm:px-5">
+    <!-- 紧凑工具栏:不再用大块介绍卡片挤压下方工作区。 -->
     <div
-      class="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/20 px-3.5 py-3"
+      class="flex shrink-0 items-center justify-between gap-3 rounded-lg border bg-muted/20 px-3 py-2"
     >
-      <div class="flex min-w-0 items-start gap-2.5">
-        <div
-          class="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary"
-        >
-          <Sparkles class="size-4" />
-        </div>
-        <div class="min-w-0 space-y-0.5">
-          <h2 class="text-sm font-semibold">{{ t("hooks.title") }}</h2>
-          <p class="text-xs text-muted-foreground">{{ t("hooks.intro") }}</p>
-        </div>
+      <div class="flex min-w-0 flex-1 items-center gap-2">
+        <Sparkles class="size-4 shrink-0 text-primary" />
+        <h2 class="shrink-0 text-sm font-semibold">{{ t("hooks.title") }}</h2>
+        <Badge variant="secondary" class="shrink-0 text-[10px] font-normal">
+          {{ t("hooks.totalHooks", { count: hooks.length }) }}
+        </Badge>
+        <p class="min-w-0 truncate text-xs text-muted-foreground" :title="t('hooks.intro')">
+          {{ t("hooks.intro") }}
+        </p>
       </div>
-      <Button variant="outline" size="sm" @click="transferOpen = true">
-        <ArrowLeftRight class="size-3.5" />
-        {{ t("hooks.transferEntry") }}
-      </Button>
+      <div class="flex shrink-0 items-center gap-1.5">
+        <Button variant="outline" size="sm" @click="nativeOpen = true">
+          <FolderGit2 class="size-3.5" />
+          {{ t("hooks.native.title") }}
+        </Button>
+        <Button variant="outline" size="sm" @click="transferOpen = true">
+          <ArrowLeftRight class="size-3.5" />
+          {{ t("hooks.transferEntry") }}
+        </Button>
+      </div>
     </div>
 
     <div
       v-if="disabled"
-      class="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-700 dark:text-amber-400"
+      class="shrink-0 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-700 dark:text-amber-400"
+      :title="t('hooks.worktreeDisabledHint')"
     >
-      <TriangleAlert class="mt-0.5 size-3.5 shrink-0" />
-      <span>{{ t("hooks.worktreeDisabledHint") }}</span>
+      <div class="flex items-center gap-2">
+        <TriangleAlert class="size-3.5 shrink-0" />
+        <span class="line-clamp-1">{{ t("hooks.worktreeDisabledHint") }}</span>
+      </div>
     </div>
 
-    <div class="grid items-start gap-4 lg:grid-cols-[18.5rem_minmax(0,1fr)]">
-      <div class="flex flex-col gap-4">
-        <!-- 阶段选择器 -->
-        <Card class="gap-2 py-3">
-          <CardHeader class="px-3.5 pb-1">
-            <div class="flex items-center gap-2">
-              <Layers class="size-4 text-primary" />
-              <CardTitle class="text-sm">{{ t("hooks.stageListTitle") }}</CardTitle>
-              <Badge variant="secondary" class="ml-auto text-[10px] font-normal">
-                {{ t("hooks.totalHooks", { count: hooks.length }) }}
-              </Badge>
-            </div>
-          </CardHeader>
-          <CardContent class="space-y-3 px-3">
-            <div class="space-y-1">
-              <div
-                class="flex items-center gap-1.5 px-1.5 pb-1 text-[11px] font-medium text-muted-foreground"
-              >
-                <Activity class="size-3" />
-                {{ t("hooks.postGroup") }}
-              </div>
-              <button
-                v-for="stage in HOOK_POST_STAGES"
-                :key="stage"
-                type="button"
-                class="flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left text-xs transition-colors"
-                :class="
-                  activeStage === stage
-                    ? 'border-primary/40 bg-primary/10 text-foreground'
-                    : 'border-transparent hover:bg-muted/60'
-                "
-                @click="activeStage = stage"
-              >
-                <component
-                  :is="STAGE_ICONS[stage]"
-                  class="size-3.5 shrink-0 text-muted-foreground"
-                />
-                <span class="min-w-0 flex-1 truncate font-medium">{{
-                  t(`hooks.stages.${stage}.title`)
-                }}</span>
-                <span
-                  v-if="latestByStage.has(stage)"
-                  class="size-1.5 shrink-0 rounded-full"
-                  :class="stageDotClass(stage)"
-                />
-                <span
-                  class="text-[10px] text-muted-foreground"
-                  :title="t('hooks.enabledDisabledLegend')"
-                >
-                  {{ enabledCount(stage) }}/{{ stageHooks(stage).length - enabledCount(stage) }}
-                </span>
-                <Badge variant="outline" class="h-5 px-1.5 text-[10px] font-normal">{{
-                  stageHooks(stage).length
-                }}</Badge>
-              </button>
-            </div>
-
-            <div class="space-y-1 border-t pt-2.5">
-              <div
-                class="flex items-center gap-1.5 px-1.5 pb-1 text-[11px] font-medium text-amber-700 dark:text-amber-400"
-              >
-                <ShieldAlert class="size-3" />
-                <span>{{ t("hooks.preGroup") }}</span>
-                <span class="ml-auto text-[10px] font-normal">{{ t("hooks.preStopHint") }}</span>
-              </div>
-              <button
-                v-for="stage in HOOK_PRE_STAGES"
-                :key="stage"
-                type="button"
-                class="flex w-full items-center gap-2 rounded-md border px-2.5 py-2 text-left text-xs transition-colors"
-                :class="
-                  activeStage === stage
-                    ? 'border-amber-500/50 bg-amber-500/15 text-foreground'
-                    : 'border-transparent hover:bg-amber-500/8'
-                "
-                @click="activeStage = stage"
-              >
-                <component
-                  :is="STAGE_ICONS[stage]"
-                  class="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
-                />
-                <span class="min-w-0 flex-1 truncate font-medium">{{
-                  t(`hooks.stages.${stage}.title`)
-                }}</span>
-                <span
-                  v-if="latestByStage.has(stage)"
-                  class="size-1.5 shrink-0 rounded-full"
-                  :class="stageDotClass(stage)"
-                />
-                <span
-                  class="text-[10px] text-muted-foreground"
-                  :title="t('hooks.enabledDisabledLegend')"
-                >
-                  {{ enabledCount(stage) }}/{{ stageHooks(stage).length - enabledCount(stage) }}
-                </span>
-                <Badge variant="outline" class="h-5 px-1.5 text-[10px] font-normal">{{
-                  stageHooks(stage).length
-                }}</Badge>
-              </button>
-            </div>
-            <p class="px-1.5 text-[10px] text-muted-foreground">
-              {{ t("hooks.stageCountLegend") }}
-            </p>
-          </CardContent>
-        </Card>
-
-        <HookCommandLibrary
-          :options="options"
-          :options-ready="optionsReady"
-          :disabled="disabled"
-          :adding="adding"
-          @add-choice="(payload) => void addChoice(payload)"
-          @create-kind="openCreate"
-        />
-      </div>
-
-      <div class="flex min-w-0 flex-col gap-4">
-        <HookStagePanel
-          :key="`${project.id}:${activeStage}`"
-          :stage="activeStage"
-          :hooks="activeHooks"
-          :options="options"
-          :options-ready="optionsReady"
-          :latest-runs="latestByHook"
-          :disabled="disabled"
-          :adding="adding"
-          :saving-order="savingOrder"
-          :running-stage="runningStage"
-          @drop-choice="onDropChoice"
-          @reorder="(ids) => void persistOrder(ids)"
-          @run-hook="(hook) => void runNow(hook)"
-          @run-stage="void runNow()"
-          @open-history="openHistory"
-          @edit="openEdit"
-          @remove="pendingRemove = $event"
-          @toggle-enabled="(payload) => void toggleEnabled(payload)"
-        />
-
-        <div
-          class="flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-muted-foreground"
+    <!-- 阶段横向平铺:10 个阶段一次看清,不再把命令库推到首屏下方。 -->
+    <section class="shrink-0 space-y-1.5 rounded-lg border bg-card px-2.5 py-2">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span
+          class="flex w-20 shrink-0 items-center gap-1 truncate text-[11px] font-medium text-muted-foreground"
+          :title="t('hooks.postGroup')"
         >
-          <span class="flex items-center gap-1"
-            ><ListChecks class="size-3" />{{ t("hooks.generalTriggerHint") }}</span
-          >
+          <Activity class="size-3" />
+          {{ t("hooks.postGroup") }}
+        </span>
+        <button
+          v-for="stage in HOOK_POST_STAGES"
+          :key="stage"
+          type="button"
+          class="flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-left text-xs transition-colors"
+          :class="
+            activeStage === stage
+              ? 'border-primary/40 bg-primary/10 text-foreground shadow-xs'
+              : 'border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+          "
+          :aria-pressed="activeStage === stage"
+          @click="activeStage = stage"
+        >
+          <component
+            :is="STAGE_ICONS[stage]"
+            class="size-3.5 shrink-0"
+            :class="activeStage === stage ? 'text-primary' : 'text-muted-foreground'"
+          />
+          <span class="font-medium">{{ t(`hooks.stages.${stage}.title`) }}</span>
           <span
-            v-if="isPreHookStage(activeStage)"
-            class="flex items-center gap-1 text-amber-700 dark:text-amber-400"
+            v-if="latestByStage.has(stage)"
+            class="size-1.5 shrink-0 rounded-full"
+            :class="stageDotClass(stage)"
+          />
+          <span
+            class="text-[10px] text-muted-foreground"
+            :title="
+              t('hooks.enabledCount', {
+                enabled: enabledCount(stage),
+                total: stageHooks(stage).length,
+              })
+            "
           >
-            <GitBranch class="size-3" />{{ t("hooks.preOrderNote") }}
+            {{ enabledCount(stage) }}/{{ stageHooks(stage).length }}
           </span>
-        </div>
+        </button>
       </div>
+
+      <div class="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-1.5">
+        <span
+          class="flex w-20 shrink-0 items-center gap-1 truncate text-[11px] font-medium text-amber-700 dark:text-amber-400"
+          :title="t('hooks.preGroup')"
+        >
+          <ShieldAlert class="size-3" />
+          {{ t("hooks.preGroup") }}
+        </span>
+        <button
+          v-for="stage in HOOK_PRE_STAGES"
+          :key="stage"
+          type="button"
+          class="flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-left text-xs transition-colors"
+          :class="
+            activeStage === stage
+              ? 'border-amber-500/50 bg-amber-500/15 text-foreground shadow-xs'
+              : 'border-transparent text-muted-foreground hover:bg-amber-500/8 hover:text-foreground'
+          "
+          :aria-pressed="activeStage === stage"
+          @click="activeStage = stage"
+        >
+          <component
+            :is="STAGE_ICONS[stage]"
+            class="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+          />
+          <span class="font-medium">{{ t(`hooks.stages.${stage}.title`) }}</span>
+          <span
+            v-if="latestByStage.has(stage)"
+            class="size-1.5 shrink-0 rounded-full"
+            :class="stageDotClass(stage)"
+          />
+          <span
+            class="text-[10px] text-muted-foreground"
+            :title="
+              t('hooks.enabledCount', {
+                enabled: enabledCount(stage),
+                total: stageHooks(stage).length,
+              })
+            "
+          >
+            {{ enabledCount(stage) }}/{{ stageHooks(stage).length }}
+          </span>
+        </button>
+        <span class="ml-auto hidden text-[10px] text-muted-foreground 2xl:inline">
+          {{ t("hooks.preStopHint") }} · {{ t("hooks.preOrderNote") }}
+        </span>
+      </div>
+    </section>
+
+    <!-- 命令库与当前阶段详情并排同高,各自内部滚动。 -->
+    <div
+      class="grid min-h-0 flex-1 grid-cols-[minmax(14rem,18rem)_minmax(0,1fr)] gap-3 xl:grid-cols-[19rem_minmax(0,1fr)]"
+    >
+      <HookCommandLibrary
+        fill-height
+        :options="options"
+        :options-ready="optionsReady"
+        :disabled="disabled"
+        :adding="adding"
+        @add-choice="(payload) => void addChoice(payload)"
+      />
+
+      <HookStagePanel
+        :key="`${project.id}:${activeStage}`"
+        :stage="activeStage"
+        :hooks="activeHooks"
+        :options="options"
+        :options-ready="optionsReady"
+        :latest-runs="latestByHook"
+        :disabled="disabled"
+        :adding="adding"
+        :saving-order="savingOrder"
+        :running-stage="runningStage"
+        @drop-choice="onDropChoice"
+        @reorder="(ids) => void persistOrder(ids)"
+        @run-hook="(hook) => void runNow(hook)"
+        @run-stage="void runNow()"
+        @open-history="openHistory"
+        @edit="openEdit"
+        @remove="pendingRemove = $event"
+        @toggle-enabled="(payload) => void toggleEnabled(payload)"
+      />
     </div>
 
-    <NativeGitHooksCard :path="project.path" />
+    <Dialog v-model:open="nativeOpen">
+      <DialogContent class="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
+        <DialogHeader class="sr-only">
+          <DialogTitle>{{ t("hooks.native.title") }}</DialogTitle>
+          <DialogDescription>{{ t("hooks.native.description") }}</DialogDescription>
+        </DialogHeader>
+        <NativeGitHooksCard :path="project.path" default-open />
+      </DialogContent>
+    </Dialog>
 
     <HookConfigDialog
       v-model:open="configOpen"

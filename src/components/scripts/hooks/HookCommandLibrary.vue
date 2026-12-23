@@ -2,16 +2,7 @@
 import { computed, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { VueDraggable } from "vue-draggable-plus";
-import {
-  Bot,
-  Container,
-  GripVertical,
-  Plus,
-  Search,
-  SquareTerminal,
-  Terminal,
-  Webhook,
-} from "@lucide/vue";
+import { GripVertical, Plus, Search, SquareTerminal } from "@lucide/vue";
 import { DropdownMenuContent } from "@/components/common/project-floating-content";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import { Button } from "@/components/ui/button";
@@ -30,12 +21,12 @@ const props = withDefaults(
       optionsReady: boolean;
       disabled?: boolean;
       adding?: boolean;
+      fillHeight?: boolean;
     }>(),
-    { disabled: false, adding: false },
+    { disabled: false, adding: false, fillHeight: false },
   ),
   emit = defineEmits<{
     addChoice: [payload: { stage: ProjectHookStage; kind: ProjectHookKind; targetKey: string }];
-    createKind: [kind: ProjectHookKind];
   }>(),
   { t } = useI18n(),
   query = ref("");
@@ -67,37 +58,16 @@ function optionLabel(option: HookCommandOption): string {
     ? t("hooks.optionScriptDir", { name: option.label, dir: option.groupDir })
     : option.label;
 }
-
-const createActions = [
-  { kind: "inlineCommand", labelKey: "hooks.actions.inline", icon: Terminal },
-  { kind: "dockerCompose", labelKey: "hooks.actions.compose", icon: Container },
-  { kind: "webhook", labelKey: "hooks.actions.webhook", icon: Webhook },
-  { kind: "aiPrompt", labelKey: "hooks.actions.ai", icon: Bot },
-] as const;
 </script>
 
 <template>
-  <Card class="gap-3">
-    <CardHeader class="gap-2 pb-0">
+  <Card :class="fillHeight ? 'h-full min-h-0 gap-2.5 py-3.5' : 'gap-3'">
+    <CardHeader :class="fillHeight ? 'shrink-0 gap-2 px-3.5 pb-0' : 'gap-2 pb-0'">
       <div class="flex items-center gap-2">
         <SquareTerminal class="size-4 shrink-0 text-primary" />
         <CardTitle class="text-sm font-semibold">{{ t("hooks.availableCommands") }}</CardTitle>
       </div>
-      <div class="grid grid-cols-2 gap-1.5 pt-1">
-        <Button
-          v-for="action in createActions"
-          :key="action.kind"
-          variant="outline"
-          size="sm"
-          class="h-8 justify-start px-2 text-xs"
-          :disabled="disabled"
-          @click="emit('createKind', action.kind)"
-        >
-          <component :is="action.icon" class="size-3.5 shrink-0 text-primary" />
-          <span class="truncate">{{ t(action.labelKey) }}</span>
-        </Button>
-      </div>
-      <div class="relative mt-1">
+      <div class="relative">
         <Search
           class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
         />
@@ -109,8 +79,8 @@ const createActions = [
         />
       </div>
     </CardHeader>
-    <CardContent>
-      <ScrollArea v-if="options.length" class="max-h-[26rem]">
+    <CardContent :class="fillHeight ? 'flex min-h-0 flex-1 flex-col px-3.5' : 'px-4'">
+      <ScrollArea v-if="options.length" :class="fillHeight ? 'min-h-0 flex-1' : 'max-h-[26rem]'">
         <div class="flex flex-col gap-3 pr-1">
           <div v-if="customOptions.length" class="flex flex-col gap-1.5">
             <div class="px-1 text-[11px] font-medium text-muted-foreground">

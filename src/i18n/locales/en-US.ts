@@ -1950,8 +1950,8 @@ export default {
     deleted: "Hook deleted",
     empty: "No hooks in this stage",
     emptyDetail:
-      "Drag commands from the left, or use New action above for inline commands, Compose, Webhooks, and AI prompts.",
-    availableCommands: "Command library & actions",
+      'Drag a command from the library on the left, or click its "+" button to pick a stage.',
+    availableCommands: "Command library",
     searchPlaceholder: "Search command name, script, or directory…",
     noSearchResults: "No matching commands",
     dropZoneHint: "Drag commands from the left into any list position",
@@ -1963,7 +1963,7 @@ export default {
     edit: "Edit hook",
     missing: "Command missing (the script or custom command was removed or renamed)",
     noCommands:
-      "This project has no custom commands or NPM Scripts to drag yet. Use the action buttons above to create one.",
+      "This project has no custom commands or NPM Scripts to add yet. Add commands on the Run tab first.",
     groupCustom: "Custom commands",
     groupNpm: "NPM Scripts",
     optionCustom: "Custom · {name}",
@@ -1971,12 +1971,6 @@ export default {
     optionScriptDir: "Script · {name} ({dir})",
     deleteConfirmTitle: "Delete hook",
     deleteConfirm: 'Delete stage hook "{name}"? The underlying command itself is not deleted.',
-    actions: {
-      inline: "Inline command",
-      compose: "Compose",
-      webhook: "Webhook",
-      ai: "AI prompt",
-    },
     kindLabels: {
       packageScript: "NPM",
       customCommand: "Custom",
