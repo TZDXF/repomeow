@@ -43,9 +43,15 @@ fn editor_kind_deserialize() {
 
 #[test]
 fn deep_link_editor_urls_are_percent_encoded() {
+    // clean_str 在 Windows 下把分隔符归一为 `\`,非 Windows 保留 `/`
+    let expected_chatgpt = if cfg!(windows) {
+        "codex://threads/new?path=%5CUsers%5Cme%5Cmy%20repo"
+    } else {
+        "codex://threads/new?path=%2FUsers%2Fme%2Fmy%20repo"
+    };
     assert_eq!(
         deep_link_url(EditorKind::Chatgpt, "/Users/me/my repo").as_deref(),
-        Some("codex://threads/new?path=%2FUsers%2Fme%2Fmy%20repo")
+        Some(expected_chatgpt)
     );
     assert_eq!(
         deep_link_url(EditorKind::Zcode, r#"C:\work\项目 & 测试"#).as_deref(),
