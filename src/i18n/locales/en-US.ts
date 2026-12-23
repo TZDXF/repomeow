@@ -775,13 +775,13 @@ export default {
     },
     notify: {
       title: "Update notifications",
-      description: "Choose whether this project's changes are pushed to notification channels",
+      description: "Choose which updates to push",
       gitLabel: "Code update notification",
-      gitHint: "Push when update tracking pulls in new commits",
+      gitHint: "Push when new commits are pulled",
       wikiLabel: "Wiki update notification",
-      wikiHint: "Push when an automatic wiki incremental update finishes",
+      wikiHint: "Push when auto-update finishes",
       channelHint:
-        'These switches only control pushing; they do not affect auto-pull or automatic wiki updates. Configure channels under "Settings → Notification channels".',
+        'Does not affect auto-pull or wiki auto-update. Channels: "Settings → Notification channels".',
     },
   },
   gitFiles: {

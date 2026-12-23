@@ -728,13 +728,12 @@ export default {
     },
     notify: {
       title: "更新通知",
-      description: "控制该项目的变化是否推送到通知渠道",
+      description: "选择要推送的更新",
       gitLabel: "代码更新通知",
-      gitHint: "跟踪更新拉取到新提交时推送",
+      gitHint: "拉取到新提交时推送",
       wikiLabel: "Wiki 更新通知",
-      wikiHint: "Wiki 自动增量更新完成时推送",
-      channelHint:
-        "这两个开关只决定推送,不影响是否自动拉取或自动更新 Wiki;渠道本身在「设置 → 通知渠道」配置。",
+      wikiHint: "自动更新完成后推送",
+      channelHint: "不影响自动拉取与 Wiki 更新;渠道在「设置 → 通知渠道」配置。",
     },
   },
   gitFiles: {
