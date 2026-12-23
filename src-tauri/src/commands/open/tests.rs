@@ -27,16 +27,53 @@ fn settings_roundtrip() {
 #[test]
 fn editor_kind_deserialize() {
     // 枚举序列化 id 必须与登记表中的前端 id 一致
-    for (kind, id, _) in EDITOR_CLI_TABLE {
+    for (kind, id, _) in EDITOR_CLI_TABLE.iter().chain(DEEP_LINK_EDITOR_TABLE.iter()) {
         let json = format!("\"{id}\"");
         let parsed: EditorKind = serde_json::from_str(&json).unwrap();
         assert_eq!(&parsed, kind);
     }
     let kind: EditorKind = serde_json::from_str("\"explorer\"").unwrap();
     assert!(matches!(kind, EditorKind::Explorer));
+    let kind: EditorKind = serde_json::from_str("\"claude\"").unwrap();
+    assert!(matches!(kind, EditorKind::Claude));
     let kind: EditorKind = serde_json::from_str("\"terminal\"").unwrap();
     assert!(matches!(kind, EditorKind::Terminal));
     assert!(serde_json::from_str::<EditorKind>("\"word\"").is_err());
+}
+
+#[test]
+fn deep_link_editor_urls_are_percent_encoded() {
+    assert_eq!(
+        deep_link_url(EditorKind::Chatgpt, "/Users/me/my repo").as_deref(),
+        Some("codex://threads/new?path=%2FUsers%2Fme%2Fmy%20repo")
+    );
+    assert_eq!(
+        deep_link_url(EditorKind::Zcode, r#"C:\work\项目 & 测试"#).as_deref(),
+        Some(
+            "zcode://workspace/open?path=C%3A%5Cwork%5C%E9%A1%B9%E7%9B%AE%20%26%20%E6%B5%8B%E8%AF%95"
+        )
+    );
+    assert_eq!(deep_link_url(EditorKind::Vscode, "/tmp"), None);
+    assert_eq!(deep_link_editor_scheme(EditorKind::Chatgpt), Some("codex"));
+    assert_eq!(deep_link_editor_scheme(EditorKind::Zcode), Some("zcode"));
+    // 深链类应用不走 PATH CLI 表,避免 cli_command 被误当编辑器 CLI 拼接行号参数
+    assert_eq!(cli_command(EditorKind::Chatgpt), None);
+    assert_eq!(cli_command(EditorKind::Zcode), None);
+}
+
+#[test]
+fn exe_path_from_command_line_parses_variants() {
+    assert_eq!(
+        exe_path_from_command_line(r#""C:\Program Files\ZCode\ZCode.exe" --open-workspace "%1""#),
+        Some(std::path::PathBuf::from(
+            r"C:\Program Files\ZCode\ZCode.exe"
+        ))
+    );
+    assert_eq!(
+        exe_path_from_command_line(r#"C:\Tools\ChatGPT.EXE "%1""#),
+        Some(std::path::PathBuf::from(r"C:\Tools\ChatGPT.EXE"))
+    );
+    assert_eq!(exe_path_from_command_line("no-exe-here"), None);
 }
 
 #[test]
@@ -45,6 +82,9 @@ fn cli_command_lookup() {
     assert_eq!(cli_command(EditorKind::Sublime), Some("subl"));
     assert_eq!(cli_command(EditorKind::Rustrover), Some("rustrover"));
     assert_eq!(cli_command(EditorKind::Xcode), Some("xed"));
+    assert_eq!(cli_command(EditorKind::Kiro), Some("kiro"));
+    assert_eq!(cli_command(EditorKind::Devin), Some("devin-desktop"));
+    assert_eq!(cli_command(EditorKind::Claude), None);
     assert_eq!(cli_command(EditorKind::Explorer), None);
     assert_eq!(cli_command(EditorKind::Terminal), None);
 }
@@ -55,6 +95,14 @@ fn editor_open_args_line_syntax_per_kind() {
     assert_eq!(
         editor_open_args(EditorKind::Vscode, r"D:\p\f.ts", Some(12)),
         vec!["-g".to_string(), r"D:\p\f.ts:12".to_string()]
+    );
+    assert_eq!(
+        editor_open_args(EditorKind::Kiro, "/p/f.ts", Some(3)),
+        vec!["-g".to_string(), "/p/f.ts:3".to_string()]
+    );
+    assert_eq!(
+        editor_open_args(EditorKind::Devin, "/p/f.ts", Some(3)),
+        vec!["-g".to_string(), "/p/f.ts:3".to_string()]
     );
     assert_eq!(
         editor_open_args(EditorKind::Cursor, "/p/f.ts", Some(3)),
@@ -843,13 +891,52 @@ async fn legacy_editor_cache_is_invalidated_and_reprobed() {
     );
 }
 
+fn full_false_editor_map() -> HashMap<String, bool> {
+    let mut map = HashMap::new();
+    for (_, id, _) in EDITOR_CLI_TABLE.iter().chain(DEEP_LINK_EDITOR_TABLE.iter()) {
+        map.insert(id.to_string(), false);
+    }
+    map.insert("claude".to_string(), false);
+    map
+}
+
+#[tokio::test]
+async fn partial_editor_cache_is_reprobed_instead_of_reused() {
+    // 复刻真实事故:同版本号下早先只探测了部分 kind(只有 chatgpt/zcode,缺 kiro/devin/claude),
+    // 前端把缺键当可用导致未安装应用出现在列表里。缺键缓存必须触发重探并覆盖写回。
+    let conn = Connection::open_in_memory().unwrap();
+    db::init(&conn).unwrap();
+    let partial = r#"{"chatgpt":true,"zcode":true,"vscode":false}"#;
+    db::set_setting(&conn, EDITORS_SETTING_KEY, partial)
+        .unwrap();
+    let database = db::Db(std::sync::Mutex::new(conn));
+    let map = detect_editors_with(&database, || {
+        let mut m = full_false_editor_map();
+        m.insert("vscode".to_string(), true);
+        m
+    })
+    .await
+    .unwrap();
+    assert_eq!(map.get("vscode"), Some(&true));
+    assert_eq!(map.get("chatgpt"), Some(&false));
+    assert_eq!(map.get("kiro"), Some(&false));
+    assert_eq!(map.get("claude"), Some(&false));
+}
+
 #[tokio::test]
 async fn new_editor_cache_is_reused_without_reprobing() {
     let conn = Connection::open_in_memory().unwrap();
     db::init(&conn).unwrap();
-    db::set_setting(&conn, EDITORS_SETTING_KEY, r#"{"zed":true}"#).unwrap();
+    let mut full = full_false_editor_map();
+    full.insert("zed".to_string(), true);
+    db::set_setting(
+        &conn,
+        EDITORS_SETTING_KEY,
+        &serde_json::to_string(&full).unwrap(),
+    )
+    .unwrap();
     let database = db::Db(std::sync::Mutex::new(conn));
-    let map = detect_editors_with(&database, || panic!("命中新键缓存时不应再探测"))
+    let map = detect_editors_with(&database, || panic!("命中完整缓存时不应再探测"))
         .await
         .unwrap();
     assert_eq!(map.get("zed"), Some(&true));

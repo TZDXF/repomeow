@@ -27,7 +27,7 @@ const ICON_CACHE_SETTING_KEY: &str = "editor_icon_cache";
 const ICON_SIZE: u32 = 64;
 
 /// 全部可提取图标的打开方式(含 explorer / terminal)
-const ALL_KINDS: [EditorKind; 16] = [
+const ALL_KINDS: [EditorKind; 21] = [
     EditorKind::Explorer,
     EditorKind::Vscode,
     EditorKind::Cursor,
@@ -43,6 +43,11 @@ const ALL_KINDS: [EditorKind; 16] = [
     EditorKind::Clion,
     EditorKind::Rustrover,
     EditorKind::Xcode,
+    EditorKind::Chatgpt,
+    EditorKind::Zcode,
+    EditorKind::Kiro,
+    EditorKind::Devin,
+    EditorKind::Claude,
     EditorKind::Terminal,
 ];
 
@@ -175,10 +180,30 @@ fn resolve_icon_candidates(kind: EditorKind) -> Vec<PathBuf> {
             candidates.push(system_root().join("System32").join("cmd.exe"));
             candidates
         }
-        _ => open::cli_command(kind)
-            .and_then(resolve_exe_from_cli)
-            .into_iter()
-            .collect(),
+        _ => {
+            let from_cli = open::cli_command(kind)
+                .and_then(resolve_exe_from_cli)
+                .into_iter()
+                .collect::<Vec<_>>();
+            if !from_cli.is_empty() {
+                return from_cli;
+            }
+            // 深链类应用(如 ChatGPT / ZCode)没有 PATH CLI 时,从协议注册命令反查 exe 提取图标
+            if let Some(exe) = crate::commands::open::DEEP_LINK_EDITOR_TABLE
+                .iter()
+                .find(|(k, _, _)| *k == kind)
+                .and_then(|(_, _, scheme)| open::protocol_handler_exe_path(scheme))
+            {
+                return vec![exe];
+            }
+            if kind == EditorKind::Claude {
+                return open::claude_cli_path()
+                    .into_iter()
+                    .filter(|p| p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe")))
+                    .collect();
+            }
+            Vec::new()
+        }
     }
 }
 
@@ -203,12 +228,12 @@ fn resolve_icon_candidates(kind: EditorKind) -> Vec<PathBuf> {
         if let Some(bundle) = bundle_from_cli(cli) {
             candidates.extend(icns_in_bundle(&bundle));
         }
-        // 兜底:按应用目录枚举找 bundle(与「打开方式探测」共用同一份目录清单/匹配规则,
-        // 覆盖 Toolbox 命名如 "IntelliJ IDEA Ultimate.app" 与只装了 .app 的编辑器)
-        if candidates.is_empty() {
-            if let Some(bundle) = open::macos_app_bundle(kind) {
-                candidates.extend(icns_in_bundle(&bundle));
-            }
+    }
+    // 兜底:按应用目录枚举找 bundle(与「打开方式探测」共用同一份目录清单/匹配规则,
+    // 覆盖 Toolbox 命名如 "IntelliJ IDEA Ultimate.app"、深链类无 CLI 应用与只装了 .app 的编辑器)
+    if candidates.is_empty() {
+        if let Some(bundle) = open::macos_app_bundle(kind) {
+            candidates.extend(icns_in_bundle(&bundle));
         }
     }
     candidates
@@ -533,6 +558,26 @@ mod tests {
             let json = serde_json::to_string(&kind).unwrap();
             assert_eq!(json, format!("\"{}\"", kind_id(kind)));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exe_path_from_command_line_parses_quoted_and_bare() {
+        assert_eq!(
+            exe_path_from_command_line(
+                r#""C:\Program Files\ZCode\ZCode.exe" --open-workspace "%1""#
+            ),
+            Some(PathBuf::from(r"C:\Program Files\ZCode\ZCode.exe"))
+        );
+        assert_eq!(
+            exe_path_from_command_line(
+                r#"C:\Users\me\AppData\Local\Programs\ChatGPT\ChatGPT.exe "%1""#
+            ),
+            Some(PathBuf::from(
+                r"C:\Users\me\AppData\Local\Programs\ChatGPT\ChatGPT.exe"
+            ))
+        );
+        assert_eq!(exe_path_from_command_line("notepad"), None);
     }
 
     #[test]

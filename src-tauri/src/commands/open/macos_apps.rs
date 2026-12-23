@@ -136,6 +136,11 @@ pub fn app_name_candidates(kind: EditorKind) -> &'static [&'static str] {
         EditorKind::Clion => &["clion.app"],
         EditorKind::Rustrover => &["rustrover.app"],
         EditorKind::Xcode => &["xcode.app"],
+        EditorKind::Chatgpt => &["chatgpt.app", "codex.app"],
+        EditorKind::Zcode => &["zcode.app"],
+        EditorKind::Kiro => &["kiro.app"],
+        EditorKind::Devin => &["devin.app", "devin desktop.app"],
+        EditorKind::Claude => &["claude.app"],
         _ => &[],
     }
 }
@@ -228,6 +233,11 @@ pub fn display_names(kind: EditorKind) -> &'static [&'static str] {
         EditorKind::Clion => &["CLion"],
         EditorKind::Rustrover => &["RustRover"],
         EditorKind::Xcode => &["Xcode"],
+        EditorKind::Chatgpt => &["ChatGPT", "Codex"],
+        EditorKind::Zcode => &["ZCode"],
+        EditorKind::Kiro => &["Kiro"],
+        EditorKind::Devin => &["Devin", "Devin Desktop"],
+        EditorKind::Claude => &["Claude"],
         _ => &[],
     }
 }

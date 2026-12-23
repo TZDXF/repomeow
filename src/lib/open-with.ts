@@ -1,12 +1,17 @@
 import type { Component } from "vue";
 import {
+  Blocks,
+  Bot,
+  Brain,
   Braces,
+  Command,
   Code,
   CodeXml,
   Coffee,
   Cog,
   Cpu,
   FolderOpen,
+  Ghost,
   Globe,
   Rocket,
   Sparkles,
@@ -80,6 +85,46 @@ export const OPEN_WITH_OPTIONS: readonly BuiltInOpenWithOption[] = [
     icon: Sparkles,
     labelKey: "openWith.trae",
     descKey: "openWith.openInTrae",
+    custom: false,
+  },
+  {
+    id: "chatgpt",
+    kind: "chatgpt",
+    icon: Bot,
+    labelKey: "openWith.chatgpt",
+    descKey: "openWith.openInChatgpt",
+    custom: false,
+  },
+  {
+    id: "zcode",
+    kind: "zcode",
+    icon: Blocks,
+    labelKey: "openWith.zcode",
+    descKey: "openWith.openInZcode",
+    custom: false,
+  },
+  {
+    id: "kiro",
+    kind: "kiro",
+    icon: Ghost,
+    labelKey: "openWith.kiro",
+    descKey: "openWith.openInKiro",
+    custom: false,
+  },
+  {
+    id: "devin",
+    kind: "devin",
+    icon: Command,
+    labelKey: "openWith.devin",
+    descKey: "openWith.openInDevin",
+    custom: false,
+  },
+  {
+    id: "claude",
+    kind: "claude",
+    icon: Brain,
+    labelKey: "openWith.claude",
+    descKey: "openWith.openInClaude",
     custom: false,
   },
   {
@@ -305,8 +350,10 @@ export function openLocalPath(path: string): Promise<void> {
 const ALWAYS_AVAILABLE: ReadonlySet<EditorKind> = new Set(["explorer", "terminal"]);
 
 /**
- * 某内置打开方式是否不可用(命令不在 PATH)。自定义命令由用户负责可执行性,始终展示。
- * 探测结果缺失或不含该 kind 时视为可用,避免偶发探测失败导致永久误禁用。
+ * 某内置打开方式是否不可用(未确认已安装)。自定义命令由用户负责可执行性,始终展示;
+ * explorer / terminal 为平台固有能力,同样始终展示。
+ * 其余内置项只有探测结果明确为 true 才展示:探测中(null)、部分/旧缓存缺键(undefined)、
+ * 明确未安装(false)或探测失败(空表)一律不展示,保证列表只出现已安装的应用。
  */
 export function isEditorUnavailable(
   option: OpenWithOption | EditorKind,
@@ -316,8 +363,8 @@ export function isEditorUnavailable(
     return false;
   }
   const kind = typeof option === "string" ? option : option.kind;
-  if (ALWAYS_AVAILABLE.has(kind) || availability === null) {
+  if (ALWAYS_AVAILABLE.has(kind)) {
     return false;
   }
-  return availability[kind] === false;
+  return availability?.[kind] !== true;
 }

@@ -978,6 +978,11 @@ pub enum EditorKind {
     Clion,
     Rustrover,
     Xcode,
+    Chatgpt,
+    Zcode,
+    Kiro,
+    Devin,
+    Claude,
     Terminal,
 }
 

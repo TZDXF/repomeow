@@ -4,11 +4,13 @@ import zhCN from "@/i18n/locales/zh-CN";
 import enUS from "@/i18n/locales/en-US";
 import {
   getEditorIcons,
+  isEditorUnavailable,
   OPEN_WITH_OPTIONS,
   openWithDescKey,
   openWithLabelKey,
   sortOpenWithOptions,
 } from "./open-with";
+import type { OpenWithOption } from "./open-with";
 
 /** 按 openWith 词条表取文案(与界面 t(key) 等价,避免起整套 vue-i18n) */
 const openWithMessages = zhCN.openWith as Record<string, unknown>,
@@ -54,6 +56,37 @@ describe("打开方式默认顺序", () => {
     expect(order).toEqual(OPEN_WITH_OPTIONS.map((option) => option.id));
     expect(order).toContain("explorer");
     expect(order).toContain("vscode");
+  });
+});
+
+describe("打开方式只展示已安装的应用", () => {
+  const vscode = OPEN_WITH_OPTIONS.find((o) => o.kind === "vscode")!,
+    kiro = OPEN_WITH_OPTIONS.find((o) => o.kind === "kiro")!,
+    chatgpt = OPEN_WITH_OPTIONS.find((o) => o.kind === "chatgpt")!,
+    custom: OpenWithOption = {
+      id: "custom:c1",
+      name: "自定义",
+      command: "my-app",
+      icon: explorerOption.icon,
+      custom: true,
+    };
+
+  it("探测未完成(null)、空表({})时不展示任何未确认安装的编辑器", () => {
+    expect(isEditorUnavailable(vscode, null)).toBe(true);
+    expect(isEditorUnavailable(kiro, null)).toBe(true);
+    expect(isEditorUnavailable(vscode, {})).toBe(true);
+    // 平台固有能力与自定义命令不受探测影响
+    expect(isEditorUnavailable(explorerOption, null)).toBe(false);
+    expect(isEditorUnavailable("terminal", null)).toBe(false);
+    expect(isEditorUnavailable(custom, null)).toBe(false);
+  });
+
+  it("部分结果缺键视为未安装,只有明确 true 的项才展示", () => {
+    const partial = { vscode: true };
+    expect(isEditorUnavailable(vscode, partial)).toBe(false);
+    expect(isEditorUnavailable(kiro, partial)).toBe(true);
+    expect(isEditorUnavailable(chatgpt, partial)).toBe(true);
+    expect(isEditorUnavailable(chatgpt, { chatgpt: false })).toBe(true);
   });
 });
 

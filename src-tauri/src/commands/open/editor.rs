@@ -115,6 +115,10 @@ pub fn open_with(app: AppHandle, path: String, kind: EditorKind) -> AppResult<()
     match kind {
         EditorKind::Explorer => open_explorer(&path),
         EditorKind::Terminal => spawn_terminal(&app, &path, "Terminal", None, resolve_shell(&app)),
+        EditorKind::Chatgpt | EditorKind::Zcode => {
+            open_deep_link_editor(kind, &path).ok_or_else(|| deep_link_unknown_error(kind))?
+        }
+        EditorKind::Claude => open_claude_desktop(&path),
         other => match open_in_kind(other, &path, None) {
             Some(result) => result,
             None => Err(AppError::coded(
@@ -155,6 +159,11 @@ pub fn open_in_editor(
             };
             spawn_terminal(&app, dir, "Terminal", None, resolve_shell(&app))
         }
+        EditorKind::Chatgpt | EditorKind::Zcode => {
+            let dir = workspace_dir_for_gui(p, &path);
+            open_deep_link_editor(kind, dir).ok_or_else(|| deep_link_unknown_error(kind))?
+        }
+        EditorKind::Claude => open_claude_desktop(&path),
         other => match open_in_kind(other, &path, line) {
             Some(result) => result,
             None => Err(AppError::coded(
@@ -175,7 +184,9 @@ pub(super) fn editor_open_args(kind: EditorKind, path: &str, line: Option<u32>) 
             | EditorKind::Cursor
             | EditorKind::Windsurf
             | EditorKind::Trae
-            | EditorKind::Vscodium => vec!["-g".into(), format!("{path}:{n}")],
+            | EditorKind::Vscodium
+            | EditorKind::Kiro
+            | EditorKind::Devin => vec!["-g".into(), format!("{path}:{n}")],
             EditorKind::Zed | EditorKind::Sublime => vec![format!("{path}:{n}")],
             _ => vec!["--line".into(), n.to_string(), path.into()],
         },
@@ -235,6 +246,18 @@ pub(super) fn detect_editors_macos(env_app_dirs: Option<&str>) -> HashMap<String
             };
         map.insert(id.to_string(), found);
     }
+    for (kind, id, _) in DEEP_LINK_EDITOR_TABLE {
+        let found = if macos_apps::bundle_for_kind(*kind, &bundles).is_some() {
+            true
+        } else if let Some(bundle) = applescript_app_bundle(*kind) {
+            bundles = macos_apps::merge_bundles(&bundles, vec![bundle]);
+            true
+        } else {
+            false
+        };
+        map.insert(id.to_string(), found);
+    }
+    map.insert("claude".to_string(), claude_cli_path().is_some());
     map
 }
 
@@ -288,8 +311,51 @@ fn open_via_bundle(bundle: &std::path::Path, path: &str) -> AppResult<()> {
 /// macOS:CLI 在 PATH 上时走 CLI;否则按应用目录里的 bundle 打开
 /// (行号语法只对 CLI 成立,此时退化为仅打开文件)。
 /// 返回 None 表示该 kind 没有任何 CLI 登记(调用方报「未知的打开方式」)。
+fn deep_link_unknown_error(kind: EditorKind) -> AppError {
+    AppError::coded(ErrorCode::OpenMethodUnknown, format!("{kind:?}"))
+}
+
+/// 深链 / 桌面 GUI 打开方式只接工作区目录:传文件路径时取其所在目录。
+fn workspace_dir_for_gui<'a>(p: &'a std::path::Path, raw: &'a str) -> &'a str {
+    if p.is_dir() {
+        raw
+    } else {
+        p.parent().and_then(|d| d.to_str()).unwrap_or(raw)
+    }
+}
+
+/// 用 Claude Code CLI 的 `--desktop` 在 Claude Desktop GUI 中打开当前目录。
+/// 官方约定:只传 `--desktop`(不带 prompt 与位置参数),目标目录通过子进程 cwd 传入,
+/// 交给 Claude Desktop 后 CLI 进程自行退出。不支持行号定位,文件路径落到所在目录。
+fn open_claude_desktop(path: &str) -> AppResult<()> {
+    let dir = std::path::Path::new(path);
+    let dir = workspace_dir_for_gui(dir, path);
+    let exe = claude_cli_path()
+        .ok_or_else(|| AppError::coded(ErrorCode::OpenMethodUnknown, "claude".to_string()))?;
+    let mut cmd = hidden(Command::new(exe));
+    cmd.arg("--desktop")
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    crate::commands::toolchain::apply_child_path(&mut cmd);
+    cmd.spawn()?;
+    Ok(())
+}
+
+fn open_deep_link_editor(kind: EditorKind, path: &str) -> Option<AppResult<()>> {
+    let url = deep_link_url(kind, path)?;
+    Some(open_deep_link_url(&url))
+}
+
 #[cfg(target_os = "macos")]
 fn open_in_kind(kind: EditorKind, path: &str, line: Option<u32>) -> Option<AppResult<()>> {
+    if kind == EditorKind::Claude {
+        return Some(open_claude_desktop(path));
+    }
+    if deep_link_editor_scheme(kind).is_some() {
+        return open_deep_link_editor(kind, path);
+    }
     if let Some(cli) = cli_command(kind) {
         if command_on_path(cli) {
             return Some(open_editor_cli(kind, cli, path, line));
@@ -307,6 +373,12 @@ fn open_in_kind(kind: EditorKind, path: &str, line: Option<u32>) -> Option<AppRe
 /// 非 macOS:行为与修复前完全一致 —— 只用 CLI 直接 spawn,不探测应用目录。
 #[cfg(not(target_os = "macos"))]
 fn open_in_kind(kind: EditorKind, path: &str, line: Option<u32>) -> Option<AppResult<()>> {
+    if kind == EditorKind::Claude {
+        return Some(open_claude_desktop(path));
+    }
+    if deep_link_editor_scheme(kind).is_some() {
+        return open_deep_link_editor(kind, path);
+    }
     cli_command(kind).map(|cli| open_editor_cli(kind, cli, path, line))
 }
 
@@ -347,6 +419,18 @@ fn applescript_app_bundle(kind: EditorKind) -> Option<std::path::PathBuf> {
     })
 }
 
+/// 缓存完整性校验:当前所有内置非平台固有 kind 的键都必须存在。
+/// 即使缓存键版本号相同(如开发期同版本连续加了新 kind),缺键的部分缓存
+/// 也不能直接用——前端对缺失键无法区分「未安装」与「未探测」。
+fn editor_availability_keys_complete(map: &HashMap<String, bool>) -> bool {
+    EDITOR_CLI_TABLE
+        .iter()
+        .map(|(_, id, _)| *id)
+        .chain(DEEP_LINK_EDITOR_TABLE.iter().map(|(_, id, _)| *id))
+        .chain(std::iter::once("claude"))
+        .all(|id| map.contains_key(id))
+}
+
 /// 探测所有命令类编辑器的可用性,结果以 JSON 缓存进 settings(仅首次真实探测)。
 /// macOS 走 `detect_editors_macos`(应用目录优先);其他平台沿用纯 PATH 探测。
 #[tauri::command]
@@ -368,7 +452,9 @@ pub(super) async fn detect_editors_with(
         }
         if let Some(cached) = db::get_setting(&conn, EDITORS_SETTING_KEY)? {
             if let Ok(map) = serde_json::from_str::<HashMap<String, bool>>(&cached) {
-                return Ok(map);
+                if editor_availability_keys_complete(&map) {
+                    return Ok(map);
+                }
             }
         }
     }
@@ -388,9 +474,89 @@ fn real_editor_probe() -> HashMap<String, bool> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        EDITOR_CLI_TABLE
+        let mut map: HashMap<String, bool> = EDITOR_CLI_TABLE
             .iter()
             .map(|(_, id, cli)| (id.to_string(), command_on_path(cli)))
-            .collect()
+            .collect();
+        for (kind, id, scheme) in DEEP_LINK_EDITOR_TABLE {
+            let found = url_scheme_handler_registered(scheme)
+                || cli_command(*kind).is_some_and(command_on_path);
+            map.insert(id.to_string(), found);
+        }
+        map.insert("claude".to_string(), claude_cli_path().is_some());
+        map
     }
+}
+
+/// 深链打开方式在本机是否可用:Windows 查 URL 协议注册的打开命令键;
+/// Linux 查 xdg-mime 是否有关联 handler。Windows 不依赖 exe 固定安装路径,
+/// 也不启动 GUI 进程(与 cli_command 的 where/which 探测同样零副作用)。
+#[cfg(windows)]
+fn url_scheme_handler_registered(scheme: &str) -> bool {
+    ["HKCU\\Software\\Classes", "HKLM\\Software\\Classes"]
+        .iter()
+        .any(|root| {
+            hidden(Command::new("reg"))
+                .args(["query", &format!("{root}\\{scheme}\\shell\\open\\command")])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success())
+        })
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn url_scheme_handler_registered(scheme: &str) -> bool {
+    Command::new("xdg-mime")
+        .args(["query", "default", &format!("x-scheme-handler/{scheme}")])
+        .output()
+        .is_ok_and(|out| {
+            out.status.success() && !out.stdout.is_empty() && {
+                out.stdout.iter().any(|b| !b.is_ascii_whitespace())
+            }
+        })
+}
+
+/// Windows:从 URL 协议注册的 shell/open/command 解析目标 exe 路径(供图标提取)。
+#[cfg(windows)]
+pub(crate) fn protocol_handler_exe_path(scheme: &str) -> Option<std::path::PathBuf> {
+    for root in ["HKCU\\Software\\Classes", "HKLM\\Software\\Classes"] {
+        let output = hidden(Command::new("reg"))
+            .args([
+                "query",
+                &format!("{root}\\{scheme}\\shell\\open\\command"),
+                "/ve",
+            ])
+            .output();
+        let Ok(out) = output else { continue };
+        if !out.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        if let Some(command) = text
+            .lines()
+            .find_map(|line| line.split_once("REG_SZ").map(|(_, v)| v.trim()))
+        {
+            if let Some(exe) = exe_path_from_command_line(command) {
+                return Some(exe);
+            }
+        }
+    }
+    None
+}
+
+/// 从协议命令行提取 exe:优先取双引号包裹段,否则截取到首个 `.exe`(大小写不敏感)。
+#[cfg(any(windows, test))]
+pub(crate) fn exe_path_from_command_line(command: &str) -> Option<std::path::PathBuf> {
+    let trimmed = command.trim();
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        if let Some((quoted, _)) = rest.split_once('"') {
+            if quoted.to_ascii_lowercase().ends_with(".exe") {
+                return Some(std::path::PathBuf::from(quoted));
+            }
+        }
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let pos = lower.find(".exe")?;
+    Some(std::path::PathBuf::from(&trimmed[..pos + 4]))
 }
