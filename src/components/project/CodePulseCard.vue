@@ -280,7 +280,6 @@ function sameChartContent(a: CodePulseSnapshot, b: CodePulseSnapshot): boolean {
   );
 }
 
-
 async function unsubscribeBackend() {
   try {
     await cmd("unsubscribe_code_pulse", {
