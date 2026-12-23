@@ -26,6 +26,8 @@ const MAX_HISTORY_LIMIT: usize = 1_000;
 const VERSION_PREVIEW_MAX_BYTES: usize = 4 * 1024 * 1024;
 const DIFF_SIDE_MAX_BYTES: usize = 4 * 1024 * 1024;
 const DIFF_MAX_CHARS: usize = 200_000;
+/// 超大 diff 二次生成时采用的紧凑上下文,随后按完整 hunk 装入 DIFF_MAX_CHARS。
+const DIFF_COMPACT_CONTEXT_LINES: usize = 5;
 const RESTORE_MAX_BYTES: usize = 64 * 1024 * 1024;
 static TEMP_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
@@ -346,17 +348,84 @@ fn file_diff_blocking(
     let diff = TextDiff::configure()
         .whitespace_mode(whitespace)
         .diff_lines(&old_text, &new_text);
-    let text = diff
+    let header = (format!("a/{old_label}"), format!("b/{new_label}"));
+    let full_text = diff
         .unified_diff()
         .context_radius(100_000)
-        .header(&format!("a/{old_label}"), &format!("b/{new_label}"))
+        .header(&header.0, &header.1)
         .to_string();
-    let (diff, truncated) = truncate_chars(&text, DIFF_MAX_CHARS);
+    // 未超预算保持完整上下文(前端折叠未变区间);超预算改用紧凑上下文按 hunk 装入,
+    // 避免从头字符截断把靠后的 hunk 整段切掉或切出半段 hunk。
+    let (text, truncated) = if full_text.chars().count() <= DIFF_MAX_CHARS {
+        (full_text, false)
+    } else {
+        let compact = diff
+            .unified_diff()
+            .context_radius(DIFF_COMPACT_CONTEXT_LINES)
+            .header(&header.0, &header.1)
+            .to_string();
+        (truncate_unified_diff_hunks(&compact, DIFF_MAX_CHARS), true)
+    };
     Ok(GitFileHistoryDiff {
-        diff,
+        diff: text,
         truncated,
         binary: false,
     })
+}
+
+fn truncate_unified_diff_hunks(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
+    }
+    let mut header = String::new();
+    let mut hunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("@@ ") {
+            if !current.is_empty() {
+                hunks.push(std::mem::take(&mut current));
+            }
+            current.push_str(line);
+        } else if current.is_empty() {
+            header.push_str(line);
+        } else {
+            current.push_str(line);
+        }
+    }
+    if !current.is_empty() {
+        hunks.push(current);
+    }
+
+    let header_chars = header.chars().count();
+    if header_chars >= max_chars {
+        return truncate_chars(text, max_chars).0;
+    }
+    let mut used = header_chars;
+    let mut selected: Vec<String> = Vec::new();
+    for hunk in hunks.iter().rev() {
+        let hunk_chars = hunk.chars().count();
+        if used + hunk_chars <= max_chars {
+            selected.push(hunk.clone());
+            used += hunk_chars;
+        } else if selected.is_empty() {
+            // 单个尾部 hunk 仍超预算(如超长单行/大段替换)时,按整行截断该 hunk。
+            let budget = max_chars - used;
+            let mut prefix = String::new();
+            let mut prefix_chars = 0;
+            for line in hunk.split_inclusive('\n') {
+                let line_chars = line.chars().count();
+                if prefix_chars + line_chars > budget {
+                    break;
+                }
+                prefix.push_str(line);
+                prefix_chars += line_chars;
+            }
+            selected.push(prefix);
+            break;
+        }
+    }
+    selected.reverse();
+    format!("{header}{}", selected.concat())
 }
 
 fn restore_file_version_blocking(
@@ -813,6 +882,51 @@ mod tests {
         )
         .unwrap();
         assert!(ignored.diff.is_empty());
+    }
+
+    #[test]
+    fn diff_keeps_tail_change_after_large_unchanged_prefix() {
+        let repo = TestRepo::new();
+        let root = repo.path().to_string_lossy().to_string();
+        let mut old_text = String::new();
+        for line in 0..12_000 {
+            old_text.push_str(&format!("unchanged prefix line {line:05}\n"));
+        }
+        let prefix_chars = old_text.chars().count();
+        assert!(prefix_chars > DIFF_MAX_CHARS);
+        old_text.push_str("tail-old-value\n");
+        repo.write("large.txt", &old_text);
+        repo.commit("large initial");
+        let old_hash = file_history_blocking(&root, "large.txt", 1)
+            .unwrap()
+            .remove(0)
+            .hash;
+
+        let new_text = old_text.replace("tail-old-value\n", "tail-new-value\n");
+        repo.write("large.txt", &new_text);
+        repo.commit("edit tail");
+        let new_hash = file_history_blocking(&root, "large.txt", 1)
+            .unwrap()
+            .remove(0)
+            .hash;
+
+        let diff = file_diff_blocking(
+            &root,
+            "large.txt",
+            Some(&old_hash),
+            Some("large.txt"),
+            Some(&new_hash),
+            Some("large.txt"),
+            None,
+        )
+        .unwrap();
+        assert!(!diff.binary);
+        assert!(diff.truncated);
+        assert!(diff.diff.chars().count() <= DIFF_MAX_CHARS);
+        assert!(diff.diff.contains("@@ "), "{}", diff.diff);
+        assert!(diff.diff.contains("-tail-old-value\n"), "{}", diff.diff);
+        assert!(diff.diff.contains("+tail-new-value\n"), "{}", diff.diff);
+        assert!(!diff.diff.contains("unchanged prefix line 00000"));
     }
 
     #[test]

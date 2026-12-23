@@ -1,0 +1,119 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useGlobalResources } from "./use-global-resources";
+import type { GlobalResourceSnapshot, GlobalResourceTarget } from "@/lib/global-ai-resources";
+
+const mocks = vi.hoisted(() => ({
+  assign: vi.fn(),
+  list: vi.fn(),
+  toastError: vi.fn(),
+  toastSuccess: vi.fn(),
+}));
+
+vi.mock("@/lib/global-ai-resources", () => ({
+  assignGlobalResource: mocks.assign,
+  listGlobalResources: mocks.list,
+}));
+vi.mock("vue-sonner", () => ({
+  toast: { error: mocks.toastError, success: mocks.toastSuccess },
+}));
+vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock("vue", async (importOriginal) => ({
+  ...((await importOriginal()) as Record<string, unknown>),
+  onBeforeUnmount: vi.fn(),
+}));
+
+const claude: GlobalResourceTarget = {
+  id: "claude",
+  name: "Claude Code",
+  skillPath: "~/.claude/skills",
+  mcpPath: "~/.claude.json",
+};
+const codex: GlobalResourceTarget = {
+  id: "codex",
+  name: "Codex",
+  skillPath: "~/.codex/skills",
+  mcpPath: "~/.codex/config.toml",
+};
+
+function deployment(resourceId: string, agentId: string) {
+  return {
+    kind: "mcp" as const,
+    agentId,
+    resourceId,
+    name: resourceId,
+    path: ".claude.json",
+    fingerprint: `fp-${resourceId}-${agentId}`,
+    status: "configured" as const,
+  };
+}
+
+function snapshot(
+  deployments: GlobalResourceSnapshot["deployments"],
+  revision = "rev-1",
+): GlobalResourceSnapshot {
+  return { revision, targets: [claude, codex], deployments, discovered: [] };
+}
+
+describe("useGlobalResources batch add", () => {
+  beforeEach(() => {
+    mocks.assign.mockReset();
+    mocks.list.mockReset();
+    mocks.toastError.mockReset();
+    mocks.toastSuccess.mockReset();
+    mocks.assign.mockResolvedValue({ applied: 1, failures: [] });
+  });
+
+  it("add 只传未部署的 Agent 并开启保留语义", async () => {
+    mocks.list.mockResolvedValue(snapshot([deployment("r1", "claude")]));
+    const global = useGlobalResources("mcp");
+    await global.load();
+
+    const result = await global.add("r1", "r1", [claude, codex]);
+
+    expect(result).toBe(true);
+    expect(mocks.assign).toHaveBeenCalledOnce();
+    expect(mocks.assign).toHaveBeenCalledWith({
+      kind: "mcp",
+      resourceId: "r1",
+      agentIds: ["codex"],
+      expectedRevision: "rev-1",
+      preserveExisting: true,
+    });
+  });
+
+  it("addToAgent 跳过当前 Agent 已部署项且不触碰其他 Agent 的既有部署", async () => {
+    mocks.list.mockResolvedValue(snapshot([deployment("r1", "claude"), deployment("r2", "codex")]));
+    const global = useGlobalResources("mcp");
+    await global.load();
+
+    const applied = await global.addToAgent(codex, [
+      { id: "r1", name: "r1" },
+      { id: "r2", name: "r2" },
+    ]);
+
+    expect(applied).toBe(1);
+    expect(mocks.assign).toHaveBeenCalledOnce();
+    expect(mocks.assign).toHaveBeenCalledWith({
+      kind: "mcp",
+      resourceId: "r1",
+      agentIds: ["codex"],
+      expectedRevision: "rev-1",
+      preserveExisting: true,
+    });
+  });
+
+  it("普通 toggle 不开启保留语义，保持全量期望集合行为", async () => {
+    mocks.list.mockResolvedValue(snapshot([deployment("r1", "claude")]));
+    const global = useGlobalResources("mcp");
+    await global.load();
+
+    await global.toggle("r1", "r1", codex);
+
+    expect(mocks.assign).toHaveBeenCalledWith({
+      kind: "mcp",
+      resourceId: "r1",
+      agentIds: ["claude", "codex"],
+      expectedRevision: "rev-1",
+    });
+  });
+});

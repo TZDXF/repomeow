@@ -71,7 +71,7 @@ fn project_name_at(db: &Db, project_path: &str) -> String {
 }
 
 /// 把更新页 id 换成页面标题(读不到标题时退回 id),让通知可读
-fn updated_page_titles(
+pub(crate) fn updated_page_titles(
     data_dir: &std::path::Path,
     project_path: &str,
     page_ids: &[String],

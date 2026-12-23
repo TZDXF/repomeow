@@ -76,6 +76,11 @@ pub(crate) enum TerminalIpcRequest {
         hook_id: Option<i64>,
         work_dir: Option<String>,
     },
+    TriggerWikiUpdateHooks {
+        project_directory: String,
+        work_dir: Option<String>,
+        updated_page_ids: Vec<String>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -318,6 +323,32 @@ fn dispatch(app: &AppHandle, request: TerminalIpcRequest) -> AppResult<Value> {
                 "total": total,
             }))
         }
+        TerminalIpcRequest::TriggerWikiUpdateHooks {
+            project_directory,
+            work_dir,
+            updated_page_ids,
+        } => {
+            // 事件触发语义(非 RunHooks 的手动立即运行):按 enabled 与 source/branch/path 过滤,
+            // 与桌面端 ai_update_wiki 的手动更新来源(manual)保持一致。
+            let data_dir = crate::app_data_dir(app)?;
+            let ctx = {
+                let db = app.state::<Db>();
+                let conn = db.0.lock().unwrap();
+                crate::commands::hook::runner::build_wiki_update_context(
+                    &conn,
+                    &data_dir,
+                    &project_directory,
+                    work_dir.as_deref(),
+                    &updated_page_ids,
+                )?
+            };
+            let project_id = ctx.project_id;
+            crate::commands::hook::runner::spawn_stage_hooks_with_context(app, ctx);
+            Ok(json!({
+                "triggered": true,
+                "projectId": project_id,
+            }))
+        }
     }
 }
 
@@ -529,6 +560,47 @@ mod tests {
         assert_eq!(minimal["action"], json!("run_hooks"));
         assert!(minimal.get("hookId").is_some());
         assert!(minimal.get("workDir").is_some());
+    }
+
+    #[test]
+    fn trigger_wiki_update_hooks_request_uses_action_and_camel_case_fields() {
+        let request = TerminalIpcRequest::TriggerWikiUpdateHooks {
+            project_directory: "D:/repo".into(),
+            work_dir: Some("D:/repo-worktree".into()),
+            updated_page_ids: vec!["overview".into(), "arch".into()],
+        };
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            value,
+            json!({
+                "action": "trigger_wiki_update_hooks",
+                "projectDirectory": "D:/repo",
+                "workDir": "D:/repo-worktree",
+                "updatedPageIds": ["overview", "arch"],
+            })
+        );
+        let decoded: TerminalIpcRequest = serde_json::from_value(value).unwrap();
+        assert!(matches!(
+            decoded,
+            TerminalIpcRequest::TriggerWikiUpdateHooks {
+                ref project_directory,
+                ref work_dir,
+                ref updated_page_ids,
+            } if project_directory == "D:/repo"
+                && work_dir.as_deref() == Some("D:/repo-worktree")
+                && updated_page_ids == &["overview".to_string(), "arch".to_string()]
+        ));
+
+        // 反序列化旧格式 RunHooks 请求保持兼容
+        let legacy: TerminalIpcRequest = serde_json::from_value(json!({
+            "action": "run_hooks",
+            "projectDirectory": "D:/repo",
+            "stage": "wiki_update",
+            "hookId": null,
+            "workDir": "D:/repo-worktree",
+        }))
+        .unwrap();
+        assert!(matches!(legacy, TerminalIpcRequest::RunHooks { .. }));
     }
 
     #[test]

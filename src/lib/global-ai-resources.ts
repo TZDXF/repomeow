@@ -43,4 +43,6 @@ export const assignGlobalResource = (input: {
   agentIds: string[];
   expectedRevision: string;
   forceAgentId?: string;
+  /** 仅新增未部署的 Agent，跳过并保留所有已有部署（不更新也不移除）。 */
+  preserveExisting?: boolean;
 }) => cmd<GlobalAssignResult>("global_ai_assign", input);

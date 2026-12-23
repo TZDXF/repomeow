@@ -91,14 +91,18 @@ export function useGlobalResources(kind: ProjectResourceKind) {
     }
     busy.value = resourceId;
     try {
-      const current = snapshot.value.deployments
-        .filter((item) => item.resourceId === resourceId)
-        .map((item) => item.agentId);
+      const deployedAgents = new Set(
+        snapshot.value.deployments
+          .filter((item) => item.resourceId === resourceId)
+          .map((item) => item.agentId),
+      );
+      const additions = agents.filter((agent) => !deployedAgents.has(agent.id));
       const result = await assignGlobalResource({
         kind,
         resourceId,
-        agentIds: [...new Set([...current, ...agents.map((agent) => agent.id)])],
+        agentIds: [...new Set(additions.map((agent) => agent.id))],
         expectedRevision: snapshot.value.revision,
+        preserveExisting: true,
       });
       if (result.failures.length) {
         const failure = result.failures[0];
@@ -113,7 +117,10 @@ export function useGlobalResources(kind: ProjectResourceKind) {
         return false;
       }
       toast.success(
-        t("settings.resources.global.added", { name: resourceName, count: agents.length }),
+        t("settings.resources.global.added", {
+          name: resourceName,
+          count: result.applied,
+        }),
       );
       return true;
     } catch (error) {
@@ -141,21 +148,26 @@ export function useGlobalResources(kind: ProjectResourceKind) {
         if (!snapshot.value) {
           break;
         }
+        if (
+          snapshot.value.deployments.some(
+            (item) => item.resourceId === resource.id && item.agentId === agent.id,
+          )
+        ) {
+          continue;
+        }
         try {
-          const current = snapshot.value.deployments
-            .filter((item) => item.resourceId === resource.id)
-            .map((item) => item.agentId);
           const result = await assignGlobalResource({
             kind,
             resourceId: resource.id,
-            agentIds: [...new Set([...current, agent.id])],
+            agentIds: [agent.id],
             expectedRevision: snapshot.value.revision,
+            preserveExisting: true,
           });
           if (result.failures.length) {
             failedResource ||= resource.name;
             firstError ||= result.failures[0].message;
           } else {
-            applied += 1;
+            applied += result.applied;
           }
         } catch (error) {
           failedResource ||= resource.name;

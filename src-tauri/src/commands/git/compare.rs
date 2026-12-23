@@ -142,6 +142,8 @@ pub(super) fn compare_file_diff_blocking(
         return Err(not_a_repo());
     };
     let diff = compare_diff(&repo, left, right, |opts| {
+        // 文件名按字面匹配:防止 a[1].txt / star*.txt 等被当作 glob 命中其他文件。
+        opts.disable_pathspec_match(true);
         opts.pathspec(file_path);
         if let Some(old_path) = old_path {
             opts.pathspec(old_path);
@@ -278,6 +280,51 @@ mod tests {
         let ignored =
             compare_file_diff_blocking(path, "HEAD~1", "HEAD", "a.txt", None, Some("all")).unwrap();
         assert!(ignored.diff.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn single_file_diff_treats_glob_characters_literally() {
+        let dir = repo("literal-pathspec");
+        // Windows 文件名不允许 * 和 ?,跨平台主断言用合法的 [] 通配语法,
+        // 星号与问号变体仅在非 Windows 平台补充覆盖。
+        #[cfg(windows)]
+        let pairs = [("a[1].txt", "a1.txt")];
+        #[cfg(not(windows))]
+        let pairs = [
+            ("a[1].txt", "a1.txt"),
+            ("star*.txt", "starX.txt"),
+            ("what?.txt", "whatX.txt"),
+        ];
+        for (index, (literal, wildcard_match)) in pairs.iter().enumerate() {
+            fs::write(dir.join(literal), format!("literal-old-{index}\n")).unwrap();
+            fs::write(dir.join(wildcard_match), format!("wildcard-old-{index}\n")).unwrap();
+        }
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-m", "add literal and wildcard names"]);
+        for (index, (literal, wildcard_match)) in pairs.iter().enumerate() {
+            fs::write(dir.join(literal), format!("literal-new-{index}\n")).unwrap();
+            fs::write(dir.join(wildcard_match), format!("wildcard-new-{index}\n")).unwrap();
+        }
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-m", "edit literal and wildcard names"]);
+        let path = dir.to_str().unwrap();
+
+        for (index, (literal, _)) in pairs.iter().enumerate() {
+            let diff =
+                compare_file_diff_blocking(path, "HEAD~1", "HEAD", literal, None, None).unwrap();
+            assert!(
+                diff.diff.contains(&format!("+literal-new-{index}")),
+                "missing literal change for {literal}: {}",
+                diff.diff
+            );
+            assert!(
+                !diff.diff.contains(&format!("+wildcard-new-{index}")),
+                "matched wildcard distractor for {literal}: {}",
+                diff.diff
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

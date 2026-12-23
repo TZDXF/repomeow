@@ -771,17 +771,21 @@ pub async fn git_push(
     branch: Option<String>,
 ) -> AppResult<GitStatus> {
     let event_path = path.clone();
+    let branch_arg = branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|b| !b.is_empty())
+        .map(str::to_string);
+    // 在任何 git 调用(含 Hook 上下文计算)前拦截选项式分支名。
+    if branch_arg.as_deref().is_some_and(|b| b.starts_with('-')) {
+        return Err(AppError::coded(ErrorCode::GitBranchNameRequired, ""));
+    }
     let pre_path = path.clone();
-    let branch_arg = branch.clone();
+    let pre_branch = branch_arg.clone();
     let (target_branch, head_before, unpushed_files) = run_blocking(move || {
-        let target = branch_arg
-            .as_deref()
-            .map(str::trim)
-            .filter(|b| !b.is_empty())
-            .map(str::to_string)
-            .or_else(|| current_branch(&pre_path));
+        let target = pre_branch.or_else(|| current_branch(&pre_path));
         let head = status_monitor::head_sha(&pre_path);
-        let files = unpushed_files(&pre_path);
+        let files = unpushed_files(&pre_path, target.as_deref());
         Ok((target, head, files))
     })
     .await
@@ -795,10 +799,9 @@ pub async fn git_push(
     pre_ctx.changed_files = unpushed_files.clone();
     crate::commands::hook::runner::run_pre_stage_hooks(&app, &pre_ctx).await?;
 
-    let status = run_blocking(move || match branch {
-        Some(b) if !b.is_empty() && current_branch(&path).as_deref() != Some(b.as_str()) => {
-            push_branch_blocking(&path, &b)
-        }
+    let push_branch = target_branch.clone();
+    let status = run_blocking(move || match push_branch.as_deref() {
+        Some(b) if current_branch(&path).as_deref() != Some(b) => push_branch_blocking(&path, b),
         _ => push_blocking(&path),
     })
     .await?;
@@ -1001,11 +1004,99 @@ pub(super) fn changed_files_between(path: &str, old: Option<&str>, new: &str) ->
         .unwrap_or_default()
 }
 
-fn unpushed_files(path: &str) -> Vec<String> {
-    run_git(path, &["diff", "--name-only", "-z", "@{u}..HEAD"])
+fn unpushed_files(path: &str, branch: Option<&str>) -> Vec<String> {
+    if branch.is_some_and(|b| b.is_empty() || b.starts_with('-')) {
+        return Vec::new();
+    }
+    let branch_ref = branch.map(|b| format!("refs/heads/{b}"));
+    let target_spec = branch_ref.as_deref().unwrap_or("HEAD");
+    let Some(target_oid) = commit_oid(path, target_spec) else {
+        return Vec::new();
+    };
+
+    // 有 upstream 时按目标分支自己的 upstream 计算,不使用会随检出分支变化的 @{u}/HEAD。
+    if let Some(branch) = branch {
+        if let Some(upstream_oid) = commit_oid(path, &format!("{branch}@{{upstream}}")) {
+            return diff_files_between(path, &upstream_oid, &target_oid);
+        }
+    }
+
+    // 无 upstream(首次推送)时依次尝试:同名远端跟踪分支、默认远端的默认分支;
+    // 相对与目标分支的 merge-base 取差异,避免把远端其他提交混入目标分支改动。
+    if let Some(remote) = default_push_remote(path).filter(|remote| remote != ".") {
+        if let Some(branch) = branch {
+            let remote_branch = format!("refs/remotes/{remote}/{branch}");
+            if let Some(base_oid) = commit_oid(path, &remote_branch) {
+                return unpushed_diff_from_base(path, &base_oid, &target_oid);
+            }
+        }
+        for base_rev in [
+            format!("refs/remotes/{remote}/HEAD"),
+            format!("refs/remotes/{remote}/main"),
+            format!("refs/remotes/{remote}/master"),
+        ] {
+            if let Some(base_oid) = commit_oid(path, &base_rev) {
+                return unpushed_diff_from_base(path, &base_oid, &target_oid);
+            }
+        }
+    }
+
+    // 空远端或本地尚无远端跟踪引用时,相对空树列出目标分支的全部文件。
+    branch_tree_files(path, &target_oid)
+}
+
+fn hex_oid_from_stdout(stdout: &[u8]) -> Option<String> {
+    let oid = String::from_utf8_lossy(stdout).trim().to_owned();
+    (oid.len() >= 40 && oid.bytes().all(|b| b.is_ascii_hexdigit())).then_some(oid)
+}
+
+fn commit_oid(path: &str, rev: &str) -> Option<String> {
+    let spec = format!("{rev}^{{commit}}");
+    let out = git_command(path)
+        .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+        .arg(spec)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    hex_oid_from_stdout(&out.stdout)
+}
+
+fn merge_base_oid(path: &str, base: &str, target: &str) -> Option<String> {
+    let out = git_command(path)
+        .args(["merge-base", "--", base, target])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    hex_oid_from_stdout(&out.stdout)
+}
+
+fn unpushed_diff_from_base(path: &str, base_oid: &str, target_oid: &str) -> Vec<String> {
+    match merge_base_oid(path, base_oid, target_oid) {
+        Some(merge_base) => diff_files_between(path, &merge_base, target_oid),
+        // 历史不相交时没有共同祖先,直接按目标分支内容相对空树计算。
+        None => branch_tree_files(path, target_oid),
+    }
+}
+
+fn diff_files_between(path: &str, old: &str, new: &str) -> Vec<String> {
+    run_git(path, &["diff", "--name-only", "-z", old, new, "--"])
         .ok()
         .map(|out| parse_changed_files_output(&out.stdout))
         .unwrap_or_default()
+}
+
+fn branch_tree_files(path: &str, target_oid: &str) -> Vec<String> {
+    run_git(
+        path,
+        &["ls-tree", "-r", "--name-only", "-z", target_oid, "--"],
+    )
+    .ok()
+    .map(|out| parse_changed_files_output(&out.stdout))
+    .unwrap_or_default()
 }
 
 pub(super) fn branch_switched(before: &Option<String>, after: &Option<String>) -> bool {
@@ -1036,6 +1127,116 @@ mod hook_trigger_tests {
         assert!(branch_switched(&Some("main".into()), &None));
         assert!(!branch_switched(&Some("main".into()), &Some("main".into())));
         assert!(!branch_switched(&None, &None));
+    }
+
+    fn git_ok(dir: &std::path::Path, args: &[&str]) {
+        let out = git_command(dir.to_str().unwrap())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn temp_git_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "repomeow-push-hook-{tag}-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn setup_push_clone(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let origin = temp_git_dir(&format!("{tag}-origin"));
+        git_ok(&origin, &["init", "--bare", "-b", "main"]);
+        let clone = temp_git_dir(&format!("{tag}-clone"));
+        git_ok(&clone, &["clone", origin.to_str().unwrap(), "."]);
+        git_ok(&clone, &["config", "user.email", "test@example.com"]);
+        git_ok(&clone, &["config", "user.name", "test"]);
+        std::fs::write(clone.join("base.txt"), "base\n").unwrap();
+        git_ok(&clone, &["add", "base.txt"]);
+        git_ok(&clone, &["commit", "-m", "base"]);
+        git_ok(&clone, &["push", "-u", "origin", "main"]);
+        (origin, clone)
+    }
+
+    #[test]
+    fn unpushed_files_uses_target_branch_upstream_when_non_current() {
+        let (origin, clone) = setup_push_clone("non-current");
+        let root = clone.to_str().unwrap();
+
+        git_ok(&clone, &["checkout", "-b", "topic"]);
+        std::fs::write(clone.join("topic-committed.txt"), "pushed\n").unwrap();
+        git_ok(&clone, &["add", "topic-committed.txt"]);
+        git_ok(&clone, &["commit", "-m", "pushed topic file"]);
+        git_ok(&clone, &["push", "-u", "origin", "topic"]);
+        std::fs::write(clone.join("topic-unpushed.txt"), "unpushed\n").unwrap();
+        git_ok(&clone, &["add", "topic-unpushed.txt"]);
+        git_ok(&clone, &["commit", "-m", "unpushed topic file"]);
+
+        git_ok(&clone, &["checkout", "main"]);
+        std::fs::write(clone.join("current-only.txt"), "current\n").unwrap();
+        git_ok(&clone, &["add", "current-only.txt"]);
+        git_ok(&clone, &["commit", "-m", "unpushed current file"]);
+        assert_eq!(current_branch(root).as_deref(), Some("main"));
+
+        let files = unpushed_files(root, Some("topic"));
+        assert_eq!(files, vec!["topic-unpushed.txt"]);
+        assert_eq!(unpushed_files(root, Some("main")), vec!["current-only.txt"]);
+        assert!(unpushed_files(root, Some("-option-like")).is_empty());
+
+        let _ = std::fs::remove_dir_all(&origin);
+        let _ = std::fs::remove_dir_all(&clone);
+    }
+
+    #[test]
+    fn unpushed_files_without_upstream_uses_remote_base_or_branch_tree() {
+        let (origin, clone) = setup_push_clone("no-upstream");
+        let root = clone.to_str().unwrap();
+
+        git_ok(&clone, &["checkout", "-b", "fresh"]);
+        std::fs::write(clone.join("fresh-only.txt"), "fresh\n").unwrap();
+        git_ok(&clone, &["add", "fresh-only.txt"]);
+        git_ok(&clone, &["commit", "-m", "fresh file"]);
+        git_ok(&clone, &["checkout", "main"]);
+        std::fs::write(clone.join("current-only.txt"), "current\n").unwrap();
+        git_ok(&clone, &["add", "current-only.txt"]);
+        git_ok(&clone, &["commit", "-m", "current branch file"]);
+
+        // fresh 无 upstream:相对 origin/main 的 merge-base 得到 fresh-only.txt,不受当前分支影响。
+        assert_eq!(unpushed_files(root, Some("fresh")), vec!["fresh-only.txt"]);
+
+        // 空远端、本地没有任何远端跟踪引用时回退空树,列出目标分支全部文件。
+        let empty_origin = temp_git_dir("empty-origin");
+        git_ok(&empty_origin, &["init", "--bare", "-b", "main"]);
+        let empty_clone = temp_git_dir("empty-clone");
+        git_ok(&empty_clone, &["init", "-b", "local-main"]);
+        git_ok(&empty_clone, &["config", "user.email", "test@example.com"]);
+        git_ok(&empty_clone, &["config", "user.name", "test"]);
+        git_ok(
+            &empty_clone,
+            &["remote", "add", "origin", empty_origin.to_str().unwrap()],
+        );
+        std::fs::write(empty_clone.join("first.txt"), "one\n").unwrap();
+        std::fs::create_dir_all(empty_clone.join("dir")).unwrap();
+        std::fs::write(empty_clone.join("dir/literal[1].txt"), "two\n").unwrap();
+        git_ok(&empty_clone, &["add", "-A"]);
+        git_ok(&empty_clone, &["commit", "-m", "root commit"]);
+        let mut expected = vec!["dir/literal[1].txt".to_string(), "first.txt".to_string()];
+        expected.sort();
+        let mut actual = unpushed_files(empty_clone.to_str().unwrap(), Some("local-main"));
+        actual.sort();
+        assert_eq!(actual, expected);
+
+        let _ = std::fs::remove_dir_all(&origin);
+        let _ = std::fs::remove_dir_all(&clone);
+        let _ = std::fs::remove_dir_all(&empty_origin);
+        let _ = std::fs::remove_dir_all(&empty_clone);
     }
 }
 

@@ -260,6 +260,45 @@ pub(crate) fn build_trigger_context(
     ctx
 }
 
+/// 由 CLI Wiki 更新事件构造正常事件上下文(stage=wiki_update, trigger_source=manual):
+/// 解析所属主项目并保留 worktree `work_dir`,根据桌面数据目录与 `updated_page_ids` 填充页面标题。
+/// 供 spawn_stage_hooks_with_context 走正常过滤分支,不经过 spawn_run_now 的 bypass_filters。
+pub(crate) fn build_wiki_update_context(
+    conn: &Connection,
+    data_dir: &Path,
+    project_directory: &str,
+    work_dir: Option<&str>,
+    updated_page_ids: &[String],
+) -> AppResult<HookTriggerContext> {
+    let (project_id, project_name, project_path) =
+        store::resolve_project_for_path(conn, project_directory).ok_or_else(|| {
+            AppError::coded(ErrorCode::ProjectNotFound, clean_str(project_directory))
+        })?;
+    let work_dir_clean = work_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(clean_str)
+        .unwrap_or_else(|| clean_str(project_directory));
+    let (branch, new_head) = repo_branch_and_head(&work_dir_clean);
+    // Wiki 目录按触发更新的仓库路径(worktree 自身路径)定位,与 ai_update_wiki 一致
+    let wiki_updated_pages =
+        crate::commands::ai::updated_page_titles(data_dir, &work_dir_clean, updated_page_ids);
+    Ok(HookTriggerContext {
+        project_id,
+        project_name,
+        project_path,
+        work_dir: Some(work_dir_clean),
+        branch,
+        trigger_source: "manual".into(),
+        stage: "wiki_update".into(),
+        old_head: None,
+        new_head,
+        changed_files: Vec::new(),
+        wiki_updated_pages,
+        report_schedule_name: None,
+    })
+}
+
 /// 合并同一队列上已挂起的自动触发上下文:保留最早 old_head、最新 new_head 与分支/目录,并集去重 changed_files。
 pub(crate) fn merge_trigger_context(
     prev: HookTriggerContext,
@@ -1183,6 +1222,160 @@ mod tests {
             merge_trigger_context(prev_none, next_h).old_head.as_deref(),
             Some("old3")
         );
+    }
+
+    #[test]
+    fn wiki_update_event_context_preserves_worktree_and_applies_filters() {
+        use crate::commands::project;
+
+        let root = std::env::temp_dir().join(format!(
+            "repomeow-wiki-hook-ctx-{}-{}",
+            std::process::id(),
+            now_ts_nanos()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = std::fs::canonicalize(&root).unwrap();
+        let main_dir = root.join("main").to_string_lossy().to_string();
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(&main_dir).unwrap();
+        {
+            let repo = git2::Repository::init(&main_dir).unwrap();
+            std::fs::write(Path::new(&main_dir).join("README.md"), "hello").unwrap();
+            let mut index = repo.index().unwrap();
+            index.add_path(Path::new("README.md")).unwrap();
+            index.write().unwrap();
+            let tree_oid = index.write_tree().unwrap();
+            let tree = repo.find_tree(tree_oid).unwrap();
+            let sig = git2::Signature::now("test", "test@example.com").unwrap();
+            repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+                .unwrap();
+        }
+
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init(&conn).unwrap();
+        let proj = project::add(&conn, &clean_str(&main_dir), "主项目", "").unwrap();
+
+        let wt_path = root.join("wt-linked").to_string_lossy().to_string();
+        let status = std::process::Command::new("git")
+            .args([
+                "-C", &proj.path, "worktree", "add", &wt_path, "-b", "wt-test",
+            ])
+            .output()
+            .expect("run git worktree add");
+        assert!(status.status.success(), "{:?}", status.stderr);
+        let wt_clean = clean_str(&wt_path);
+
+        // 为 worktree 写一份已完成的 Wiki meta,验证按 work_dir 目录读取标题
+        let wiki_dir = crate::commands::wiki::wiki_dir_at(&data_dir, &wt_clean);
+        std::fs::create_dir_all(&wiki_dir).unwrap();
+        let meta = crate::commands::wiki::WikiMeta {
+            version: 1,
+            project_path: wt_clean.clone(),
+            status: "completed".into(),
+            outline: vec![
+                crate::commands::wiki::WikiOutlinePage {
+                    id: "p1".into(),
+                    file: "01-overview.md".into(),
+                    title: "概览".into(),
+                    description: String::new(),
+                    section: None,
+                    importance: String::new(),
+                    relevant_files: Vec::new(),
+                    related_pages: Vec::new(),
+                },
+                crate::commands::wiki::WikiOutlinePage {
+                    id: "p2".into(),
+                    file: "02-arch.md".into(),
+                    title: "架构设计".into(),
+                    description: String::new(),
+                    section: None,
+                    importance: String::new(),
+                    relevant_files: Vec::new(),
+                    related_pages: Vec::new(),
+                },
+            ],
+            ..Default::default()
+        };
+        std::fs::write(
+            wiki_dir.join("meta.json"),
+            serde_json::to_vec_pretty(&meta).unwrap(),
+        )
+        .unwrap();
+
+        let ids = vec!["p2".to_string(), "p1".to_string(), "missing".to_string()];
+        let ctx =
+            build_wiki_update_context(&conn, &data_dir, &wt_clean, Some(&wt_clean), &ids).unwrap();
+        assert_eq!(ctx.project_id, proj.id);
+        assert_eq!(ctx.project_name, "主项目");
+        assert_eq!(ctx.project_path, clean_str(&proj.path));
+        assert_eq!(ctx.work_dir.as_deref(), Some(wt_clean.as_str()));
+        assert_eq!(ctx.branch.as_deref(), Some("wt-test"));
+        assert_eq!(ctx.stage, "wiki_update");
+        assert_eq!(ctx.trigger_source, "manual");
+        assert_eq!(ctx.wiki_updated_pages, vec!["架构设计", "概览", "missing"]);
+        assert!(ctx.changed_files.is_empty());
+
+        let base_hook = ProjectHook {
+            id: 1,
+            project_id: proj.id,
+            stage: "wiki_update".into(),
+            kind: "inlineCommand".into(),
+            target_key: "echo".into(),
+            label: "echo".into(),
+            args: String::new(),
+            action_config: String::new(),
+            working_dir: String::new(),
+            enabled: true,
+            timeout_secs: 60,
+            wait_mode: "exit".into(),
+            on_failure: "continue".into(),
+            branch_filter: String::new(),
+            path_filter: String::new(),
+            source_filter: "manual".into(),
+            cwd_mode: "worktree".into(),
+            notify_on_failure: false,
+            sort_order: 0,
+            created_at: 0,
+            updated_at: 0,
+        };
+        // enabled 检查由 execute_batch 执行;过滤条件经 hook_matches_context 匹配
+        assert!(base_hook.enabled && store::hook_matches_context(&base_hook, &ctx));
+        let auto_only = ProjectHook {
+            source_filter: "automatic".into(),
+            ..base_hook.clone()
+        };
+        assert!(!store::hook_matches_context(&auto_only, &ctx));
+        let branch_hit = ProjectHook {
+            branch_filter: "wt-*".into(),
+            ..base_hook.clone()
+        };
+        assert!(store::hook_matches_context(&branch_hit, &ctx));
+        let branch_miss = ProjectHook {
+            branch_filter: "main".into(),
+            ..base_hook.clone()
+        };
+        assert!(!store::hook_matches_context(&branch_miss, &ctx));
+        // 与桌面 wiki_update 一致 changed_files 为空:配置 path_filter 时不命中
+        let path_filtered = ProjectHook {
+            path_filter: "src/**".into(),
+            ..base_hook.clone()
+        };
+        assert!(!store::hook_matches_context(&path_filtered, &ctx));
+
+        // work_dir 缺省/空白时回退到触发更新的项目路径
+        let fallback =
+            build_wiki_update_context(&conn, &data_dir, &wt_clean, Some("  "), &ids).unwrap();
+        assert_eq!(fallback.work_dir.as_deref(), Some(wt_clean.as_str()));
+
+        // 未登记路径返回 project_not_found
+        let other_dir = root.join("unregistered");
+        std::fs::create_dir_all(&other_dir).unwrap();
+        let err =
+            build_wiki_update_context(&conn, &data_dir, &other_dir.to_string_lossy(), None, &ids)
+                .unwrap_err();
+        assert_eq!(err.code(), "project_not_found");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

@@ -3,14 +3,14 @@
 //! 与项目部署共用技能树、MCP 方言转换和原子写；部署基线独立保存，
 //! 不写入资源库 git 仓库，也不会把某个 Agent 的全量配置覆盖成资源库快照。
 use super::super::resource_library::{
+    store::{is_safe_directory, lock_op, Library, DIR_SKILLS, FILE_SKILLS},
     McpServer, RlResult, SkillLibrary,
-    store::{DIR_SKILLS, FILE_SKILLS, Library, is_safe_directory, lock_op},
 };
-use super::McpTarget;
 use super::deployment_io::{
     atomic_write, json_hash, problem, read_tree, replace_tree, safe_path, tree_hash,
 };
-use super::deployment_mcp::{McpDocument, definition};
+use super::deployment_mcp::{definition, McpDocument};
+use super::McpTarget;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
@@ -261,12 +261,13 @@ fn revision(state: &GlobalState) -> RlResult<String> {
         &serde_json::to_vec(state).map_err(|e| problem(e.to_string()))?,
     ))
 }
-fn source_hash(
+/// 资源当前应部署的名称、目标路径与配置指纹；名称/目录变化也会影响部署状态。
+fn source_deployment(
     library: &Library,
     target: &GlobalTarget,
     kind: &str,
     id: &str,
-) -> RlResult<Option<String>> {
+) -> RlResult<Option<(String, String, String)>> {
     match kind {
         "skills" => {
             let data: SkillLibrary = library.read_plain_json(FILE_SKILLS)?;
@@ -283,14 +284,20 @@ fn source_hash(
             if !tree.contains_key("SKILL.md") {
                 return Err(problem("SKILL.md missing"));
             }
-            Ok(Some(tree_hash(&tree)))
+            let path = format!("{}/{}", target.skill_path, skill.directory);
+            Ok(Some((skill.name, path, tree_hash(&tree))))
         }
         "mcp" => {
             let servers: Vec<McpServer> = library.read_mcp_json()?;
             let Some(server) = servers.into_iter().find(|s| s.id == id) else {
                 return Ok(None);
             };
-            Ok(Some(json_hash(&definition(&server, mcp_target(target)?)?)))
+            let hash = json_hash(&definition(&server, mcp_target(target)?)?);
+            Ok(Some((
+                server.name,
+                mcp_target(target)?.path.to_string(),
+                hash,
+            )))
         }
         _ => Err(problem(kind)),
     }
@@ -315,14 +322,18 @@ fn status(library: &Library, root: &Path, entry: &GlobalDeployment) -> String {
         Err(_) => "conflict",
         Ok(None) => "missing",
         Ok(Some(hash)) if hash != entry.fingerprint => "modified",
-        Ok(Some(_)) => match source_hash(
+        Ok(Some(_)) => match source_deployment(
             library,
             target(&entry.agent_id).unwrap(),
             &entry.kind,
             &entry.resource_id,
         ) {
             Ok(None) => "sourceMissing",
-            Ok(Some(hash)) if hash == entry.fingerprint => "configured",
+            Ok(Some((name, path, hash)))
+                if name == entry.name && path == entry.path && hash == entry.fingerprint =>
+            {
+                "configured"
+            }
             Ok(Some(_)) => "update",
             Err(_) => "conflict",
         },
@@ -437,6 +448,21 @@ pub async fn global_ai_resources(app: AppHandle, kind: String) -> RlResult<Globa
     .map_err(|e| problem(e.to_string()))?
 }
 
+fn read_optional_file(path: &Path) -> RlResult<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+fn remove_file_if_exists(path: &Path) -> RlResult<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
 // 上下文与项目部署管线保持一致；跨函数只传递完整部署状态，不拆分易失配的组合参数。
 #[allow(clippy::too_many_arguments)]
 fn apply_one(
@@ -460,44 +486,18 @@ fn apply_one(
         .find(|e| e.kind == kind && e.agent_id == agent && e.resource_id == id)
         .cloned();
     let (name, resource_path, desired) = if selected {
-        let (name, path, fingerprint) = match kind {
-            "skills" => {
-                let data: SkillLibrary = library.read_plain_json(FILE_SKILLS)?;
-                let skill = data
-                    .skills
-                    .into_iter()
-                    .find(|s| s.id == id)
-                    .ok_or_else(|| missing_source("resource_library_skill_not_found", id))?;
-                if !is_safe_directory(&skill.directory) {
-                    return Err(problem(skill.directory));
-                }
-                let tree = read_tree(&safe_path(
-                    library.root(),
-                    &format!("{DIR_SKILLS}/{}", skill.directory),
-                )?)?;
-                if !tree.contains_key("SKILL.md") {
-                    return Err(problem("SKILL.md missing"));
-                }
-                (
-                    skill.name,
-                    format!("{}/{}", target.skill_path, skill.directory),
-                    tree_hash(&tree),
-                )
-            }
-            "mcp" => {
-                let servers: Vec<McpServer> = library.read_mcp_json()?;
-                let server = servers
-                    .into_iter()
-                    .find(|s| s.id == id)
-                    .ok_or_else(|| missing_source("resource_library_mcp_not_found", id))?;
-                (
-                    server.name.clone(),
-                    mcp_target(target)?.path.to_string(),
-                    json_hash(&definition(&server, mcp_target(target)?)?),
-                )
-            }
-            _ => return Err(problem(kind)),
+        let missing = || {
+            missing_source(
+                if kind == "skills" {
+                    "resource_library_skill_not_found"
+                } else {
+                    "resource_library_mcp_not_found"
+                },
+                id,
+            )
         };
+        let (name, path, fingerprint) =
+            source_deployment(library, target, kind, id)?.ok_or_else(missing)?;
         (name, path, Some(fingerprint))
     } else {
         let entry = existing
@@ -505,23 +505,57 @@ fn apply_one(
             .ok_or_else(|| problem("resource not deployed"))?;
         (entry.name.clone(), entry.path.clone(), None)
     };
-    let mut entry = existing.clone().unwrap_or(GlobalDeployment {
+    let mut entry = GlobalDeployment {
         kind: kind.to_string(),
         agent_id: agent.to_string(),
         resource_id: id.to_string(),
         name,
         path: resource_path,
         fingerprint: String::new(),
-    });
-    let current = current_hash(root, &entry)?;
+    };
+    // 读取旧位置判断本地修改与并发变更；目标位置单独校验，避免迁移时覆盖外部配置。
+    let old_location = existing.clone().unwrap_or_else(|| entry.clone());
+    let placement_changed = if kind == "skills" {
+        old_location.path != entry.path
+    } else {
+        old_location.name != entry.name || old_location.path != entry.path
+    };
+    let manifest_location_changed =
+        old_location.name != entry.name || old_location.path != entry.path;
+    if placement_changed {
+        let collides = state.deployments.iter().any(|peer| {
+            peer.kind == kind
+                && peer.agent_id == agent
+                && peer.resource_id != id
+                && peer.path == entry.path
+                && (kind == "skills" || peer.name == entry.name)
+        });
+        if collides {
+            return Err(problem(format!(
+                "resource collision: {} ({})",
+                entry.path, entry.name
+            )));
+        }
+    }
+    let current = current_hash(root, &old_location)?;
+    let destination_current = if placement_changed {
+        current_hash(root, &entry)?
+    } else {
+        current.clone()
+    };
     if !force
-        && current
+        && (current
             .as_ref()
             .is_some_and(|hash| existing.as_ref().is_none_or(|old| old.fingerprint != *hash))
+            || (placement_changed && destination_current.is_some()))
     {
         return Err(problem("unmanaged or locally modified global resource"));
     }
-    if selected && existing.is_some() && current.as_ref() == desired.as_ref() {
+    if selected
+        && existing.is_some()
+        && !manifest_location_changed
+        && current.as_ref() == desired.as_ref()
+    {
         return Ok(false);
     }
     let mut next = state.clone();
@@ -530,12 +564,13 @@ fn apply_one(
     entry.fingerprint = desired.clone().unwrap_or_default();
     if selected {
         next.deployments.push(entry.clone());
-    }
-    if selected {
         save_state(path, &next)?;
     }
     let result = (|| {
-        if current_hash(root, &entry)? != current {
+        if current_hash(root, &old_location)? != current {
+            return Err(problem("global configuration changed during apply"));
+        }
+        if placement_changed && current_hash(root, &entry)? != destination_current {
             return Err(problem("global configuration changed during apply"));
         }
         if kind == "skills" {
@@ -553,14 +588,32 @@ fn apply_one(
             } else {
                 None
             };
-            if current.is_some() || tree.is_some() {
+            if placement_changed {
+                // 先写入新目录再移除旧目录；失败时恢复目标位置原内容并保留旧目录。
+                let destination = safe_path(root, &entry.path)?;
+                let previous_destination = if destination.exists() {
+                    Some(read_tree(&destination)?)
+                } else {
+                    None
+                };
+                replace_tree(root, &entry.path, tree.as_ref())?;
+                if current.is_some() {
+                    if let Err(error) = replace_tree(root, &old_location.path, None) {
+                        replace_tree(root, &entry.path, previous_destination.as_ref())?;
+                        return Err(error);
+                    }
+                }
+            } else if current.is_some() || tree.is_some() {
                 replace_tree(root, &entry.path, tree.as_ref())?;
             }
         } else if current.is_some() || selected {
             let mcp = mcp_target(target)?;
+            let config_file = safe_path(root, &entry.path)?;
             let doc = McpDocument::read(root, mcp)?;
-            if doc.entry(mcp, &entry.name)?.as_ref().map(json_hash) != current
+            if doc.entry(mcp, &old_location.name)?.as_ref().map(json_hash) != current
                 || !doc.unchanged(root, mcp)?
+                || (placement_changed
+                    && doc.entry(mcp, &entry.name)?.as_ref().map(json_hash) != destination_current)
             {
                 return Err(problem("global MCP configuration changed during apply"));
             }
@@ -574,8 +627,36 @@ fn apply_one(
             } else {
                 None
             };
-            let bytes = doc.edit(mcp, &entry.name, value.as_ref())?;
-            atomic_write(&safe_path(root, &entry.path)?, &bytes)?;
+            if placement_changed {
+                // 分两步复用方言 edit；第二步失败则把原始字节整体写回，避免新旧键同时缺失或残留。
+                let original_bytes = read_optional_file(&config_file)?;
+                let removed = doc.edit(mcp, &old_location.name, None)?;
+                atomic_write(&config_file, &removed)?;
+                let migrated: RlResult<()> = (|| {
+                    let doc = McpDocument::read(root, mcp)?;
+                    if read_optional_file(&config_file)?.as_ref() != Some(&removed)
+                        || doc.entry(mcp, &entry.name)?.as_ref().map(json_hash)
+                            != destination_current
+                    {
+                        return Err(problem("global MCP configuration changed during apply"));
+                    }
+                    let bytes = doc.edit(mcp, &entry.name, value.as_ref())?;
+                    atomic_write(&config_file, &bytes)
+                })();
+                if let Err(error) = migrated {
+                    // 仅在文件仍是本流程写入的中间态时回滚，避免覆盖并发外部修改。
+                    if read_optional_file(&config_file)?.as_ref() == Some(&removed) {
+                        match &original_bytes {
+                            Some(bytes) => atomic_write(&config_file, bytes)?,
+                            None => remove_file_if_exists(&config_file)?,
+                        }
+                    }
+                    return Err(error);
+                }
+            } else {
+                let bytes = doc.edit(mcp, &entry.name, value.as_ref())?;
+                atomic_write(&config_file, &bytes)?;
+            }
         }
         Ok(())
     })();
@@ -597,6 +678,64 @@ fn missing_source(code: &'static str, message: &str) -> super::super::resource_l
     super::super::resource_library::RlError::coded(code, message)
 }
 
+struct GlobalAssignOptions<'a> {
+    kind: &'a str,
+    resource_id: &'a str,
+    agent_ids: &'a [String],
+    force_agent_id: Option<&'a str>,
+    /// 仅添加尚未部署的 Agent，跳过所有已有部署（不更新也不移除）。
+    preserve_existing: bool,
+}
+
+fn assign_global(
+    library: &Library,
+    root: &Path,
+    path: &Path,
+    state: &mut GlobalState,
+    options: GlobalAssignOptions<'_>,
+) -> RlResult<GlobalAssignResult> {
+    let wanted: std::collections::HashSet<&str> =
+        options.agent_ids.iter().map(String::as_str).collect();
+    let mut result = GlobalAssignResult::default();
+    for target in TARGETS
+        .iter()
+        .filter(|target| options.kind == "skills" || target.mcp.is_some())
+    {
+        let existing = state.deployments.iter().any(|e| {
+            e.kind == options.kind
+                && e.agent_id == target.id
+                && e.resource_id == options.resource_id
+        });
+        let selected = wanted.contains(target.id);
+        if options.preserve_existing {
+            if !selected || existing {
+                continue;
+            }
+        } else if !selected && !existing {
+            continue;
+        }
+        match apply_one(
+            library,
+            root,
+            path,
+            state,
+            options.kind,
+            target.id,
+            options.resource_id,
+            selected,
+            options.force_agent_id == Some(target.id),
+        ) {
+            Ok(changed) => result.applied += usize::from(changed),
+            Err(e) => result.failures.push(GlobalResourceFailure {
+                agent_id: target.id.to_string(),
+                code: e.code().to_string(),
+                message: e.message(),
+            }),
+        }
+    }
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn global_ai_assign(
     app: AppHandle,
@@ -605,6 +744,7 @@ pub async fn global_ai_assign(
     agent_ids: Vec<String>,
     expected_revision: String,
     force_agent_id: Option<String>,
+    preserve_existing: Option<bool>,
 ) -> RlResult<GlobalAssignResult> {
     tokio::task::spawn_blocking(move || {
         let _guard = lock_op();
@@ -618,41 +758,19 @@ pub async fn global_ai_assign(
                 "configuration changed in another view; refresh before applying",
             ));
         }
-        let wanted: std::collections::HashSet<&str> =
-            agent_ids.iter().map(String::as_str).collect();
-        let mut result = GlobalAssignResult::default();
-        for target in TARGETS
-            .iter()
-            .filter(|target| kind == "skills" || target.mcp.is_some())
-        {
-            let existing = state
-                .deployments
-                .iter()
-                .any(|e| e.kind == kind && e.agent_id == target.id && e.resource_id == resource_id);
-            let selected = wanted.contains(target.id);
-            if !selected && !existing {
-                continue;
-            }
-            match apply_one(
-                &library,
-                &root,
-                &path,
-                &mut state,
-                &kind,
-                target.id,
-                &resource_id,
-                selected,
-                force_agent_id.as_deref() == Some(target.id),
-            ) {
-                Ok(changed) => result.applied += usize::from(changed),
-                Err(e) => result.failures.push(GlobalResourceFailure {
-                    agent_id: target.id.to_string(),
-                    code: e.code().to_string(),
-                    message: e.message(),
-                }),
-            }
-        }
-        Ok(result)
+        assign_global(
+            &library,
+            &root,
+            &path,
+            &mut state,
+            GlobalAssignOptions {
+                kind: &kind,
+                resource_id: &resource_id,
+                agent_ids: &agent_ids,
+                force_agent_id: force_agent_id.as_deref(),
+                preserve_existing: preserve_existing.unwrap_or(false),
+            },
+        )
     })
     .await
     .map_err(|e| problem(e.to_string()))?
@@ -767,12 +885,10 @@ mod tests {
         assert_eq!(snapshot.discovered.len(), 1);
         assert_eq!(snapshot.discovered[0].name, "linked");
         assert!(snapshot.discovered[0].linked);
-        assert!(
-            fs::symlink_metadata(home.join(".codex/skills/linked"))
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
+        assert!(fs::symlink_metadata(home.join(".codex/skills/linked"))
+            .unwrap()
+            .file_type()
+            .is_symlink());
     }
 
     #[test]
@@ -799,20 +915,16 @@ mod tests {
         assert!(deployed.is_file());
         assert_eq!(state.deployments.len(), 1);
         assert_eq!(status(&library, &home, &state.deployments[0]), "configured");
-        assert!(
-            snapshot(&library, &home, "skills")
-                .unwrap()
-                .discovered
-                .is_empty()
-        );
+        assert!(snapshot(&library, &home, "skills")
+            .unwrap()
+            .discovered
+            .is_empty());
         fs::write(&deployed, "locally changed").unwrap();
         assert_eq!(status(&library, &home, &state.deployments[0]), "modified");
-        assert!(
-            apply_one(
-                &library, &home, &path, &mut state, "skills", "claude", "skill-1", true, false
-            )
-            .is_err()
-        );
+        assert!(apply_one(
+            &library, &home, &path, &mut state, "skills", "claude", "skill-1", true, false
+        )
+        .is_err());
         assert_eq!(fs::read_to_string(&deployed).unwrap(), "locally changed");
         apply_one(
             &library, &home, &path, &mut state, "skills", "claude", "skill-1", true, true,
@@ -899,5 +1011,288 @@ mod tests {
         let doc = McpDocument::read(&home, target).unwrap();
         assert!(doc.entry(target, "docs").unwrap().is_none());
         assert!(state.deployments.is_empty());
+    }
+
+    fn write_test_mcp(library: &Library, name: &str, command: &str) {
+        library
+            .write_plain_json(
+                FILE_MCP,
+                &serde_json::json!([{
+                    "id": "mcp-1",
+                    "name": name,
+                    "transport": "stdio",
+                    "command": command,
+                    "args": ["-y", "docs-mcp"],
+                    "env": {},
+                    "headers": {},
+                    "enabled": true,
+                    "createdAt": 0,
+                    "updatedAt": 0
+                }]),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn mcp_rename_with_unchanged_config_hash_migrates_target_key() {
+        let dir = test_dir();
+        let home = dir.as_path().join("home");
+        fs::create_dir(&home).unwrap();
+        fs::write(
+            home.join(".claude.json"),
+            r#"{"mcpServers":{"keep":{"command":"keep"}}}"#,
+        )
+        .unwrap();
+        let library = Library::new(dir.as_path().join("library"));
+        library.ensure().unwrap();
+        write_test_mcp(&library, "docs", "npx");
+        let path = state_path(&library);
+        let mut state = read_state(&path, &home).unwrap();
+        apply_one(
+            &library, &home, &path, &mut state, "mcp", "claude", "mcp-1", true, false,
+        )
+        .unwrap();
+        let original_fingerprint = state.deployments[0].fingerprint.clone();
+
+        write_test_mcp(&library, "docs-renamed", "npx");
+        assert_eq!(status(&library, &home, &state.deployments[0]), "update");
+        assert!(apply_one(
+            &library, &home, &path, &mut state, "mcp", "claude", "mcp-1", true, false,
+        )
+        .unwrap());
+        assert_eq!(state.deployments[0].name, "docs-renamed");
+        assert_eq!(state.deployments[0].path, ".claude.json");
+        assert_eq!(state.deployments[0].fingerprint, original_fingerprint);
+        let config: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
+        assert!(config["mcpServers"].get("docs").is_none());
+        assert_eq!(config["mcpServers"]["docs-renamed"]["command"], "npx");
+        assert_eq!(config["mcpServers"]["keep"]["command"], "keep");
+        assert_eq!(status(&library, &home, &state.deployments[0]), "configured");
+        assert!(discover_existing(&home, &state, "mcp")
+            .iter()
+            .all(|item| item.name != "docs"));
+
+        write_test_mcp(&library, "docs-final", "npx");
+        assert_eq!(status(&library, &home, &state.deployments[0]), "update");
+        assert!(apply_one(
+            &library, &home, &path, &mut state, "mcp", "claude", "mcp-1", true, true,
+        )
+        .unwrap());
+        let config: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(home.join(".claude.json")).unwrap()).unwrap();
+        assert!(config["mcpServers"].get("docs-renamed").is_none());
+        assert_eq!(config["mcpServers"]["docs-final"]["command"], "npx");
+        assert_eq!(state.deployments[0].name, "docs-final");
+        assert_eq!(status(&library, &home, &state.deployments[0]), "configured");
+    }
+
+    #[test]
+    fn skill_directory_change_migrates_directory_and_removes_old_path() {
+        let dir = test_dir();
+        let home = dir.as_path().join("home");
+        fs::create_dir(&home).unwrap();
+        let library = Library::new(dir.as_path().join("library"));
+        library.ensure().unwrap();
+        fs::create_dir_all(library.root().join("skills/demo-old")).unwrap();
+        fs::write(
+            library.root().join("skills/demo-old/SKILL.md"),
+            "---\nname: demo\ndescription: Demo\n---\nUse demo.\n",
+        )
+        .unwrap();
+        library.write_plain_json(FILE_SKILLS, &serde_json::json!({"groups": [], "skills": [{"id": "skill-1", "directory": "demo-old", "name": "demo", "description": "Demo", "sortOrder": 0, "createdAt": 0, "updatedAt": 0}]})).unwrap();
+        let path = state_path(&library);
+        let mut state = read_state(&path, &home).unwrap();
+        apply_one(
+            &library, &home, &path, &mut state, "skills", "claude", "skill-1", true, false,
+        )
+        .unwrap();
+        let fingerprint = state.deployments[0].fingerprint.clone();
+
+        fs::rename(
+            library.root().join("skills/demo-old"),
+            library.root().join("skills/demo-new"),
+        )
+        .unwrap();
+        library.write_plain_json(FILE_SKILLS, &serde_json::json!({"groups": [], "skills": [{"id": "skill-1", "directory": "demo-new", "name": "demo-new", "description": "Demo", "sortOrder": 0, "createdAt": 0, "updatedAt": 0}]})).unwrap();
+        assert_eq!(status(&library, &home, &state.deployments[0]), "update");
+        assert!(apply_one(
+            &library, &home, &path, &mut state, "skills", "claude", "skill-1", true, false,
+        )
+        .unwrap());
+        assert!(!home.join(".claude/skills/demo-old").exists());
+        assert!(home.join(".claude/skills/demo-new/SKILL.md").is_file());
+        assert_eq!(state.deployments[0].path, ".claude/skills/demo-new");
+        assert_eq!(state.deployments[0].name, "demo-new");
+        assert_eq!(state.deployments[0].fingerprint, fingerprint);
+        assert_eq!(status(&library, &home, &state.deployments[0]), "configured");
+        assert!(snapshot(&library, &home, "skills")
+            .unwrap()
+            .discovered
+            .is_empty());
+    }
+
+    #[test]
+    fn batch_add_preserves_other_agents_existing_old_deployments() {
+        let dir = test_dir();
+        let home = dir.as_path().join("home");
+        fs::create_dir(&home).unwrap();
+        let library = Library::new(dir.as_path().join("library"));
+        library.ensure().unwrap();
+        write_test_mcp(&library, "docs", "old-cmd");
+        let path = state_path(&library);
+        let mut state = read_state(&path, &home).unwrap();
+        let initial = vec!["claude".to_string()];
+        assign_global(
+            &library,
+            &home,
+            &path,
+            &mut state,
+            GlobalAssignOptions {
+                kind: "mcp",
+                resource_id: "mcp-1",
+                agent_ids: &initial,
+                force_agent_id: None,
+                preserve_existing: false,
+            },
+        )
+        .unwrap();
+        let claude_old = state
+            .deployments
+            .iter()
+            .find(|entry| entry.agent_id == "claude")
+            .unwrap()
+            .fingerprint
+            .clone();
+
+        write_test_mcp(&library, "docs", "new-cmd");
+        let additions = vec!["claude".to_string(), "codex".to_string()];
+        let result = assign_global(
+            &library,
+            &home,
+            &path,
+            &mut state,
+            GlobalAssignOptions {
+                kind: "mcp",
+                resource_id: "mcp-1",
+                agent_ids: &additions,
+                force_agent_id: None,
+                preserve_existing: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(result.applied, 1);
+        assert!(result.failures.is_empty());
+        assert_eq!(state.deployments.len(), 2);
+
+        let claude_target = mcp_target(target("claude").unwrap()).unwrap();
+        let claude_doc = McpDocument::read(&home, claude_target).unwrap();
+        assert_eq!(
+            claude_doc.entry(claude_target, "docs").unwrap().unwrap()["command"],
+            "old-cmd"
+        );
+        let codex_target = mcp_target(target("codex").unwrap()).unwrap();
+        let codex_doc = McpDocument::read(&home, codex_target).unwrap();
+        assert_eq!(
+            codex_doc.entry(codex_target, "docs").unwrap().unwrap()["command"],
+            "new-cmd"
+        );
+        assert_eq!(
+            state
+                .deployments
+                .iter()
+                .find(|entry| entry.agent_id == "claude")
+                .unwrap()
+                .fingerprint,
+            claude_old
+        );
+
+        // 未列入 agent_ids 的既有部署同样保留；普通全量指派仍可按需同步。
+        let gemini_only = vec!["gemini".to_string()];
+        assign_global(
+            &library,
+            &home,
+            &path,
+            &mut state,
+            GlobalAssignOptions {
+                kind: "mcp",
+                resource_id: "mcp-1",
+                agent_ids: &gemini_only,
+                force_agent_id: None,
+                preserve_existing: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(state.deployments.len(), 3);
+        let claude_entry = state
+            .deployments
+            .iter()
+            .find(|entry| entry.agent_id == "claude")
+            .unwrap();
+        assert_eq!(status(&library, &home, claude_entry), "update");
+
+        let sync_all = vec![
+            "claude".to_string(),
+            "codex".to_string(),
+            "gemini".to_string(),
+        ];
+        let synced = assign_global(
+            &library,
+            &home,
+            &path,
+            &mut state,
+            GlobalAssignOptions {
+                kind: "mcp",
+                resource_id: "mcp-1",
+                agent_ids: &sync_all,
+                force_agent_id: None,
+                preserve_existing: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(synced.applied, 1);
+        assert!(synced.failures.is_empty());
+        assert!(state
+            .deployments
+            .iter()
+            .all(|entry| status(&library, &home, entry) == "configured"));
+    }
+
+    #[test]
+    fn mcp_rename_failure_restores_config_and_manifest() {
+        let dir = test_dir();
+        let home = dir.as_path().join("home");
+        fs::create_dir(&home).unwrap();
+        // 预建父目录，确保原子写路径与正常运行一致。
+        fs::create_dir_all(home.join(".pi/agent")).unwrap();
+        fs::write(
+            home.join(".pi/agent/mcp.json"),
+            r#"{"mcpServers":{"keep":{"command":"keep"}}}"#,
+        )
+        .unwrap();
+        let library = Library::new(dir.as_path().join("library"));
+        library.ensure().unwrap();
+        write_test_mcp(&library, "docs-old", "npx");
+        let path = state_path(&library);
+        let mut state = read_state(&path, &home).unwrap();
+        apply_one(
+            &library, &home, &path, &mut state, "mcp", "pi", "mcp-1", true, false,
+        )
+        .unwrap();
+        let manifest_before = fs::read(&path).unwrap();
+        let config_before = fs::read(home.join(".pi/agent/mcp.json")).unwrap();
+
+        // Pi 的合法名称只允许字母数字、下划线和连字符；目标定义预校验失败时配置与 manifest 均保持原样。
+        write_test_mcp(&library, "bad name!", "npx");
+        assert!(
+            apply_one(&library, &home, &path, &mut state, "mcp", "pi", "mcp-1", true, false,)
+                .is_err()
+        );
+        assert_eq!(
+            fs::read(home.join(".pi/agent/mcp.json")).unwrap(),
+            config_before
+        );
+        assert_eq!(fs::read(&path).unwrap(), manifest_before);
+        assert_eq!(state.deployments[0].name, "docs-old");
     }
 }

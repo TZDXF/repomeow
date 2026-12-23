@@ -247,7 +247,7 @@ pub(super) async fn update_wiki_impl(
                 .map(|(_, _, main_path)| main_path)
                 .unwrap_or_else(|| clean_str(&project_directory))
         };
-        trigger_wiki_update_hooks(&main_path, &project_directory).await;
+        trigger_wiki_update_hooks(&main_path, &project_directory, &result.updated_page_ids).await;
     }
     Ok(json!({
         "updated": !result.updated_page_ids.is_empty(),
@@ -259,12 +259,15 @@ pub(super) async fn update_wiki_impl(
 
 /// CLI Wiki 增量更新实际更新了页面后,经桌面 IPC 触发 wiki_update 阶段 Hook。
 /// 桌面触发失败或超时只输出 stderr 诊断,不影响已完成的 Wiki 更新结果。
-async fn trigger_wiki_update_hooks(main_path: &str, project_directory: &str) {
-    let request = crate::terminal_ipc::TerminalIpcRequest::RunHooks {
+async fn trigger_wiki_update_hooks(
+    main_path: &str,
+    project_directory: &str,
+    updated_page_ids: &[String],
+) {
+    let request = crate::terminal_ipc::TerminalIpcRequest::TriggerWikiUpdateHooks {
         project_directory: main_path.to_string(),
-        stage: "wiki_update".to_string(),
-        hook_id: None,
         work_dir: Some(clean_str(project_directory)),
+        updated_page_ids: updated_page_ids.to_vec(),
     };
     match tokio::time::timeout(
         std::time::Duration::from_secs(20),
