@@ -117,6 +117,96 @@ fn discovers_spring_boot_builds() {
 }
 
 #[test]
+fn nested_maven_reactor_runs_from_its_maven_root() {
+    let dir = temp_project_dir("nested-maven-reactor");
+    fs::create_dir_all(dir.join("admin-server/yudao-server")).unwrap();
+    fs::write(
+        dir.join("admin-server/pom.xml"),
+        "<project><modules><module>yudao-server</module></modules></project>",
+    )
+    .unwrap();
+    fs::write(
+        dir.join("admin-server/yudao-server/pom.xml"),
+        "<project><build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build></project>",
+    )
+    .unwrap();
+    fs::write(dir.join("admin-server/mvnw"), "#!/bin/sh\n").unwrap();
+
+    let files: Vec<PathBuf> = ["admin-server/pom.xml", "admin-server/yudao-server/pom.xml"]
+        .iter()
+        .map(|p| PathBuf::from(p.replace('/', std::path::MAIN_SEPARATOR_STR)))
+        .collect();
+    let groups = java_builds_from_files(&dir, &files);
+    assert_eq!(groups.len(), 1);
+    let group = &groups[0];
+    assert_eq!(group.dir, "admin-server/yudao-server");
+    assert_eq!(group.run_dir, "admin-server");
+
+    let maven = wrapper_prefix("mvnw");
+    assert_eq!(
+        group.run_command,
+        format!(
+            "{maven} install -DskipTests && {maven} -f yudao-server/pom.xml spring-boot:run \
+             \"-Dspring-boot.run.fork=false\" \"-Dspring-boot.run.useTestClasspath=false\""
+        )
+    );
+    let action_cmds: Vec<String> = group
+        .more_actions
+        .iter()
+        .map(|a| a.command.clone())
+        .collect();
+    assert_eq!(
+        action_cmds,
+        vec![
+            format!("{maven} clean -pl yudao-server"),
+            format!("{maven} package -DskipTests -pl yudao-server -am"),
+            format!("{maven} install -DskipTests -pl yudao-server -am"),
+            format!("{maven} test -pl yudao-server -am"),
+        ]
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn nested_standalone_maven_module_runs_from_its_own_directory() {
+    let dir = temp_project_dir("nested-standalone-maven");
+    fs::create_dir_all(dir.join("server")).unwrap();
+    fs::write(
+        dir.join("server/pom.xml"),
+        "<project><build><plugins><plugin><artifactId>spring-boot-maven-plugin</artifactId></plugin></plugins></build></project>",
+    )
+    .unwrap();
+
+    let files = vec![PathBuf::from("server").join("pom.xml")];
+    let groups = java_builds_from_files(&dir, &files);
+    assert_eq!(groups.len(), 1);
+    let group = &groups[0];
+    assert_eq!(group.dir, "server");
+    assert_eq!(group.run_dir, "server");
+    assert_eq!(
+        group.run_command,
+        "mvn spring-boot:run \"-Dspring-boot.run.fork=false\" \"-Dspring-boot.run.useTestClasspath=false\""
+    );
+    let action_cmds: Vec<&str> = group
+        .more_actions
+        .iter()
+        .map(|a| a.command.as_str())
+        .collect();
+    assert_eq!(
+        action_cmds,
+        vec![
+            "mvn clean",
+            "mvn package -DskipTests",
+            "mvn install -DskipTests",
+            "mvn test"
+        ]
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn root_module_runs_directly() {
     let dir = temp_project_dir("root");
     fs::write(

@@ -84,14 +84,19 @@ fn build_run_spec(
     dir_rel: &str,
     tool: JavaBuildTool,
 ) -> (String, String, Vec<JavaCommandAction>) {
-    // wrapper 只在项目根探测(标准布局;gradle 子项目无独立 wrapper)。
+    // Maven 工程可能嵌在未登记为项目根的前后端仓库中。此时应在最外层 Maven
+    // 根工程执行，不能在既没有 pom.xml 也没有 wrapper 的仓库根目录执行。
+    let (maven_run_dir, maven_module) = maven_execution_context(root, dir_rel);
+    let maven_root = root.join(&maven_run_dir);
+
+    // wrapper 只在实际构建根目录探测(标准布局;gradle 子项目无独立 wrapper)。
     // 是否加 `./` 前缀跟随「实际用了哪个命令」而非平台:`./mvnw` / `./gradlew` 是项目内
     // 相对路径,必须显式前缀(unix 不在 PATH 里,且 Windows 用 `mvnw.cmd` 可直接解析);
     // 回退到系统命令 `mvn` / `gradle` 时一律不加——`./mvn` 会去项目目录找不存在的文件,
     // 让无 wrapper 的工程在 macOS/Linux 上整个 Java 运行与生命周期命令全部失败。
     let (maven_cmd, gradle_cmd) = (
         wrapper_or_system(
-            root,
+            &maven_root,
             &["mvnw", "mvnw.cmd"],
             wrapper_name(JavaBuildTool::Maven),
             "mvn",
@@ -109,35 +114,37 @@ fn build_run_spec(
         command,
     };
 
-    let (command, more_actions) = match (tool, dir_rel) {
-        (JavaBuildTool::Maven, ".") => (
-            format!("{maven_cmd} spring-boot:run {SPRING_BOOT_RUN_FLAGS}"),
-            vec![
-                action("java.clean", format!("{maven_cmd} clean")),
-                action("java.package", format!("{maven_cmd} package -DskipTests")),
-                action("java.install", format!("{maven_cmd} install -DskipTests")),
-                action("java.test", format!("{maven_cmd} test")),
-            ],
-        ),
-        (JavaBuildTool::Maven, module) => (
-            format!(
-                "{maven_cmd} install -DskipTests \
-                 && {maven_cmd} -f {module}/pom.xml spring-boot:run {SPRING_BOOT_RUN_FLAGS}"
+    let (command, more_actions) = match tool {
+        JavaBuildTool::Maven => match maven_module.as_deref() {
+            None => (
+                format!("{maven_cmd} spring-boot:run {SPRING_BOOT_RUN_FLAGS}"),
+                vec![
+                    action("java.clean", format!("{maven_cmd} clean")),
+                    action("java.package", format!("{maven_cmd} package -DskipTests")),
+                    action("java.install", format!("{maven_cmd} install -DskipTests")),
+                    action("java.test", format!("{maven_cmd} test")),
+                ],
             ),
-            vec![
-                action("java.clean", format!("{maven_cmd} clean -pl {module}")),
-                action(
-                    "java.package",
-                    format!("{maven_cmd} package -DskipTests -pl {module} -am"),
+            Some(module) => (
+                format!(
+                    "{maven_cmd} install -DskipTests \
+                     && {maven_cmd} -f {module}/pom.xml spring-boot:run {SPRING_BOOT_RUN_FLAGS}"
                 ),
-                action(
-                    "java.install",
-                    format!("{maven_cmd} install -DskipTests -pl {module} -am"),
-                ),
-                action("java.test", format!("{maven_cmd} test -pl {module} -am")),
-            ],
-        ),
-        (JavaBuildTool::Gradle, ".") => (
+                vec![
+                    action("java.clean", format!("{maven_cmd} clean -pl {module}")),
+                    action(
+                        "java.package",
+                        format!("{maven_cmd} package -DskipTests -pl {module} -am"),
+                    ),
+                    action(
+                        "java.install",
+                        format!("{maven_cmd} install -DskipTests -pl {module} -am"),
+                    ),
+                    action("java.test", format!("{maven_cmd} test -pl {module} -am")),
+                ],
+            ),
+        },
+        JavaBuildTool::Gradle if dir_rel == "." => (
             format!("{gradle_cmd} bootRun"),
             vec![
                 action("java.clean", format!("{gradle_cmd} clean")),
@@ -146,8 +153,8 @@ fn build_run_spec(
             ],
         ),
         // 子项目任务路径:a/b -> :a:b:bootRun
-        (JavaBuildTool::Gradle, module) => {
-            let path = module.replace('/', ":");
+        JavaBuildTool::Gradle => {
+            let path = dir_rel.replace('/', ":");
             (
                 format!("{gradle_cmd} :{path}:bootRun"),
                 vec![
@@ -158,8 +165,46 @@ fn build_run_spec(
             )
         }
     };
-    // 统一从项目根执行(子模块场景依赖根目录的 reactor/wrapper)
-    (".".to_string(), command, more_actions)
+    let run_dir = match tool {
+        JavaBuildTool::Maven => maven_run_dir,
+        JavaBuildTool::Gradle => ".".to_string(),
+    };
+    (run_dir, command, more_actions)
+}
+
+/// 返回 Maven 的实际执行目录，以及相对该目录的模块路径。
+/// 项目根本身是 Maven 工程时保持原行为；否则使用最外层的上级 Maven 工程，
+/// 让 install 能解析完整 reactor。若模块没有上级 POM，则作为独立工程直接运行。
+fn maven_execution_context(root: &Path, dir_rel: &str) -> (String, Option<String>) {
+    if dir_rel == "." {
+        return (".".to_string(), None);
+    }
+    if root.join("pom.xml").is_file() {
+        return (".".to_string(), Some(dir_rel.to_string()));
+    }
+
+    let module = Path::new(dir_rel);
+    let mut execution_root = None;
+    let mut ancestor = module.parent();
+    while let Some(path) = ancestor {
+        if path.as_os_str().is_empty() {
+            break;
+        }
+        // 不提前退出：嵌套父工程应使用仓库内最外层的 POM 作为 reactor 根。
+        if root.join(path).join("pom.xml").is_file() {
+            execution_root = Some(path);
+        }
+        ancestor = path.parent();
+    }
+
+    if let Some(build_root) = execution_root {
+        let module_rel = module
+            .strip_prefix(build_root)
+            .expect("Maven 模块应位于其构建根目录内");
+        return (walk::to_slash(build_root), Some(walk::to_slash(module_rel)));
+    }
+
+    (dir_rel.to_string(), None)
 }
 
 /// 选出要执行的命令:项目根存在 wrapper 时用 wrapper(类 Unix 加 `./` 前缀才能在

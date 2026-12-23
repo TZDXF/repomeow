@@ -13,7 +13,7 @@ export interface JavaBuildGroup {
   /** 构建文件所在目录的相对路径('/' 分隔),根目录为 "." */
   dir: string;
   tool: JavaBuildTool;
-  /** 运行命令应执行的工作目录的相对路径(多模块工程统一在项目根执行) */
+  /** 运行命令应执行的工作目录的相对路径(多模块工程在实际构建根目录执行) */
   run_dir: string;
   /** 平台相关的运行命令(优先项目内 wrapper,否则用 PATH 上的 mvn/gradle) */
   run_command: string;

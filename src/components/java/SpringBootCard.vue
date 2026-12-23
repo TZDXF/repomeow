@@ -30,6 +30,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { JDK_FOLLOW_DEFAULT, JDK_SYSTEM_PATH, resolveJavaHome } from "@/lib/jdk";
+import { joinPath } from "@/lib/path";
 import { cmd } from "@/lib/tauri";
 import { usePinsStore } from "@/stores/pins";
 import { useTerminalStore } from "@/stores/terminal";
@@ -128,9 +129,9 @@ function groupLabel(g: JavaBuildGroup): string {
   return g.dir === "." ? t("java.rootDir") : g.dir;
 }
 
-/** 统一执行入口:多模块工程由后端指定执行目录(run_dir 统一为项目根) */
+/** 统一执行入口:多模块工程由后端指定实际构建根目录(run_dir) */
 async function runCommand(g: JavaBuildGroup, command: string) {
-  const cwd = g.run_dir === "." ? undefined : `${props.project.path}/${g.run_dir}`;
+  const cwd = g.run_dir === "." ? undefined : joinPath(props.project.path, g.run_dir);
   try {
     await terminalStore.run(props.project, command, {
       cwd,

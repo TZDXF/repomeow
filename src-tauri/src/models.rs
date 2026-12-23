@@ -731,7 +731,7 @@ pub struct JavaBuildGroup {
     pub dir: String,
     pub tool: JavaBuildTool,
     /// 运行命令应执行的工作目录的相对路径:
-    /// 多模块 Maven/Gradle 子模块统一在项目根执行(见 build_run_spec)
+    /// 多模块 Maven/Gradle 子模块在实际构建根目录执行(见 build_run_spec)
     pub run_dir: String,
     /// 平台相关的运行命令(优先项目内 wrapper,否则用 PATH 上的 mvn/gradle)
     pub run_command: String,
