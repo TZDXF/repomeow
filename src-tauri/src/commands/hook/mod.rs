@@ -2,7 +2,7 @@
 //! Worktree 创建 / 报告前后等)执行项目命令或扩展动作,并支持前置拦截型 Hook。
 //!
 //! 子模块分工:
-//! - `store`:配置校验、CRUD/排序/启停、过滤纯函数、跨项目复制与导入导出、运行历史读写
+//! - `store`:配置校验、CRUD/排序/启停、过滤纯函数、运行历史读写
 //! - `runner`:阶段触发、并发去重合并、串行执行、超时/长驻等待模式、上下文环境变量注入与历史落库
 //! - `actions`:模板与环境变量渲染、各类命令解析、Webhook/AI 动作执行、失败通知
 //! - `native`:项目原生 Git hooks 探测(与应用事件 Hook 区分展示)
@@ -16,9 +16,7 @@ use tauri::{AppHandle, Emitter, State};
 
 use crate::db::Db;
 use crate::error::AppResult;
-use crate::models::{
-    CopyHooksResult, NativeGitHooksInfo, ProjectHook, ProjectHookInput, ProjectHookRun,
-};
+use crate::models::{NativeGitHooksInfo, ProjectHook, ProjectHookInput, ProjectHookRun};
 
 pub(crate) use store::resolve_project_for_path;
 
@@ -144,51 +142,6 @@ pub fn list_project_hook_runs(
 pub fn clear_project_hook_runs(db: State<'_, Db>, project_id: i64) -> AppResult<()> {
     let conn = db.0.lock().unwrap();
     store::clear_hook_runs(&conn, project_id)
-}
-
-#[tauri::command]
-pub fn copy_project_hooks_from(
-    app: AppHandle,
-    db: State<'_, Db>,
-    source_project_id: i64,
-    target_project_id: i64,
-    stage: Option<String>,
-    replace: bool,
-) -> AppResult<CopyHooksResult> {
-    let result = {
-        let conn = db.0.lock().unwrap();
-        store::copy_hooks(
-            &conn,
-            source_project_id,
-            target_project_id,
-            stage.as_deref(),
-            replace,
-        )?
-    };
-    emit_hooks_changed(&app);
-    Ok(result)
-}
-
-#[tauri::command]
-pub fn export_project_hooks(db: State<'_, Db>, project_id: i64) -> AppResult<String> {
-    let conn = db.0.lock().unwrap();
-    store::export_hooks_json(&conn, project_id)
-}
-
-#[tauri::command]
-pub fn import_project_hooks(
-    app: AppHandle,
-    db: State<'_, Db>,
-    project_id: i64,
-    json: String,
-    replace: bool,
-) -> AppResult<CopyHooksResult> {
-    let result = {
-        let conn = db.0.lock().unwrap();
-        store::import_hooks_json(&conn, project_id, &json, replace)?
-    };
-    emit_hooks_changed(&app);
-    Ok(result)
 }
 
 #[tauri::command]

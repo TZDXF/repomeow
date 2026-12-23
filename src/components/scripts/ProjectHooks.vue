@@ -7,23 +7,16 @@ import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import {
   Activity,
-  ArrowLeftRight,
   FolderGit2,
+  Layers,
   ShieldAlert,
-  Sparkles,
   TriangleAlert,
 } from "@lucide/vue";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
+import ScrollArea from "@/components/common/ScrollArea.vue";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { buildCommandSourceSections } from "@/lib/command-source-tree";
 import {
   HOOK_POST_STAGES,
   HOOK_PRE_STAGES,
@@ -40,6 +33,8 @@ import { useProjectAssetsStore } from "@/stores/project-assets";
 import { useProjectOverviewStore } from "@/stores/project-overview";
 import type {
   CustomCommand,
+  HiddenItem,
+  NativeGitHooksInfo,
   Project,
   ProjectHook,
   ProjectHookKind,
@@ -52,8 +47,7 @@ import NativeGitHooksCard from "./hooks/NativeGitHooksCard.vue";
 import { STAGE_ICONS } from "./hooks/hook-meta";
 
 const HookConfigDialog = defineAsyncComponent(() => import("./hooks/HookConfigDialog.vue")),
-  HookRunHistoryDialog = defineAsyncComponent(() => import("./hooks/HookRunHistoryDialog.vue")),
-  HookTransferDialog = defineAsyncComponent(() => import("./hooks/HookTransferDialog.vue"));
+  HookRunHistoryDialog = defineAsyncComponent(() => import("./hooks/HookRunHistoryDialog.vue"));
 
 const props = withDefaults(defineProps<{ project: Project; disabled?: boolean }>(), {
     disabled: false,
@@ -65,27 +59,69 @@ const props = withDefaults(defineProps<{ project: Project; disabled?: boolean }>
   hooks = ref<ProjectHook[]>([]),
   runs = ref<ProjectHookRun[]>([]),
   customCommands = ref<CustomCommand[]>([]),
+  hiddenItems = ref<HiddenItem[]>([]),
+  nativeInfo = ref<NativeGitHooksInfo | null>(null),
+  nativeLoading = ref(false),
+  nativeError = ref(""),
   optionsReady = ref(false),
   adding = ref(false),
   savingOrder = ref(false),
   runningStage = ref(false);
 
-const savedStages = useLocalStorage<Record<string, ProjectHookStage>>(
+let nativeRequestSeq = 0;
+
+const GIT_HOOK_SELECTION = "git";
+
+type HookSelection = ProjectHookStage | typeof GIT_HOOK_SELECTION;
+
+function isHookSelection(value: unknown): value is HookSelection {
+  return (
+    value === GIT_HOOK_SELECTION ||
+    (typeof value === "string" && (HOOK_STAGES as readonly string[]).includes(value))
+  );
+}
+
+const savedStages = useLocalStorage<Record<string, HookSelection>>(
     "repomeow.hook-active-stage",
     {},
   ),
-  activeStage = computed<ProjectHookStage>({
+  activeSelection = computed<HookSelection>({
     get: () => {
       const saved = savedStages.value[String(props.project.id)];
-      return saved && HOOK_STAGES.includes(saved) ? saved : "code_update";
+      return isHookSelection(saved) ? saved : "code_update";
     },
+    set: (selection) => {
+      savedStages.value = { ...savedStages.value, [String(props.project.id)]: selection };
+    },
+  }),
+  activeStage = computed<ProjectHookStage>({
+    get: () =>
+      activeSelection.value === GIT_HOOK_SELECTION ? "code_update" : activeSelection.value,
     set: (stage) => {
-      savedStages.value = { ...savedStages.value, [String(props.project.id)]: stage };
+      activeSelection.value = stage;
     },
   });
 
 const packageGroups = computed(() => assetsStore.assetsOf(props.project)?.package_scripts ?? []),
   options = computed(() => buildHookCommandOptions(customCommands.value, packageGroups.value)),
+  commandSections = computed(() =>
+    buildCommandSourceSections({
+      customCommands: customCommands.value,
+      packageGroups: packageGroups.value,
+      hiddenItems: hiddenItems.value,
+      includeSections: ["custom", "package"],
+      labels: {
+        custom: t("scripts.custom.title"),
+        package: t("scripts.package.title"),
+        compose: t("docker.title"),
+        java: t("java.title"),
+        rootDir: t("scripts.package.rootDir"),
+      },
+    }),
+  ),
+  nativeHookCount = computed(
+    () => nativeInfo.value?.hooks.filter((item) => item.exists).length ?? 0,
+  ),
   activeHooks = computed(() => hooks.value.filter((hook) => hook.stage === activeStage.value)),
   latestByHook = computed(() => latestRunsByHook(runs.value)),
   latestByStage = computed(
@@ -145,6 +181,7 @@ async function loadOptions() {
       assetsStore.refresh(props.project),
     ]);
     customCommands.value = overview.custom_commands;
+    hiddenItems.value = overview.hidden_items;
   } catch (e) {
     toast.error(String(e));
   } finally {
@@ -152,8 +189,29 @@ async function loadOptions() {
   }
 }
 
+async function loadNativeHooks() {
+  const sequence = ++nativeRequestSeq,
+    path = props.project.path;
+  nativeLoading.value = true;
+  nativeError.value = "";
+  try {
+    const info = await cmd<NativeGitHooksInfo>("get_native_git_hooks", { path });
+    if (sequence === nativeRequestSeq) {
+      nativeInfo.value = info;
+    }
+  } catch (e) {
+    if (sequence === nativeRequestSeq) {
+      nativeError.value = String(e);
+    }
+  } finally {
+    if (sequence === nativeRequestSeq) {
+      nativeLoading.value = false;
+    }
+  }
+}
+
 function loadAll() {
-  return Promise.all([loadHooks(), loadRuns(), loadOptions()]);
+  return Promise.all([loadHooks(), loadRuns(), loadOptions(), loadNativeHooks()]);
 }
 
 watch(
@@ -167,6 +225,7 @@ onProjectPageReactivated(() => {
   void loadHooks();
   void loadRuns();
   void loadOptions();
+  void loadNativeHooks();
 });
 onCliDataChanged(["script"], () => void loadAll());
 
@@ -364,7 +423,7 @@ async function confirmRemove() {
   }
 }
 
-// ── 配置、历史、导入导出对话框 ────────────────────────────────────────────────
+// ── 配置与运行历史对话框 ──────────────────────────────────────────────────────
 
 const configOpen = ref(false),
   editingHook = ref<ProjectHook | null>(null),
@@ -372,9 +431,7 @@ const configOpen = ref(false),
   configInitialStage = ref<ProjectHookStage>("code_update"),
   historyOpen = ref(false),
   historyInitialStage = ref<ProjectHookStage | "all">("all"),
-  historyFocusHookId = ref<number | null>(null),
-  transferOpen = ref(false),
-  nativeOpen = ref(false);
+  historyFocusHookId = ref<number | null>(null);
 
 function openEdit(hook: ProjectHook) {
   editingHook.value = hook;
@@ -458,32 +515,6 @@ watch(
 
 <template>
   <div class="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden px-4 pb-3 pt-2.5 sm:px-5">
-    <!-- 紧凑工具栏:不再用大块介绍卡片挤压下方工作区。 -->
-    <div
-      class="flex shrink-0 items-center justify-between gap-3 rounded-lg border bg-muted/20 px-3 py-2"
-    >
-      <div class="flex min-w-0 flex-1 items-center gap-2">
-        <Sparkles class="size-4 shrink-0 text-primary" />
-        <h2 class="shrink-0 text-sm font-semibold">{{ t("hooks.title") }}</h2>
-        <Badge variant="secondary" class="shrink-0 text-[10px] font-normal">
-          {{ t("hooks.totalHooks", { count: hooks.length }) }}
-        </Badge>
-        <p class="min-w-0 truncate text-xs text-muted-foreground" :title="t('hooks.intro')">
-          {{ t("hooks.intro") }}
-        </p>
-      </div>
-      <div class="flex shrink-0 items-center gap-1.5">
-        <Button variant="outline" size="sm" @click="nativeOpen = true">
-          <FolderGit2 class="size-3.5" />
-          {{ t("hooks.native.title") }}
-        </Button>
-        <Button variant="outline" size="sm" @click="transferOpen = true">
-          <ArrowLeftRight class="size-3.5" />
-          {{ t("hooks.transferEntry") }}
-        </Button>
-      </div>
-    </div>
-
     <div
       v-if="disabled"
       class="shrink-0 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-700 dark:text-amber-400"
@@ -495,147 +526,181 @@ watch(
       </div>
     </div>
 
-    <!-- 阶段横向平铺:10 个阶段一次看清,不再把命令库推到首屏下方。 -->
-    <section class="shrink-0 space-y-1.5 rounded-lg border bg-card px-2.5 py-2">
-      <div class="flex flex-wrap items-center gap-1.5">
-        <span
-          class="flex w-20 shrink-0 items-center gap-1 truncate text-[11px] font-medium text-muted-foreground"
-          :title="t('hooks.postGroup')"
-        >
-          <Activity class="size-3" />
-          {{ t("hooks.postGroup") }}
-        </span>
-        <button
-          v-for="stage in HOOK_POST_STAGES"
-          :key="stage"
-          type="button"
-          class="flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-left text-xs transition-colors"
-          :class="
-            activeStage === stage
-              ? 'border-primary/40 bg-primary/10 text-foreground shadow-xs'
-              : 'border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground'
-          "
-          :aria-pressed="activeStage === stage"
-          @click="activeStage = stage"
-        >
-          <component
-            :is="STAGE_ICONS[stage]"
-            class="size-3.5 shrink-0"
-            :class="activeStage === stage ? 'text-primary' : 'text-muted-foreground'"
-          />
-          <span class="font-medium">{{ t(`hooks.stages.${stage}.title`) }}</span>
-          <span
-            v-if="latestByStage.has(stage)"
-            class="size-1.5 shrink-0 rounded-full"
-            :class="stageDotClass(stage)"
-          />
-          <span
-            class="text-[10px] text-muted-foreground"
-            :title="
-              t('hooks.enabledCount', {
-                enabled: enabledCount(stage),
-                total: stageHooks(stage).length,
-              })
-            "
-          >
-            {{ enabledCount(stage) }}/{{ stageHooks(stage).length }}
-          </span>
-        </button>
-      </div>
-
-      <div class="flex flex-wrap items-center gap-1.5 border-t border-border/60 pt-1.5">
-        <span
-          class="flex w-20 shrink-0 items-center gap-1 truncate text-[11px] font-medium text-amber-700 dark:text-amber-400"
-          :title="t('hooks.preGroup')"
-        >
-          <ShieldAlert class="size-3" />
-          {{ t("hooks.preGroup") }}
-        </span>
-        <button
-          v-for="stage in HOOK_PRE_STAGES"
-          :key="stage"
-          type="button"
-          class="flex h-8 items-center gap-1.5 rounded-md border px-2.5 text-left text-xs transition-colors"
-          :class="
-            activeStage === stage
-              ? 'border-amber-500/50 bg-amber-500/15 text-foreground shadow-xs'
-              : 'border-transparent text-muted-foreground hover:bg-amber-500/8 hover:text-foreground'
-          "
-          :aria-pressed="activeStage === stage"
-          @click="activeStage = stage"
-        >
-          <component
-            :is="STAGE_ICONS[stage]"
-            class="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
-          />
-          <span class="font-medium">{{ t(`hooks.stages.${stage}.title`) }}</span>
-          <span
-            v-if="latestByStage.has(stage)"
-            class="size-1.5 shrink-0 rounded-full"
-            :class="stageDotClass(stage)"
-          />
-          <span
-            class="text-[10px] text-muted-foreground"
-            :title="
-              t('hooks.enabledCount', {
-                enabled: enabledCount(stage),
-                total: stageHooks(stage).length,
-              })
-            "
-          >
-            {{ enabledCount(stage) }}/{{ stageHooks(stage).length }}
-          </span>
-        </button>
-        <span class="ml-auto hidden text-[10px] text-muted-foreground 2xl:inline">
-          {{ t("hooks.preStopHint") }} · {{ t("hooks.preOrderNote") }}
-        </span>
-      </div>
-    </section>
-
-    <!-- 命令库与当前阶段详情并排同高,各自内部滚动。 -->
+    <!-- 左：阶段 + Git Hook；中：阶段内容 / Git Hook 只读视图；右：共享命令树 -->
     <div
-      class="grid min-h-0 flex-1 grid-cols-[minmax(14rem,18rem)_minmax(0,1fr)] gap-3 xl:grid-cols-[19rem_minmax(0,1fr)]"
+      class="grid min-h-0 flex-1 grid-cols-[minmax(11rem,13rem)_minmax(0,1fr)_minmax(15rem,19rem)] gap-3 xl:grid-cols-[13.5rem_minmax(0,1fr)_20rem]"
     >
+      <aside class="flex min-h-0 flex-col overflow-hidden rounded-xl border bg-card">
+        <div class="flex shrink-0 items-center gap-2 border-b px-3 py-2.5">
+          <Layers class="size-4 text-primary" />
+          <h2 class="text-sm font-semibold">{{ t("hooks.stageListTitle") }}</h2>
+          <Badge variant="secondary" class="text-[10px] font-normal">{{ hooks.length }}</Badge>
+        </div>
+
+        <ScrollArea class="min-h-0 flex-1">
+          <div class="space-y-3 px-2 py-2.5">
+            <div class="space-y-0.5">
+              <div
+                class="flex items-center gap-1.5 px-1.5 pb-1 text-[11px] font-medium text-muted-foreground"
+              >
+                <Activity class="size-3" />
+                <span class="truncate" :title="t('hooks.postGroup')">{{
+                  t("hooks.postGroup")
+                }}</span>
+              </div>
+              <button
+                v-for="stage in HOOK_POST_STAGES"
+                :key="stage"
+                type="button"
+                class="flex h-8 w-full items-center gap-2 rounded-md border px-2 text-left text-xs transition-colors"
+                :class="
+                  activeSelection === stage
+                    ? 'border-primary/40 bg-primary/10 text-foreground'
+                    : 'border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                "
+                :aria-pressed="activeSelection === stage"
+                @click="activeSelection = stage"
+              >
+                <component :is="STAGE_ICONS[stage]" class="size-3.5 shrink-0" />
+                <span class="min-w-0 flex-1 truncate font-medium">{{
+                  t(`hooks.stages.${stage}.title`)
+                }}</span>
+                <span
+                  v-if="latestByStage.has(stage)"
+                  class="size-1.5 shrink-0 rounded-full"
+                  :class="stageDotClass(stage)"
+                />
+                <span
+                  class="text-[10px] text-muted-foreground"
+                  :title="
+                    t('hooks.enabledCount', {
+                      enabled: enabledCount(stage),
+                      total: stageHooks(stage).length,
+                    })
+                  "
+                >
+                  {{ enabledCount(stage) }}/{{ stageHooks(stage).length }}
+                </span>
+              </button>
+            </div>
+
+            <div class="space-y-0.5 border-t pt-2.5">
+              <div
+                class="flex items-center gap-1.5 px-1.5 pb-1 text-[11px] font-medium text-amber-700 dark:text-amber-400"
+              >
+                <ShieldAlert class="size-3 shrink-0" />
+                <span class="truncate" :title="t('hooks.preGroup')">{{ t("hooks.preGroup") }}</span>
+              </div>
+              <button
+                v-for="stage in HOOK_PRE_STAGES"
+                :key="stage"
+                type="button"
+                class="flex h-8 w-full items-center gap-2 rounded-md border px-2 text-left text-xs transition-colors"
+                :class="
+                  activeSelection === stage
+                    ? 'border-amber-500/50 bg-amber-500/15 text-foreground'
+                    : 'border-transparent text-muted-foreground hover:bg-amber-500/8 hover:text-foreground'
+                "
+                :aria-pressed="activeSelection === stage"
+                @click="activeSelection = stage"
+              >
+                <component
+                  :is="STAGE_ICONS[stage]"
+                  class="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+                />
+                <span class="min-w-0 flex-1 truncate font-medium">{{
+                  t(`hooks.stages.${stage}.title`)
+                }}</span>
+                <span
+                  v-if="latestByStage.has(stage)"
+                  class="size-1.5 shrink-0 rounded-full"
+                  :class="stageDotClass(stage)"
+                />
+                <span
+                  class="text-[10px] text-muted-foreground"
+                  :title="
+                    t('hooks.enabledCount', {
+                      enabled: enabledCount(stage),
+                      total: stageHooks(stage).length,
+                    })
+                  "
+                >
+                  {{ enabledCount(stage) }}/{{ stageHooks(stage).length }}
+                </span>
+              </button>
+            </div>
+
+            <div class="space-y-0.5 border-t pt-2.5">
+              <div class="px-1.5 pb-1 text-[11px] font-medium text-muted-foreground">Git</div>
+              <button
+                type="button"
+                class="flex h-9 w-full items-center gap-2 rounded-md border px-2 text-left text-xs transition-colors"
+                :class="
+                  activeSelection === GIT_HOOK_SELECTION
+                    ? 'border-primary/40 bg-primary/10 text-foreground'
+                    : 'border-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground'
+                "
+                :aria-pressed="activeSelection === GIT_HOOK_SELECTION"
+                @click="activeSelection = GIT_HOOK_SELECTION"
+              >
+                <FolderGit2 class="size-4 shrink-0 text-primary" />
+                <span class="min-w-0 flex-1 truncate font-medium">{{
+                  t("hooks.gitHookEntry")
+                }}</span>
+                <Badge
+                  v-if="nativeInfo"
+                  variant="secondary"
+                  class="h-5 px-1.5 text-[10px] font-normal"
+                >
+                  {{ nativeHookCount }}
+                </Badge>
+              </button>
+            </div>
+          </div>
+        </ScrollArea>
+      </aside>
+
+      <div class="flex min-h-0 min-w-0 flex-col">
+        <HookStagePanel
+          v-if="activeSelection !== GIT_HOOK_SELECTION"
+          :key="`${project.id}:${activeStage}`"
+          :stage="activeStage"
+          :hooks="activeHooks"
+          :options="options"
+          :options-ready="optionsReady"
+          :latest-runs="latestByHook"
+          :disabled="disabled"
+          :adding="adding"
+          :saving-order="savingOrder"
+          :running-stage="runningStage"
+          @drop-choice="onDropChoice"
+          @reorder="(ids) => void persistOrder(ids)"
+          @run-hook="(hook) => void runNow(hook)"
+          @run-stage="void runNow()"
+          @open-history="openHistory"
+          @edit="openEdit"
+          @remove="pendingRemove = $event"
+          @toggle-enabled="(payload) => void toggleEnabled(payload)"
+        />
+        <NativeGitHooksCard
+          v-else
+          :info="nativeInfo"
+          :loading="nativeLoading"
+          :error="nativeError"
+          @refresh="void loadNativeHooks()"
+        />
+      </div>
+
       <HookCommandLibrary
         fill-height
-        :options="options"
+        :sections="commandSections"
         :options-ready="optionsReady"
         :disabled="disabled"
         :adding="adding"
+        :draggable="activeSelection !== GIT_HOOK_SELECTION"
         @add-choice="(payload) => void addChoice(payload)"
       />
-
-      <HookStagePanel
-        :key="`${project.id}:${activeStage}`"
-        :stage="activeStage"
-        :hooks="activeHooks"
-        :options="options"
-        :options-ready="optionsReady"
-        :latest-runs="latestByHook"
-        :disabled="disabled"
-        :adding="adding"
-        :saving-order="savingOrder"
-        :running-stage="runningStage"
-        @drop-choice="onDropChoice"
-        @reorder="(ids) => void persistOrder(ids)"
-        @run-hook="(hook) => void runNow(hook)"
-        @run-stage="void runNow()"
-        @open-history="openHistory"
-        @edit="openEdit"
-        @remove="pendingRemove = $event"
-        @toggle-enabled="(payload) => void toggleEnabled(payload)"
-      />
     </div>
-
-    <Dialog v-model:open="nativeOpen">
-      <DialogContent class="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
-        <DialogHeader class="sr-only">
-          <DialogTitle>{{ t("hooks.native.title") }}</DialogTitle>
-          <DialogDescription>{{ t("hooks.native.description") }}</DialogDescription>
-        </DialogHeader>
-        <NativeGitHooksCard :path="project.path" default-open />
-      </DialogContent>
-    </Dialog>
 
     <HookConfigDialog
       v-model:open="configOpen"
@@ -652,12 +717,6 @@ watch(
       :initial-stage="historyInitialStage"
       :focus-hook-id="historyFocusHookId"
       @open-session="(sessionId) => void onOpenSession(sessionId)"
-    />
-    <HookTransferDialog
-      v-model:open="transferOpen"
-      :project-id="project.id"
-      :project-name="project.name"
-      @transferred="void loadHooks()"
     />
 
     <ConfirmDialog

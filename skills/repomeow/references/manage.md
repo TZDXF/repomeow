@@ -99,7 +99,7 @@ repomeow-cli service up -p . --name build --shell powershell --command 'pnpm bui
 
 ## 项目阶段 Hook
 
-通过 PATH 直接调用 `repomeow-cli hook`。除 `run` 外的子命令直接读写本地数据库(`hook save/delete/set-enabled/copy/import` 会同步刷新桌面 Hook 视图),不要求桌面在线;`hook run` 通过 IPC 交给桌面 Hook Runner 执行,桌面未运行会自动拉起桌面应用。
+通过 PATH 直接调用 `repomeow-cli hook`。除 `run` 外的子命令直接读写本地数据库(`hook save/delete/set-enabled` 会同步刷新桌面 Hook 视图),不要求桌面在线;`hook run` 通过 IPC 交给桌面 Hook Runner 执行,桌面未运行会自动拉起桌面应用。
 
 ```powershell
 repomeow-cli hook stages
@@ -109,9 +109,6 @@ repomeow-cli hook save --project-id <id> --stage commit --kind inlineCommand --t
 repomeow-cli hook save --id <hookId> --label 新名称 --enabled false   # 更新未传字段保留原值
 repomeow-cli hook set-enabled --id <hookId> --enabled true
 repomeow-cli hook delete --id <hookId>
-repomeow-cli hook copy --source-project-id 1 --target-project-id 2 [--stage commit] [--replace]
-repomeow-cli hook export -p <项目目录> > hooks.json
-repomeow-cli hook import -p <项目目录> (--json '<JSON>' | --file hooks.json) [--replace]
 repomeow-cli hook run -p <项目目录> --stage commit [--work-dir <worktree目录>] [--timeout-secs 900] [--no-wait]
 repomeow-cli hook run --hook-id <hookId> [--no-wait]
 ```

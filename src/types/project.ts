@@ -165,11 +165,6 @@ export interface ProjectHookRun {
   duration_ms: number | null;
 }
 
-export interface CopyHooksResult {
-  added: number;
-  skipped_labels: string[];
-}
-
 export interface NativeGitHookEntry {
   name: string;
   path: string;

@@ -154,48 +154,6 @@ pub(super) enum HookCommands {
         #[arg(long, default_value_t = DEFAULT_RUN_TIMEOUT_SECS)]
         timeout_secs: i64,
     },
-    /// 从另一个项目复制 Hook 配置
-    Copy {
-        /// 源项目 id
-        #[arg(long)]
-        source_project_id: i64,
-        /// 目标项目 id
-        #[arg(long)]
-        target_project_id: i64,
-        /// 仅复制指定阶段
-        #[arg(long)]
-        stage: Option<String>,
-        /// 复制前清空目标项目对应阶段的现有 Hook
-        #[arg(long)]
-        replace: bool,
-    },
-    /// 导出项目 Hook 配置为标准 JSON 文档
-    Export {
-        /// 项目目录(与 --project-id 二选一)
-        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
-        project_directory: Option<String>,
-        /// 项目 id(与 --project-directory 二选一)
-        #[arg(long)]
-        project_id: Option<i64>,
-    },
-    /// 从 JSON 字符串或文件导入项目 Hook 配置
-    Import {
-        /// 项目目录(与 --project-id 二选一)
-        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
-        project_directory: Option<String>,
-        /// 项目 id(与 --project-directory 二选一)
-        #[arg(long)]
-        project_id: Option<i64>,
-        /// Hook 导出 JSON 字符串(与 --file 二选一)
-        #[arg(long)]
-        json: Option<String>,
-        /// Hook 导出 JSON 文件路径(与 --json 二选一)
-        #[arg(long)]
-        file: Option<PathBuf>,
-        /// 导入前删除 JSON 中出现阶段的现有 Hook
-        #[arg(long)]
-        replace: bool,
-    },
 }
 
 #[derive(Debug, Default)]
@@ -711,90 +669,6 @@ pub(super) async fn execute(command: HookCommands) -> Result<Value, ToolFailure>
                 },
                 None,
             )
-            .await
-        }
-        HookCommands::Copy {
-            source_project_id,
-            target_project_id,
-            stage,
-            replace,
-        } => {
-            if let Some(stage) = stage.as_deref() {
-                validate_stage(stage)?;
-            }
-            super::blocking_tool("复制 Hook 任务失败", move || {
-                let root = data_root_or_default(None)?;
-                let db = open_db(&root)?;
-                let conn = db.0.lock().unwrap();
-                let result = store::copy_hooks(
-                    &conn,
-                    source_project_id,
-                    target_project_id,
-                    stage.as_deref(),
-                    replace,
-                )
-                .map_err(|e| map_app_err("复制 Hook 配置失败", e))?;
-                Ok(json!(result))
-            })
-            .await
-        }
-        HookCommands::Export {
-            project_directory,
-            project_id,
-        } => {
-            super::blocking_tool("导出 Hook 任务失败", move || {
-                let root = data_root_or_default(None)?;
-                let db = open_db(&root)?;
-                let conn = db.0.lock().unwrap();
-                let (pid, _) =
-                    resolve_project_target(&conn, project_id, project_directory.as_deref(), true)?
-                        .expect("required project target");
-                let raw = store::export_hooks_json(&conn, pid)
-                    .map_err(|e| map_app_err("导出 Hook 配置失败", e))?;
-                serde_json::from_str::<Value>(&raw).map_err(|e| {
-                    ToolFailure::new("hook_export_invalid_json", "导出的 Hook JSON 格式无效")
-                        .with_detail(e.to_string())
-                })
-            })
-            .await
-        }
-        HookCommands::Import {
-            project_directory,
-            project_id,
-            json,
-            file,
-            replace,
-        } => {
-            super::blocking_tool("导入 Hook 任务失败", move || {
-                let raw = match (json, file) {
-                    (Some(_), Some(_)) => {
-                        return Err(ToolFailure::new(
-                            "invalid_arguments",
-                            "--json 与 --file 不能同时使用",
-                        ));
-                    }
-                    (Some(raw), None) => raw,
-                    (None, Some(path)) => std::fs::read_to_string(&path).map_err(|e| {
-                        ToolFailure::new("hook_import_read_failed", "读取 Hook 导入文件失败")
-                            .with_detail(format!("{}: {e}", path.display()))
-                    })?,
-                    (None, None) => {
-                        return Err(ToolFailure::new(
-                            "invalid_arguments",
-                            "请指定 --json 或 --file",
-                        ));
-                    }
-                };
-                let root = data_root_or_default(None)?;
-                let db = open_db(&root)?;
-                let conn = db.0.lock().unwrap();
-                let (pid, _) =
-                    resolve_project_target(&conn, project_id, project_directory.as_deref(), true)?
-                        .expect("required project target");
-                let result = store::import_hooks_json(&conn, pid, &raw, replace)
-                    .map_err(|e| map_app_err("导入 Hook 配置失败", e))?;
-                Ok(json!(result))
-            })
             .await
         }
     }

@@ -153,7 +153,7 @@ repomeow-cli script delete --id 1
 
 ### `hook`
 
-项目阶段 Hook 查询、配置与手动触发。`stages`/`list`/`runs`/`export` 为纯数据库读取,不需要桌面运行;`save`/`delete`/`set-enabled`/`copy`/`import` 直接写 SQLite 配置并声明 `script` 写域,桌面在线时 Hook 页面会自动刷新;`run` 通过 `TerminalIpcRequest::RunHooks` 交给桌面应用内的 Hook Runner 执行(桌面未运行时会自动拉起桌面 GUI,由桌面后台执行 Hook)。
+项目阶段 Hook 查询、配置与手动触发。`stages`/`list`/`runs` 为纯数据库读取,不需要桌面运行;`save`/`delete`/`set-enabled` 直接写 SQLite 配置并声明 `script` 写域,桌面在线时 Hook 页面会自动刷新;`run` 通过 `TerminalIpcRequest::RunHooks` 交给桌面应用内的 Hook Runner 执行(桌面未运行时会自动拉起桌面 GUI,由桌面后台执行 Hook)。
 
 ```powershell
 repomeow-cli hook stages
@@ -165,13 +165,10 @@ repomeow-cli hook delete --id <hookId>
 repomeow-cli hook set-enabled --id <hookId> --enabled true|false
 repomeow-cli hook run (-p <项目目录> | --project-id <id>) --stage <阶段> [--work-dir <worktree目录>] [--no-wait] [--timeout-secs 900]
 repomeow-cli hook run --hook-id <hookId> [--stage <阶段>] [--work-dir <worktree目录>] [--no-wait] [--timeout-secs 900]
-repomeow-cli hook copy --source-project-id 1 --target-project-id 2 [--stage commit] [--replace]
-repomeow-cli hook export (-p <项目目录> | --project-id <id>) > hooks.json
-repomeow-cli hook import (-p <项目目录> | --project-id <id>) (--json '<JSON>' | --file ./hooks.json) [--replace]
 ```
 
 通用规则:
-- 项目标识:`-p/--project-directory` 与 `--project-id` 二选一(同时传或都不传且无法从 `--id`/`--hook-id` 推断时返回 `project_not_found` 或 `invalid_arguments`)。`-p` 支持主工作区或 worktree 路径,会解析到所属主项目。`save --id` 更新时和 `run --hook-id` 时可省略项目参数(从 Hook 记录反查项目;若同时传了项目参数则必须与 Hook 所属项目一致)。`copy` 只接受 `--source-project-id` 与 `--target-project-id`。
+- 项目标识:`-p/--project-directory` 与 `--project-id` 二选一(同时传或都不传且无法从 `--id`/`--hook-id` 推断时返回 `project_not_found` 或 `invalid_arguments`)。`-p` 支持主工作区或 worktree 路径,会解析到所属主项目。`save --id` 更新时和 `run --hook-id` 时可省略项目参数(从 Hook 记录反查项目;若同时传了项目参数则必须与 Hook 所属项目一致)。
 - `stages` 返回 `{"stages":[{"name","blocking"},...],"kinds":[...]}`。阶段顺序固定:`code_update`(代码更新)、`branch_switch`(分支切换)、`commit`(提交)、`push`(推送)、`worktree_create`(Worktree 创建)、`wiki_update`(Wiki 更新)、`report_after`(报告生成后)为事后旁路型(`blocking=false`);`before_pull`、`before_push`、`before_report` 为前置拦截型(`blocking=true`,仅 RepoMeow 内对应主流程触发,失败会中止主流程)。
 - `kind` 支持 6 种(`target_key` 与 `--action-config` JSON 对应关系):
 
@@ -185,7 +182,7 @@ repomeow-cli hook import (-p <项目目录> | --project-id <id>) (--json '<JSON>
 | `aiPrompt` | 提示词文本 | `{"systemPrompt":"...","maxOutputTokens":2000}` |
 
 - `save` 布尔参数使用显式值(`--enabled true` / `--enabled false`、`--notify-on-failure true|false`,兼容 `1/0`、`yes/no`),不支持裸 `--enabled`;未传时创建用默认值(`enabled=true, timeout_secs=600, wait_mode="exit", on_failure="continue", source_filter="all", cwd_mode="project", notify_on_failure=true`),更新保留原值。`--timeout-secs` 允许 0(表示不限时),负数报错;配置合法性(stage/kind 组合、timeout、action_config 必填字段、working_dir 安全相对路径、判重)由后端 `validate_input` 校验,返回 `hook_stage_unknown` / `hook_kind_unknown` / `hook_invalid_config` / `hook_duplicate` 等错误码。输出为保存后的 `ProjectHook` JSON(snake_case 字段,含 `id`、`project_id`、`sort_order` 等)。
-- `set-enabled` 返回 `{"id":...,"enabled":true|false}`;`delete` 返回 `{"deleted":true,"id":...}`;`copy`/`import` 返回 `{"added":数量,"skipped_labels":[...]}`;`import` 的 `--json` 与 `--file` 二选一,`--replace` 会先删除 JSON 中出现的阶段的现有 Hook。`export` 输出标准 JSON 文档(`{"version":1,"hooks":[...]}`,可直接 `>` 重定向,不含项目 id 与时间戳)。
+- `set-enabled` 返回 `{"id":...,"enabled":true|false}`;`delete` 返回 `{"deleted":true,"id":...}`。
 - `runs` 的 `--limit` 范围 `1..=500`(默认 50),返回 `{"runs":[...]}`(按 id 倒序;`status` 可能为 `queued`/`running`/`succeeded`/`failed`/`timeout`/`skipped`)。`--batch-id` 只返回该批次记录。
 - `run` 的 `--stage` 与 `--hook-id` 至少给一个;只给 `--hook-id` 时自动取该 Hook 的 `stage` 与所属项目,指定 `--hook-id` 运行时忽略 `enabled` 与过滤条件。`--work-dir` 指定执行所在的 worktree 目录。执行结果状态与退出码:
   - `--no-wait`:桌面预插 `queued` 记录后立即返回退出码 `0` 与 `{"batchId","projectId","total","waiting":false}`,不等待执行完成。

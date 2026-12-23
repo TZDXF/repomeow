@@ -5,13 +5,10 @@ use std::path::{Component, Path, PathBuf};
 
 use globset::{GlobBuilder, GlobMatcher};
 use rusqlite::{params, Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
 
 use crate::commands::script;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::models::{
-    CopyHooksResult, HookTriggerContext, ProjectHook, ProjectHookInput, ProjectHookRun,
-};
+use crate::models::{HookTriggerContext, ProjectHook, ProjectHookInput, ProjectHookRun};
 use crate::path_util::{canonical_clean, clean_str};
 use crate::time_util::now_ts;
 
@@ -878,183 +875,6 @@ pub(crate) fn prune_hook_runs(conn: &Connection, project_id: i64) -> AppResult<(
     Ok(())
 }
 
-fn push_skipped(skipped: &mut Vec<String>, label: &str) {
-    if !skipped.iter().any(|item| item == label) {
-        skipped.push(label.to_string());
-    }
-}
-
-/// 跨项目复制(replace=true 时先清空目标项目对应阶段/全部 Hook;customCommand 按命令文本匹配目标项目,
-/// 找不到则转成 inlineCommand;packageScript 目标不存在则记入 skipped_labels 跳过)。
-pub(crate) fn copy_hooks(
-    conn: &Connection,
-    source_project_id: i64,
-    target_project_id: i64,
-    stage: Option<&str>,
-    replace: bool,
-) -> AppResult<CopyHooksResult> {
-    project_path_at(conn, source_project_id)?;
-    let target_path = project_path_at(conn, target_project_id)?;
-    let source_hooks: Vec<ProjectHook> = match stage {
-        Some(s) if !s.trim().is_empty() => list_stage_hooks(conn, source_project_id, s)?,
-        _ => list_hooks(conn, source_project_id)?,
-    };
-
-    let tx = conn.unchecked_transaction()?;
-    if replace {
-        match stage {
-            Some(s) if !s.trim().is_empty() => {
-                tx.execute(
-                    "DELETE FROM project_hooks WHERE project_id = ?1 AND stage = ?2",
-                    params![target_project_id, s],
-                )?;
-            }
-            _ => {
-                tx.execute(
-                    "DELETE FROM project_hooks WHERE project_id = ?1",
-                    params![target_project_id],
-                )?;
-            }
-        }
-    }
-
-    let mut added = 0i64;
-    let mut skipped_labels: Vec<String> = Vec::new();
-    for hook in &source_hooks {
-        let mut input = ProjectHookInput::from_hook(hook);
-        match hook.kind.as_str() {
-            "customCommand" => {
-                let source_cmd: Option<(String, String)> = hook
-                    .target_key
-                    .trim()
-                    .parse::<i64>()
-                    .ok()
-                    .and_then(|cid| {
-                        tx.query_row(
-                            "SELECT command, name FROM custom_commands WHERE id = ?1 AND project_id = ?2",
-                            params![cid, source_project_id],
-                            |row| Ok((row.get(0)?, row.get(1)?)),
-                        )
-                        .optional()
-                        .ok()
-                        .flatten()
-                    });
-                let Some((command_text, cmd_name)) = source_cmd else {
-                    push_skipped(&mut skipped_labels, &hook.label);
-                    continue;
-                };
-                let mapped_id: Option<i64> = tx
-                    .query_row(
-                        "SELECT id FROM custom_commands
-                         WHERE project_id = ?1 AND command = ?2 ORDER BY id LIMIT 1",
-                        params![target_project_id, command_text],
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                if let Some(tid) = mapped_id {
-                    input.kind = "customCommand".into();
-                    input.target_key = tid.to_string();
-                } else {
-                    input.kind = "inlineCommand".into();
-                    input.target_key = command_text;
-                    if input.label.trim().is_empty() {
-                        input.label = cmd_name;
-                    }
-                }
-            }
-            "packageScript" if resolve_package_script(&target_path, &hook.target_key).is_none() => {
-                push_skipped(&mut skipped_labels, &hook.label);
-                continue;
-            }
-            _ => {}
-        }
-        let fallback_label = if input.label.trim().is_empty() {
-            default_label(&tx, target_project_id, &input)
-        } else {
-            input.label.clone()
-        };
-        match save_hook_inner(&tx, None, target_project_id, &input, None) {
-            Ok(_) => added += 1,
-            Err(ref e) if e.code_enum() == ErrorCode::HookDuplicate => {
-                push_skipped(&mut skipped_labels, &fallback_label);
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    tx.commit()?;
-    Ok(CopyHooksResult {
-        added,
-        skipped_labels,
-    })
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HookExportFile {
-    version: u32,
-    hooks: Vec<ProjectHookInput>,
-}
-
-/// 导出 JSON:形如 {"version":1,"hooks":[{stage, kind, targetKey, label, ...}]}(不含项目 id/时间戳)。
-pub(crate) fn export_hooks_json(conn: &Connection, project_id: i64) -> AppResult<String> {
-    let hooks = list_hooks(conn, project_id)?
-        .iter()
-        .map(ProjectHookInput::from_hook)
-        .collect();
-    serde_json::to_string_pretty(&HookExportFile { version: 1, hooks })
-        .map_err(|e| invalid_config(e.to_string()))
-}
-
-/// 从 JSON 导入(replace=true 时先删除 JSON 中出现的所有 stage 的现有 Hook;格式非法返回 HookInvalidConfig)。
-pub(crate) fn import_hooks_json(
-    conn: &Connection,
-    project_id: i64,
-    json: &str,
-    replace: bool,
-) -> AppResult<CopyHooksResult> {
-    project_path_at(conn, project_id)?;
-    let file: HookExportFile =
-        serde_json::from_str(json).map_err(|e| invalid_config(format!("invalid JSON: {e}")))?;
-    if file.version != 1 {
-        return Err(invalid_config(format!(
-            "unsupported export version: {}",
-            file.version
-        )));
-    }
-
-    let tx = conn.unchecked_transaction()?;
-    if replace {
-        let stages: HashSet<&str> = file.hooks.iter().map(|h| h.stage.as_str()).collect();
-        for s in stages {
-            tx.execute(
-                "DELETE FROM project_hooks WHERE project_id = ?1 AND stage = ?2",
-                params![project_id, s],
-            )?;
-        }
-    }
-    let mut added = 0i64;
-    let mut skipped_labels: Vec<String> = Vec::new();
-    for input in &file.hooks {
-        let fallback_label = if input.label.trim().is_empty() {
-            default_label(&tx, project_id, input)
-        } else {
-            input.label.clone()
-        };
-        match save_hook_inner(&tx, None, project_id, input, None) {
-            Ok(_) => added += 1,
-            Err(ref e) if e.code_enum() == ErrorCode::HookDuplicate => {
-                push_skipped(&mut skipped_labels, &fallback_label);
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    tx.commit()?;
-    Ok(CopyHooksResult {
-        added,
-        skipped_labels,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1536,196 +1356,67 @@ mod tests {
     }
 
     #[test]
-    fn copy_export_import_and_history_lifecycle() {
-        let (src_conn, src_pid, src_path) = setup_project("copy-src", r#"{"build":"vite build"}"#);
-        // 共享同一内存库以跨项目复制
-        let dst_dir = temp_project_dir("copy-dst");
-        std::fs::write(
-            Path::new(&dst_dir).join("package.json"),
-            r#"{"name":"dst","scripts":{"other":"echo"}}"#,
-        )
-        .unwrap();
-        let dst_pid = project::add(&src_conn, &dst_dir, "dst", "").unwrap().id;
-
-        let src_custom =
-            script::create_command(&src_conn, src_pid, "源命令", "pnpm lint", "", "").unwrap();
-        script::create_command(&src_conn, dst_pid, "目标已有同名命令", "pnpm lint", "", "")
-            .unwrap();
-        let other_custom =
-            script::create_command(&src_conn, src_pid, "独有命令", "pnpm test:e2e", "", "")
-                .unwrap();
-
-        let src_cc = save_hook(
-            &src_conn,
+    fn history_lifecycle() {
+        let (conn, pid, path) = setup_project("history", r#"{"build":"vite build"}"#);
+        let hook_a = save_hook(
+            &conn,
             None,
-            src_pid,
-            &base_input("commit", "customCommand", &src_custom.id.to_string()),
+            pid,
+            &base_input("commit", "inlineCommand", "echo a"),
             None,
         )
         .unwrap();
-        let src_only = save_hook(
-            &src_conn,
+        let hook_b = save_hook(
+            &conn,
             None,
-            src_pid,
-            &base_input("commit", "customCommand", &other_custom.id.to_string()),
-            None,
-        )
-        .unwrap();
-        save_hook(
-            &src_conn,
-            None,
-            src_pid,
-            &base_input("commit", "packageScript", ".\nbuild"),
-            None,
-        )
-        .unwrap();
-        // 目标项目有 .\nbuild 不存在 -> 跳过记 skipped_labels
-        save_hook(
-            &src_conn,
-            None,
-            src_pid,
-            &base_input("push", "packageScript", ".\nbuild"),
+            pid,
+            &base_input("commit", "inlineCommand", "echo b"),
             None,
         )
         .unwrap();
 
-        // 仅复制 commit 阶段
-        let res = copy_hooks(&src_conn, src_pid, dst_pid, Some("commit"), true).unwrap();
-        assert_eq!(res.added, 2);
-        assert_eq!(res.skipped_labels.len(), 1);
-        let dst_commit = list_stage_hooks(&src_conn, dst_pid, "commit").unwrap();
-        assert_eq!(dst_commit.len(), 2);
-        assert_eq!(dst_commit[0].kind, "customCommand");
-        assert_eq!(dst_commit[0].target_key, {
-            let target_cc: i64 = src_conn
-                .query_row(
-                    "SELECT id FROM custom_commands WHERE project_id = ?1 AND command = 'pnpm lint'",
-                    params![dst_pid],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            target_cc.to_string()
-        });
-        assert_eq!(dst_commit[1].kind, "inlineCommand");
-        assert_eq!(dst_commit[1].target_key, "pnpm test:e2e");
-        assert_eq!(dst_commit[1].label, src_only.label);
-        assert!(list_stage_hooks(&src_conn, dst_pid, "push")
-            .unwrap()
-            .is_empty());
-
-        // 再复制 push(含缺失 packageScript)且 replace=true 指定阶段 -> 只替换 push,不动 commit
-        let res2 = copy_hooks(&src_conn, src_pid, dst_pid, Some("push"), true).unwrap();
-        assert_eq!(res2.added, 0);
-        assert_eq!(res2.skipped_labels, vec!["build".to_string()]);
-        assert_eq!(
-            list_stage_hooks(&src_conn, dst_pid, "commit")
-                .unwrap()
-                .len(),
-            2
-        );
-
-        // 导出/导入往返:customCommand 在目标项目(源项目自身替换回环)保持映射
-        let exported = export_hooks_json(&src_conn, src_pid).unwrap();
-        let val: serde_json::Value = serde_json::from_str(&exported).unwrap();
-        assert_eq!(val["version"], 1);
-        assert!(val["hooks"][0].get("targetKey").is_some());
-        assert!(val["hooks"][0].get("project_id").is_none());
-
-        // 导入回源项目:replace=true 删除 JSON 出现的 stage 后重建,往返一致
-        let before_count = list_hooks(&src_conn, src_pid).unwrap().len();
-        let imp = import_hooks_json(&src_conn, src_pid, &exported, true).unwrap();
-        assert_eq!(imp.added, before_count as i64);
-        assert_eq!(list_hooks(&src_conn, src_pid).unwrap().len(), before_count);
-        // JSON 中含非法配置项时返回 HookInvalidConfig 且整体事务回滚(不残留 replace 删除)
-        let missing_script_json = serde_json::json!({
-            "version": 1,
-            "hooks": [
-                { "stage": "commit", "kind": "inlineCommand", "targetKey": "echo new" },
-                { "stage": "commit", "kind": "inlineCommand", "targetKey": "" }
-            ]
-        })
-        .to_string();
-        assert!(matches!(
-            import_hooks_json(&src_conn, src_pid, &missing_script_json, true),
-            Err(ref e) if e.is_code(ErrorCode::HookInvalidConfig)
-        ));
-        assert_eq!(list_hooks(&src_conn, src_pid).unwrap().len(), before_count);
-        assert!(matches!(
-            import_hooks_json(&src_conn, src_pid, "{invalid", false),
-            Err(ref e) if e.is_code(ErrorCode::HookInvalidConfig)
-        ));
-
-        // 运行历史:queued 插入 / 排序过滤 / 删除 hook 清理 / prune 500 / 清空与项目级联
-        let inline = save_hook(
-            &src_conn,
-            None,
-            src_pid,
-            &base_input("commit", "inlineCommand", "echo hi"),
-            None,
-        )
-        .unwrap();
-        let hooks = vec![inline.clone(), src_cc.clone()];
-        let run_ids = insert_queued_runs(&src_conn, "batch-1", src_pid, &hooks, "manual").unwrap();
+        // 运行历史:queued 插入 / 排序过滤 / 删除 hook 清理
+        let hooks = vec![hook_a.clone(), hook_b.clone()];
+        let run_ids = insert_queued_runs(&conn, "batch-1", pid, &hooks, "manual").unwrap();
         assert_eq!(run_ids.len(), 2);
-        let listed = list_hook_runs(&src_conn, src_pid, Some("commit"), 10).unwrap();
+        let listed = list_hook_runs(&conn, pid, Some("commit"), 10).unwrap();
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].id, run_ids[1]); // 同秒按 id DESC
         assert!(listed.iter().all(|r| r.status == "queued"));
-        assert_eq!(
-            list_hook_runs(&src_conn, src_pid, None, 1).unwrap().len(),
-            1
-        );
-        assert_eq!(
-            list_hook_runs(&src_conn, src_pid, None, 0).unwrap().len(),
-            1
-        );
-        assert_eq!(
-            list_hook_runs(&src_conn, src_pid, None, 99999)
-                .unwrap()
-                .len(),
-            2
-        );
+        assert_eq!(list_hook_runs(&conn, pid, None, 1).unwrap().len(), 1);
+        assert_eq!(list_hook_runs(&conn, pid, None, 0).unwrap().len(), 1);
+        assert_eq!(list_hook_runs(&conn, pid, None, 99999).unwrap().len(), 2);
 
-        delete_hook(&src_conn, src_cc.id).unwrap();
-        assert!(list_hook_runs(&src_conn, src_pid, None, 100)
+        delete_hook(&conn, hook_a.id).unwrap();
+        assert!(list_hook_runs(&conn, pid, None, 100)
             .unwrap()
             .iter()
-            .all(|r| r.hook_id != Some(src_cc.id)));
-        assert!(list_hook_runs(&src_conn, src_pid, None, 100)
+            .all(|r| r.hook_id != Some(hook_a.id)));
+        assert!(list_hook_runs(&conn, pid, None, 100)
             .unwrap()
             .iter()
-            .any(|r| r.hook_id == Some(inline.id)));
+            .any(|r| r.hook_id == Some(hook_b.id)));
 
         // prune 只保留 500 条
         for i in 0..510 {
-            let mut h = inline.clone();
+            let mut h = hook_b.clone();
             h.id = 50_000 + i;
-            insert_queued_runs(&src_conn, &format!("b-{i}"), src_pid, &[h], "manual").unwrap();
+            insert_queued_runs(&conn, &format!("b-{i}"), pid, &[h], "manual").unwrap();
         }
-        prune_hook_runs(&src_conn, src_pid).unwrap();
-        let count: i64 = src_conn
+        prune_hook_runs(&conn, pid).unwrap();
+        let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM project_hook_runs WHERE project_id = ?1",
-                params![src_pid],
+                params![pid],
                 |r| r.get(0),
             )
             .unwrap();
         assert_eq!(count, 500);
 
         // 项目删除级联清理运行历史(FK ON DELETE CASCADE)
-        src_conn
-            .execute("DELETE FROM projects WHERE id = ?1", params![src_pid])
+        conn.execute("DELETE FROM projects WHERE id = ?1", params![pid])
             .unwrap();
-        assert_eq!(
-            list_hook_runs(&src_conn, src_pid, None, 100).unwrap().len(),
-            0
-        );
-        clear_hook_runs(&src_conn, dst_pid).unwrap();
-        assert_eq!(
-            list_hook_runs(&src_conn, dst_pid, None, 100).unwrap().len(),
-            0
-        );
-        let _ = src_path;
-        let _ = std::fs::remove_dir_all(&dst_dir);
+        assert_eq!(list_hook_runs(&conn, pid, None, 100).unwrap().len(), 0);
+        let _ = path;
     }
 }

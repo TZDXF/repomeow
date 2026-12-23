@@ -1091,9 +1091,7 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
         Commands::Hook(
             HookCommands::Save { .. }
             | HookCommands::Delete { .. }
-            | HookCommands::SetEnabled { .. }
-            | HookCommands::Copy { .. }
-            | HookCommands::Import { .. },
+            | HookCommands::SetEnabled { .. },
         ) => &["script"],
         Commands::Pin(PinCommands::List { .. }) => &[],
         Commands::Pin(_) => &["pin"],

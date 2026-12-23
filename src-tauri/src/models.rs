@@ -489,7 +489,7 @@ impl Default for ProjectHookInput {
 }
 
 impl ProjectHookInput {
-    /// 从已有配置拷贝可编辑字段(用于跨项目复制/导入)。
+    /// 从已有配置拷贝可编辑字段。
     pub fn from_hook(hook: &ProjectHook) -> Self {
         Self {
             stage: hook.stage.clone(),
@@ -531,13 +531,6 @@ pub struct ProjectHookRun {
     pub started_at: i64,
     pub finished_at: Option<i64>,
     pub duration_ms: Option<i64>,
-}
-
-/// 跨项目复制或 JSON 导入结果。
-#[derive(Debug, Clone, Serialize)]
-pub struct CopyHooksResult {
-    pub added: i64,
-    pub skipped_labels: Vec<String>,
 }
 
 /// 触发上下文:贯穿命令环境变量、参数模板、过滤条件与 AI/Webhook 渲染。
