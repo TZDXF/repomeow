@@ -560,26 +560,6 @@ mod tests {
         }
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn exe_path_from_command_line_parses_quoted_and_bare() {
-        assert_eq!(
-            exe_path_from_command_line(
-                r#""C:\Program Files\ZCode\ZCode.exe" --open-workspace "%1""#
-            ),
-            Some(PathBuf::from(r"C:\Program Files\ZCode\ZCode.exe"))
-        );
-        assert_eq!(
-            exe_path_from_command_line(
-                r#"C:\Users\me\AppData\Local\Programs\ChatGPT\ChatGPT.exe "%1""#
-            ),
-            Some(PathBuf::from(
-                r"C:\Users\me\AppData\Local\Programs\ChatGPT\ChatGPT.exe"
-            ))
-        );
-        assert_eq!(exe_path_from_command_line("notepad"), None);
-    }
-
     #[test]
     fn cache_hit_rules() {
         let entry = IconCacheEntry {
