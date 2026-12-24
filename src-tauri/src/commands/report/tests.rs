@@ -300,8 +300,8 @@ mod tests {
         let b = insert_project(&conn, "beta-archived");
         let c = insert_project(&conn, "gamma-ungrouped");
         let d = insert_project(&conn, "delta-tagged");
-        crate::commands::workbench::save(&conn, None, "桌面组".into(), &[a, b]).unwrap();
-        crate::commands::workbench::save(&conn, None, "空组".into(), &[]).unwrap();
+        crate::commands::workbench::save(&conn, None, "桌面组", &[a, b]).unwrap();
+        crate::commands::workbench::save(&conn, None, "空组", &[]).unwrap();
         let ws = crate::commands::workbench::get_state(&conn)
             .unwrap()
             .workspaces
