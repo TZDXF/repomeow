@@ -309,12 +309,18 @@ function makeChartOption(
         if (!c && !markerHtml) {
           return "";
         }
+        const candleDelta = c ? c.close - c.open : 0;
+        let deltaColor: string | undefined;
+        if (candleDelta > 0) {
+          deltaColor = UP_COLOR;
+        } else if (candleDelta < 0) {
+          deltaColor = DOWN_COLOR;
+        }
         const candleHtml = c
-          ? [
-              `<div style="font-weight:600">${formatTimeWithSeconds(c.timestampMs)}</div>`,
-              `<div>${t("codePulse.netChange")}: <b>${signedLines(c.close - mergedBaseline)}</b></div>`,
-              `<div style="color:${UP_COLOR}">+${c.added.toLocaleString()}</div><div style="color:${DOWN_COLOR}">−${c.removed.toLocaleString()}</div>`,
-            ].join("")
+            ? [
+                `<div style="font-weight:600">${formatTimeWithSeconds(c.timestampMs)}</div>`,
+                `<div>${t("codePulse.netChange")}: <b${deltaColor ? ` style="color:${deltaColor}"` : ""}>${signedLines(candleDelta)}</b></div>`,
+              ].join("")
           : `<div style="font-weight:600">${formatTimeWithSeconds(uniqueMarkers[0]?.timestampMs ?? 0)}</div>`;
         return `${candleHtml}${markerHtml}`;
       },

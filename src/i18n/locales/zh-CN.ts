@@ -2165,7 +2165,7 @@ export default {
     pinShort: "置顶",
     alwaysOnTop: "切换窗口置顶",
     totalLines: "当前代码行",
-    netChange: "累计净变化",
+    netChange: "净变化",
     sessionChurn: "区间增 / 删行",
     worktreeCount: "本地 Worktree",
     linesUnit: "行",
