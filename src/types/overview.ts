@@ -12,6 +12,7 @@ export type PinKind =
   | "packageScript"
   | "composeFile"
   | "composeService"
+  | "composeAction"
   | "customCommand"
   | "javaBuild";
 
@@ -20,8 +21,9 @@ export type PinKind =
  * target_key: packageScript = "<dir>\n<name>";composeFile = 文件相对路径;
  *             composeService = "<file>\n<service>";customCommand = 命令 id;
  *             javaBuild = "<dir>\n<tool>"
- * command: npm/自定义/javaBuild 为完整命令(javaBuild 执行时按项目解析 JAVA_HOME 注入);
- *          compose 类为基础前缀 `docker compose -f "..."`,动作在执行时拼接
+ * command: 全部为完整可执行命令(javaBuild 执行时按项目解析 JAVA_HOME 注入);
+ *          composeAction 为命令库里的单条 Compose 动作快照;旧的 composeFile/composeService
+ *          仍存基础前缀,动作在 Docker 卡片/托盘执行时拼接
  */
 export interface PinnedCommand {
   id: number;

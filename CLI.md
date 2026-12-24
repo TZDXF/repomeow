@@ -208,7 +208,7 @@ repomeow-cli hidden set -p <项目目录> --kind <类型> --target-key <标识> 
 - `update` 至少传一个字段，省略保留原值，空字符串清除对应覆盖。图标使用小写标识，如 `rocket`、`package`、`server`、`terminal`、`hammer`。`reset` 清除全部展示覆盖，保留顺序。两者都不修改执行命令或工作目录。
 - `reorder` 传入该项目全部卡片 ID（用英文逗号连接，不含空格），不能漏项、重复或跨项目。若列表已变化，重新查询后再排序。
 
-pin 的 kind:`packageScript`/`composeFile`/`composeService`/`customCommand`/`javaBuild`;hidden 的 kind:`packageFile`/`packageScript`/`composeFile`/`javaBuild`。
+pin 的 kind:`packageScript`/`composeFile`/`composeService`/`composeAction`/`customCommand`/`javaBuild`;hidden 的 kind:`packageFile`/`packageScript`/`composeFile`/`javaBuild`。
 
 ### `ai`
 

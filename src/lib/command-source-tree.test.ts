@@ -65,7 +65,21 @@ describe("command-source-tree", () => {
     expect(all.map((section) => section.key)).toEqual(["custom", "package", "compose", "java"]);
     expect(all[1]).toMatchObject({ count: 2 });
     expect(all[1]?.groups[0]).toMatchObject({ title: "根目录", collapsible: true });
-    expect(all[2]).toMatchObject({ count: 2 }); // compose 文件整体 + 1 个服务
+    // compose 文件 7 个动作 + 1 个服务 6 个动作(服务级不含 down)
+    expect(all[2]).toMatchObject({ count: 13 });
+    // 文件级一组(7 个动作)+ 服务 api 一组(6 个动作,不含 down)
+    expect(all[2]?.groups).toHaveLength(2);
+    const composeRows = all[2]?.groups.flatMap((group) => group.rows) ?? [];
+    expect(composeRows).toHaveLength(13);
+    expect(composeRows[0]).toMatchObject({
+      kind: "composeAction",
+      label: "up",
+      command: 'docker compose -f "compose.yml" up -d',
+      targetKey: "compose.yml\nup",
+    });
+    expect(composeRows[1]?.command).toBe('docker compose -f "compose.yml" up -d --build');
+    expect(composeRows.some((row) => row.command.includes("down"))).toBe(true);
+    expect(composeRows.some((row) => row.command.endsWith("api"))).toBe(true);
 
     const hookOnly = buildCommandSourceSections({
       customCommands,
@@ -74,6 +88,28 @@ describe("command-source-tree", () => {
       includeSections: ["custom", "package"],
     });
     expect(hookOnly.map((section) => section.key)).toEqual(["custom", "package"]);
+    // Hook 页现在也能拿到 Compose / Java 的动作级条目
+    const hookAll = buildCommandSourceSections({
+      customCommands: [],
+      packageGroups: [],
+      composeFiles,
+      javaBuilds: [
+        {
+          dir: ".",
+          tool: "maven",
+          run_dir: ".",
+          run_command: "mvn spring-boot:run",
+          more_actions: [{ key: "java.package", command: "mvn package -DskipTests" }],
+        },
+      ],
+      labels,
+      includeSections: ["custom", "package", "compose", "java"],
+    });
+    expect(hookAll.map((section) => section.key)).toEqual(["compose", "java"]);
+    expect(hookAll[1]?.groups[0]?.rows.map((row) => row.command)).toEqual([
+      "mvn spring-boot:run",
+      "mvn package -DskipTests",
+    ]);
   });
 
   it("filters rows and groups by keyword and recomputes visible counts", () => {

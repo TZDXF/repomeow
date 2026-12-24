@@ -16,6 +16,9 @@ export function useProjectCommandRunner() {
   return async (project: Project, p: PinnedCommand, action?: ComposeAction) => {
     if (action) {
       await terminal.run(project, composeCommand(p, action), { kind: "docker", label: p.label });
+    } else if (p.kind === "composeAction") {
+      // 命令库里的 Compose 动作是完整命令快照,直接执行,不在外部再切回默认动作。
+      await terminal.run(project, p.command, { kind: "docker", label: p.label });
     } else {
       // 相对路径在运行时拼接，移动目录后仍有效。Spring Boot 命令按项目注入 JAVA_HOME。
       await terminal.run(project, p.command, {

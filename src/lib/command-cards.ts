@@ -16,6 +16,7 @@ export function cardIcon(p: Pick<PinnedCommand, "kind" | "label" | "icon">) {
   switch (p.kind) {
     case "composeFile":
     case "composeService":
+    case "composeAction":
       return "container";
     case "javaBuild":
       return "server";
@@ -30,13 +31,20 @@ export function cardIcon(p: Pick<PinnedCommand, "kind" | "label" | "icon">) {
   return "terminal";
 }
 
-export type ComposeAction = "up -d" | "up -d --build" | "build" | "restart" | "down" | "stop";
+export type ComposeAction =
+  | "up -d"
+  | "up -d --build"
+  | "build"
+  | "restart"
+  | "down"
+  | "stop";
 
 /** pin 类型 -> 内嵌终端会话分类(与详情页各卡片一致,仅用于面板分组展示) */
 export const PIN_SESSION_KIND: Record<PinnedCommand["kind"], string> = {
   packageScript: "npm",
   composeFile: "docker",
   composeService: "docker",
+  composeAction: "docker",
   customCommand: "custom",
   javaBuild: "java",
 };
@@ -45,6 +53,10 @@ export function composeCommand(
   p: Pick<PinnedCommand, "kind" | "target_key" | "command">,
   action: ComposeAction,
 ) {
+  // composeAction 已是完整命令快照(命令库里的单条动作),无需再拼动作/服务名。
+  if (p.kind === "composeAction") {
+    return p.command;
+  }
   const service = p.kind === "composeService" ? p.target_key.split("\n")[1] : undefined;
   return `${p.command} ${action}${service ? ` ${service}` : ""}`;
 }

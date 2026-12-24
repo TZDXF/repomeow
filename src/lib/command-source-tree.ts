@@ -1,5 +1,10 @@
 import { FileCode, Folder } from "@lucide/vue";
 import type { Component } from "vue";
+import {
+  COMPOSE_FILE_ACTIONS,
+  COMPOSE_SERVICE_ACTIONS,
+  type ComposeActionKey,
+} from "./compose-actions";
 import { packageScriptCommand } from "./package-manager";
 import type {
   ComposeFile,
@@ -29,8 +34,6 @@ export interface CommandSourceGroup {
   title?: string;
   collapsible?: boolean;
   icon?: Component;
-  /** 分组自身可标记的命令（Compose 文件整体）。 */
-  row?: CommandSourceRow;
   rows: CommandSourceRow[];
 }
 
@@ -47,6 +50,10 @@ export interface CommandSourceLabels {
   compose: string;
   java: string;
   rootDir: string;
+  /** Compose 动作显示名(up/buildUp/build/restart/pull/stop/down),缺省回退动作 key。 */
+  composeActions?: Partial<Record<ComposeActionKey, string>>;
+  /** Java 生命周期动作显示名(i18n key 如 java.clean)。 */
+  javaActions?: Record<string, string>;
 }
 
 export interface BuildCommandSourceOptions {
@@ -139,52 +146,89 @@ export function buildCommandSourceSections(
   }
 
   if (included.has("compose")) {
+    // 每个 compose 文件一组:直接列出文件级与服务级的常用动作(构建并启动/构建/重启/拉取/
+    // 停止/移除等),每条都是完整可执行命令,命令库无需再进卡片菜单。
+    // 文件级与服务级用分组区分:发现多个 compose 文件时分组可折叠,单独一个文件直接平铺。
     const composeFiles = allComposeFiles.filter((file) => !hidden("composeFile", file.path)),
-      composeGroups: CommandSourceGroup[] = composeFiles.map((file) => {
-        const base = `docker compose -f "${file.path}"`;
-        return {
-          key: `compose:${file.path}`,
-          title: file.path,
-          collapsible: composeFiles.length > 1,
-          icon: FileCode,
-          row: {
-            id: `composeFile:${file.path}`,
-            kind: "composeFile",
-            targetKey: file.path,
-            label: file.path,
-            command: base,
-          },
-          rows: file.services.map((service): CommandSourceRow => ({
-            id: `composeService:${file.path}\n${service.name}`,
-            kind: "composeService",
-            targetKey: `${file.path}\n${service.name}`,
-            label: service.name,
-            command: base,
-          })),
-        };
+      composeGroups: CommandSourceGroup[] = composeFiles.flatMap((file) => {
+        const base = `docker compose -f "${file.path}"`,
+          multi = composeFiles.length > 1,
+          groups: CommandSourceGroup[] = [
+            {
+              key: `compose:${file.path}:file`,
+              title: multi ? `${file.path} · ${labels.compose}` : undefined,
+              collapsible: multi,
+              icon: FileCode,
+              rows: COMPOSE_FILE_ACTIONS.map((action) => ({
+                id: `composeFile:${file.path}\n${action.key}`,
+                kind: "composeAction" as const,
+                targetKey: `${file.path}\n${action.key}`,
+                label: labels.composeActions?.[action.key] ?? action.key,
+                command: `${base} ${action.suffix}`,
+              })),
+            },
+          ];
+        for (const service of file.services) {
+          groups.push({
+            key: `compose:${file.path}:${service.name}`,
+            title: multi ? `${file.path} · ${service.name}` : service.name,
+            collapsible: multi,
+            icon: FileCode,
+            rows: COMPOSE_SERVICE_ACTIONS.map((action) => ({
+              id: `composeService:${file.path}\n${service.name}\n${action.key}`,
+              kind: "composeAction" as const,
+              targetKey: `${file.path}\n${service.name}\n${action.key}`,
+              label: labels.composeActions?.[action.key] ?? action.key,
+              command: `${base} ${action.suffix} ${service.name}`,
+            })),
+          });
+        }
+        return groups;
       });
     if (composeGroups.length) {
       sections.push({
         key: "compose",
         title: labels.compose,
         groups: composeGroups,
-        count: composeGroups.reduce((sum, group) => sum + group.rows.length + 1, 0),
+        count: composeGroups.reduce((sum, group) => sum + group.rows.length, 0),
       });
     }
   }
 
   if (included.has("java")) {
+    // 每个 Spring Boot 构建分组列出运行命令 + more_actions(clean/package/install/test 等),
+    // 不再把这些常用操作藏在卡片下拉菜单里。
     const java: CommandSourceRow[] = javaBuilds
       .filter((group) => !hidden("javaBuild", `${group.dir}\n${group.tool}`))
-      .map((group) => ({
-        id: `javaBuild:${group.dir}\n${group.tool}`,
-        kind: "javaBuild",
-        targetKey: `${group.dir}\n${group.tool}`,
-        label: group.dir === "." ? "Spring Boot" : `Spring Boot (${group.dir})`,
-        command: group.run_command,
-        cwd: group.run_dir === "." ? undefined : group.run_dir,
-        hint: group.tool,
-      }));
+      .flatMap((group) => {
+        const key = `${group.dir}\n${group.tool}`,
+          baseLabel = group.dir === "." ? "Spring Boot" : `Spring Boot (${group.dir})`,
+          cwd = group.run_dir === "." ? undefined : group.run_dir,
+          rows: CommandSourceRow[] = [
+            {
+              id: `javaBuild:${key}`,
+              kind: "javaBuild",
+              targetKey: key,
+              label: baseLabel,
+              command: group.run_command,
+              cwd,
+              hint: group.tool,
+            },
+          ];
+        for (const action of group.more_actions) {
+          rows.push({
+            // 同一构建分组用不同 targetKey 区分动作:附加 "@<key>",避免与运行命令冲突。
+            id: `javaBuild:${key}\n${action.key}`,
+            kind: "javaBuild",
+            targetKey: `${key}\n${action.key}`,
+            label: `${baseLabel} · ${labels.javaActions?.[action.key] ?? action.key}`,
+            command: action.command,
+            cwd,
+            hint: group.tool,
+          });
+        }
+        return rows;
+      });
     if (java.length) {
       sections.push({
         key: "java",

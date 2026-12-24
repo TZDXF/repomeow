@@ -24,7 +24,7 @@ pub(super) fn list_pins_impl(
     Ok(json!({ "pins": pins }))
 }
 
-/// 标记/取消标记常用命令。kind 取值见应用:packageScript/composeFile/composeService/customCommand/javaBuild。
+/// 标记/取消标记常用命令。kind 取值见应用:packageScript/composeFile/composeService/composeAction/customCommand/javaBuild。
 #[allow(clippy::too_many_arguments)]
 pub(super) fn set_pin_impl(
     project_directory: &str,

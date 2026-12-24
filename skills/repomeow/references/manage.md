@@ -47,7 +47,7 @@ repomeow-cli pin reset -p <项目目录> --id <卡片ID>
 - `update` 至少传一个字段，省略保留原值，空字符串清除对应覆盖。图标使用小写标识，如 `rocket`、`package`、`server`、`terminal`、`hammer`。`reset` 清除全部展示覆盖，保留顺序。两者都不修改执行命令或工作目录。
 - `reorder` 传入该项目全部卡片 ID（用英文逗号连接，不含空格），不能漏项、重复或跨项目。若列表已变化，重新查询后再排序。
 
-kind 取值:`packageScript`(target-key 为 `<package目录>\n<脚本名>`，中间为实际换行，根目录为 `.`)、`composeFile`、`composeService`、`customCommand`(target-key 为命令 id)、`javaBuild`。标记后出现在系统托盘弹窗的快捷入口。
+kind 取值:`packageScript`(target-key 为 `<package目录>\n<脚本名>`，中间为实际换行，根目录为 `.`)、`composeFile`、`composeService`、`composeAction`、`customCommand`(target-key 为命令 id)、`javaBuild`。标记后出现在系统托盘弹窗的快捷入口。
 
 ## 隐藏项
 

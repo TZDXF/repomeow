@@ -78,9 +78,52 @@ export function encodeHookChoice(kind: ProjectHookKind, targetKey: string): stri
   return `${kind}${CHOICE_SEPARATOR}${targetKey}`;
 }
 
-export function decodeHookChoice(
-  value: string,
-): { kind: ProjectHookKind; targetKey: string } | null {
+/** 命令库中的 Hook 候选命令,可附带 Compose 动作或内联命令的工作目录。 */
+export interface HookCommandChoice
+  extends
+    Pick<HookCommandOption, "kind" | "targetKey">,
+    Partial<Omit<HookCommandOption, "kind" | "targetKey">> {
+  /** Docker Compose 的 action_config JSON(仅 dockerCompose) */
+  actionConfig?: string;
+  /** 子目录覆盖(相对项目根);内联命令的 cwd 由 rows 的 cwd 提供 */
+  workingDir?: string;
+}
+
+export function encodeHookCommandChoice(choice: HookCommandChoice): string {
+  return JSON.stringify(choice);
+}
+
+export function decodeHookChoice(value: string): HookCommandChoice | null {
+  if (value.startsWith("{")) {
+    try {
+      const parsed: unknown = JSON.parse(value);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        return null;
+      }
+      const obj = parsed as Record<string, unknown>,
+        kind = obj.kind,
+        targetKey = obj.targetKey;
+      if (
+        (kind !== "packageScript" &&
+          kind !== "customCommand" &&
+          kind !== "inlineCommand" &&
+          kind !== "dockerCompose") ||
+        typeof targetKey !== "string" ||
+        !targetKey
+      ) {
+        return null;
+      }
+      const choice: HookCommandChoice = { kind, targetKey };
+      for (const key of ["label", "command", "actionConfig", "workingDir"] as const) {
+        if (typeof obj[key] === "string") {
+          choice[key] = obj[key];
+        }
+      }
+      return choice;
+    } catch {
+      return null;
+    }
+  }
   const index = value.indexOf(CHOICE_SEPARATOR);
   if (index <= 0) {
     return null;
@@ -138,7 +181,7 @@ export function isHookTargetAvailable(hook: ProjectHook, options: HookCommandOpt
 
 // ── action_config 序列化与容错解析 ──────────────────────────────────────────
 
-export const DOCKER_ACTIONS = ["up", "down", "restart", "build", "pull"] as const;
+export const DOCKER_ACTIONS = ["up", "down", "restart", "build", "pull", "stop"] as const;
 export type DockerHookAction = (typeof DOCKER_ACTIONS)[number];
 
 export interface DockerHookActionConfig {

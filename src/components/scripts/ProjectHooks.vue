@@ -17,6 +17,7 @@ import {
   HOOK_STAGES,
   buildHookCommandOptions,
   decodeHookChoice,
+  defaultHookInput,
   hookNavigation,
   latestRunForStage,
   latestRunsByHook,
@@ -102,14 +103,31 @@ const packageGroups = computed(() => assetsStore.assetsOf(props.project)?.packag
     buildCommandSourceSections({
       customCommands: customCommands.value,
       packageGroups: packageGroups.value,
+      composeFiles: assetsStore.assetsOf(props.project)?.compose_files ?? [],
+      javaBuilds: assetsStore.assetsOf(props.project)?.java_builds ?? [],
       hiddenItems: hiddenItems.value,
-      includeSections: ["custom", "package"],
       labels: {
         custom: t("scripts.custom.title"),
         package: t("scripts.package.title"),
         compose: t("docker.title"),
         java: t("java.title"),
         rootDir: t("scripts.package.rootDir"),
+        composeActions: {
+          up: t("docker.up"),
+          buildUp: t("docker.buildUp"),
+          build: t("docker.build"),
+          restart: t("docker.restart"),
+          pull: t("docker.pull"),
+          stop: t("docker.stop"),
+          down: t("docker.down"),
+        },
+        javaActions: {
+          "java.clean": t("java.clean"),
+          "java.package": t("java.package"),
+          "java.install": t("java.install"),
+          "java.test": t("java.test"),
+          "java.build": t("java.build"),
+        },
       },
     }),
   ),
@@ -276,24 +294,48 @@ onUnmounted(() => {
   }
 });
 
-async function addChoice(payload: {
+/** 命令库来源的 Hook(Compose 动作 / Java 构建命令)带动作配置,用 input 保存; */
+interface HookChoicePayload {
   stage: ProjectHookStage;
   kind: ProjectHookKind;
   targetKey: string;
   index?: number;
-}) {
+  actionConfig?: string;
+  label?: string;
+  workingDir?: string;
+}
+
+async function addChoice(payload: HookChoicePayload) {
   if (props.disabled || adding.value || !payload.targetKey) {
     return;
   }
   adding.value = true;
   try {
-    await cmd("create_project_hook", {
-      projectId: props.project.id,
-      stage: payload.stage,
-      kind: payload.kind,
-      targetKey: payload.targetKey,
-      index: payload.index ?? null,
-    });
+    if (
+      payload.kind === "dockerCompose" ||
+      (payload.kind === "inlineCommand" && !!payload.workingDir)
+    ) {
+      const input = defaultHookInput(payload.kind, payload.stage, {
+        targetKey: payload.targetKey,
+        label: payload.label ?? "",
+      });
+      input.actionConfig = payload.actionConfig ?? "";
+      input.workingDir = payload.workingDir ?? "";
+      await cmd("save_project_hook", {
+        projectId: props.project.id,
+        id: null,
+        input,
+        index: payload.index ?? null,
+      });
+    } else {
+      await cmd("create_project_hook", {
+        projectId: props.project.id,
+        stage: payload.stage,
+        kind: payload.kind,
+        targetKey: payload.targetKey,
+        index: payload.index ?? null,
+      });
+    }
     activeStage.value = payload.stage;
     await loadHooks();
     toast.success(t("hooks.added"));
@@ -316,6 +358,9 @@ function onDropChoice(payload: { raw: string; index: number }) {
     kind: choice.kind,
     targetKey: choice.targetKey,
     index: payload.index,
+    actionConfig: choice.actionConfig,
+    label: choice.label,
+    workingDir: choice.workingDir,
   });
 }
 

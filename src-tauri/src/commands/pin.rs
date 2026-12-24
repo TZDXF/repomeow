@@ -5,10 +5,11 @@ use crate::db::Db;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::PinnedCommand;
 
-const KINDS: [&str; 5] = [
+const KINDS: [&str; 6] = [
     "packageScript",
     "composeFile",
     "composeService",
+    "composeAction",
     "customCommand",
     "javaBuild",
 ];

@@ -80,6 +80,22 @@ const assets = computed(() => assetsStore.assetsOf(props.project)),
         compose: t("docker.title"),
         java: t("java.title"),
         rootDir: t("scripts.package.rootDir"),
+        composeActions: {
+          up: t("docker.up"),
+          buildUp: t("docker.buildUp"),
+          build: t("docker.build"),
+          restart: t("docker.restart"),
+          pull: t("docker.pull"),
+          stop: t("docker.stop"),
+          down: t("docker.down"),
+        },
+        javaActions: {
+          "java.clean": t("java.clean"),
+          "java.package": t("java.package"),
+          "java.install": t("java.install"),
+          "java.test": t("java.test"),
+          "java.build": t("java.build"),
+        },
       },
     }),
   );
@@ -87,6 +103,7 @@ const assets = computed(() => assetsStore.assetsOf(props.project)),
 function pinned(row: Row) {
   return pins.isPinned(props.project.id, row.kind, row.targetKey);
 }
+/** 命令库里的每条命令都带完整 command 快照,标记后简化视图/托盘直接执行它。 */
 async function toggle(row: Row) {
   try {
     await pins.setPinned(
@@ -223,9 +240,6 @@ async function create() {
             :loading="loading"
             :empty-text="t('pins.allCommandsEmpty')"
           >
-            <template #group-action="{ group }">
-              <PinStar v-if="group.row" :pinned="pinned(group.row)" @toggle="toggle(group.row)" />
-            </template>
             <template #row-action="{ row }">
               <PinStar :pinned="pinned(row)" @toggle="toggle(row)" />
             </template>

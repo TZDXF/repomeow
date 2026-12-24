@@ -15,8 +15,9 @@ import {
   type CommandSourceRow,
   type CommandSourceSection,
 } from "@/lib/command-source-tree";
-import { HOOK_STAGES, encodeHookChoice } from "@/lib/project-hooks";
-import type { ProjectHookKind, ProjectHookStage } from "@/types";
+import { composeActionByKey } from "@/lib/compose-actions";
+import { HOOK_STAGES, encodeHookCommandChoice, type HookCommandChoice } from "@/lib/project-hooks";
+import type { ProjectHookStage } from "@/types";
 import { STAGE_ICONS } from "./hook-meta";
 
 const HOOK_SOURCE_GROUP = { name: "project-hooks", pull: "clone", put: false } as const;
@@ -33,7 +34,7 @@ const props = withDefaults(
     { disabled: false, adding: false, fillHeight: false, draggable: true },
   ),
   emit = defineEmits<{
-    addChoice: [payload: { stage: ProjectHookStage; kind: ProjectHookKind; targetKey: string }];
+    addChoice: [payload: HookCommandChoice & { stage: ProjectHookStage }];
   }>(),
   { t } = useI18n(),
   query = ref("");
@@ -90,12 +91,42 @@ onBeforeUnmount(endDragSelectionGuard);
 const filteredSections = computed(() => filterCommandSourceSections(props.sections, query.value)),
   totalCount = computed(() => props.sections.reduce((sum, section) => sum + section.count, 0));
 
-function rowKind(row: CommandSourceRow): ProjectHookKind {
-  return row.kind === "packageScript" ? "packageScript" : "customCommand";
+/** 命令树行 -> Hook 动作选择:保留脚本/自定义/Java 原有映射,新增 Compose 与内联命令。 */
+function rowChoicePayload(row: CommandSourceRow): HookCommandChoice {
+  const base = { label: row.label, command: row.command };
+  if (row.kind === "packageScript") {
+    return { ...base, kind: "packageScript", targetKey: row.targetKey };
+  }
+  if (row.kind === "customCommand") {
+    return { ...base, kind: "customCommand", targetKey: row.targetKey };
+  }
+  if (row.kind === "javaBuild") {
+    // Hook 没有 Java 构建类型:按完整命令文本转为内联命令,子目录用 workingDir 保留。
+    return {
+      ...base,
+      kind: "inlineCommand",
+      targetKey: row.command,
+      workingDir: row.cwd ?? "",
+    };
+  }
+  // Compose:targetKey = "<file>\n<action>" 或 "<file>\n<service>\n<action>"
+  const [file, ...rest] = row.targetKey.split("\n"),
+    actionKey = rest.pop() ?? "up",
+    spec = composeActionByKey(actionKey);
+  return {
+    ...base,
+    kind: "dockerCompose",
+    targetKey: file,
+    actionConfig: JSON.stringify({
+      action: spec?.hookAction ?? "up",
+      services: rest,
+      build: spec?.build ?? false,
+    }),
+  };
 }
 
 function rowChoice(row: CommandSourceRow): string {
-  return encodeHookChoice(rowKind(row), row.targetKey);
+  return encodeHookCommandChoice(rowChoicePayload(row));
 }
 </script>
 
@@ -185,9 +216,7 @@ function rowChoice(row: CommandSourceRow): string {
                     v-for="stage in HOOK_STAGES"
                     :key="stage"
                     class="gap-2 text-xs"
-                    @click="
-                      emit('addChoice', { stage, kind: rowKind(row), targetKey: row.targetKey })
-                    "
+                    @click="emit('addChoice', { ...rowChoicePayload(row), stage })"
                   >
                     <component :is="STAGE_ICONS[stage]" class="size-3.5" />
                     <span class="truncate">{{ t(`hooks.stages.${stage}.title`) }}</span>

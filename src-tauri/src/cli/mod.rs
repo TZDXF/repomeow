@@ -515,7 +515,7 @@ enum PinCommands {
         /// RepoMeow 中项目登记使用的目录
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
-        /// 条目类型:packageScript/composeFile/composeService/customCommand/javaBuild
+        /// 条目类型:packageScript/composeFile/composeService/composeAction/customCommand/javaBuild
         #[arg(long)]
         kind: String,
         /// 目标标识(如脚本名、compose 文件:服务名、自定义命令 id)

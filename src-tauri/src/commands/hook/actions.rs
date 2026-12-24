@@ -320,7 +320,7 @@ fn build_compose_command(
 ) -> AppResult<String> {
     if !matches!(
         cfg.action.as_str(),
-        "up" | "down" | "restart" | "build" | "pull"
+        "up" | "down" | "restart" | "build" | "pull" | "stop"
     ) {
         return Err(AppError::coded(
             ErrorCode::HookInvalidConfig,
@@ -931,7 +931,7 @@ mod tests {
             r#"docker compose -f "deploy/docker-compose.yml" up -d --build "web" "worker" --force-recreate"#
         );
 
-        for action in ["down", "restart", "build", "pull"] {
+        for action in ["down", "restart", "build", "pull", "stop"] {
             hook.action_config = format!(r#"{{"action":"{action}","build":true}}"#);
             let (cmd, _) = resolve_command_action("/repo", &hook, "").unwrap();
             assert_eq!(
