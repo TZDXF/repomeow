@@ -34,7 +34,7 @@ pub use history::{
 };
 pub use planning::{BatchRange, ReportDateRange, WorkWeekRanges};
 pub(crate) use schedules::write_schedules;
-pub use schedules::{read_schedules, tag_project_ids, ReportSchedule, ScheduleNotify};
+pub use schedules::{read_schedules, resolve_schedule_project_ids, ReportSchedule, ScheduleNotify};
 
 #[cfg(test)]
 pub use calendar::{get_calendar_meta_impl, get_reports_by_range_impl, CalendarDayReports};

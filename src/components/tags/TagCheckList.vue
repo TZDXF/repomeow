@@ -51,11 +51,13 @@ onMounted(() => {
       v-for="tag in filtered"
       :key="tag.id"
       :model-value="checkedIds.includes(tag.id)"
+      class="py-1.5 pr-9 text-xs"
+      :title="tag.name"
       @update:model-value="emit('toggle', tag.id)"
       @select.prevent
     >
-      <span class="mr-1 h-2.5 w-2.5 rounded-full" :style="{ backgroundColor: tag.color }" />
-      {{ tag.name }}
+      <span class="h-2.5 w-2.5 shrink-0 rounded-full" :style="{ backgroundColor: tag.color }" />
+      <span class="min-w-0 flex-1 break-words leading-5">{{ tag.name }}</span>
     </DropdownMenuCheckboxItem>
     <p v-if="!tags.length" class="px-2 py-1.5 text-xs text-muted-foreground">
       {{ t("tags.checkList.empty") }}

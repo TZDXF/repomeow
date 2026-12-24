@@ -129,7 +129,7 @@ repomeow-cli report system-schedule-save --enabled true|false --interval-minutes
 
 其中 `system-schedules` / `system-schedule-save` 管理的是 Git 后台检查,不是报告调度。
 
-`generate` 同步等待(通常十几秒到一分钟),调用 AI 生成正文并写入报告历史,消耗用户在 RepoMeow 配置的 AI 额度;范围内无提交时不生成(`generated=false`)。`--author-mode custom` 需要至少一个 `--author`(格式 `姓名 <邮箱>` / `邮箱` / `姓名`,email 非空时按 email 精确匹配同名作者);加 `--split-by-author` 后每位作者各生成一份报告,输出里额外带 `reports` 数组(每份有自己的 `historyId` 与 `author`)。`schedules-save` 全量覆盖(结构同 `schedules` 输出数组);同目录 GUI 的调度循环自动感知变更。
+`generate` 同步等待(通常十几秒到一分钟),调用 AI 生成正文并写入报告历史,消耗用户在 RepoMeow 配置的 AI 额度;范围内无提交时不生成(`generated=false`)。`--author-mode custom` 需要至少一个 `--author`(格式 `姓名 <邮箱>` / `邮箱` / `姓名`,email 非空时按 email 精确匹配同名作者);加 `--split-by-author` 后每位作者各生成一份报告,输出里额外带 `reports` 数组(每份有自己的 `historyId` 与 `author`)。`schedules-save` 全量覆盖(结构同 `schedules` 输出数组);其中 `projectIds` 为固定项目,`tagIds` 与 `workspaceIds` 为每次执行时实时反查的动态范围(`workspaceIds` 中的 `"ungrouped"` 表示未分组项目),三者取并集且动态查询排除已归档项目;同目录 GUI 的调度循环自动感知变更。
 
 ### `tag`
 

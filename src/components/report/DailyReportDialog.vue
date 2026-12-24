@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import Dialog from "@/components/common/ProjectDialog.vue";
-import { computed, onMounted, ref, shallowRef, watch } from "vue";
+import { computed, nextTick, onMounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
-import { Loader2, Sparkles } from "@lucide/vue";
+import { FileText, Loader2, Sparkles } from "@lucide/vue";
 import { Button } from "@/components/ui/button";
 import ScrollArea from "@/components/common/ScrollArea.vue";
 import {
@@ -68,6 +68,7 @@ const AUTHOR_OPTIONS: { value: ReportAuthorMode; labelKey: string }[] = [
     props.presetProjectId != null ? [props.presetProjectId] : selectedIds.value,
   ),
   selectedIds = ref<number[]>([]),
+  projectSelectorRef = ref<InstanceType<typeof ReportProjectSelector> | null>(null),
   // shallowRef 避免把日期类实例展开为结构类型；子组件每次以完整对象更新选择。
   period = shallowRef(createDefaultReportPeriod()),
   authorMode = ref<ReportAuthorMode>("me"),
@@ -92,6 +93,11 @@ const AUTHOR_OPTIONS: { value: ReportAuthorMode; labelKey: string }[] = [
   commitData = ref<ProjectCommits[]>([]),
   /** 所选项目解析出的 git 用户名(项目 id → 显示名),驱动"仅我自己"按钮展示实际名称 */
   selfNames = ref<Record<number, string>>({});
+function focusProjectSearch(event: Event) {
+  event.preventDefault();
+  void nextTick(() => projectSelectorRef.value?.focusSearch());
+}
+
 /** 勾选快速变化时防止旧请求覆盖新结果 */
 let selfNamesToken = 0;
 
@@ -189,6 +195,11 @@ const workWeekRanges = ref<WorkWeekRanges | null>(null),
       default:
         return weekRanges.value.thisWeek;
     }
+  }),
+  selectedRangeLabel = computed(() => {
+    const from = formatDate(range.value.from),
+      to = formatDate(range.value.to);
+    return from === to ? from : t("report.rangeLabel", { from, to });
   });
 
 // 每次打开重置为初始状态
@@ -239,6 +250,8 @@ let commitsToken = 0;
  *  与提交预览同口径(libgit2、跳过合并提交),换项目/时间范围时重新拉取。 */
 async function loadAuthors() {
   if (authorMode.value !== "custom" || isBatch.value) {
+    authorsToken += 1;
+    loadingAuthors.value = false;
     return;
   }
   const ids = effectiveProjectIds.value,
@@ -320,20 +333,29 @@ async function loadCommits() {
   }
 }
 
-// 项目勾选 / 报告类型 / 时间范围 / 作者过滤 / 单次批量切换 变化时自动刷新提交列表
+const projectAndRangeKey = () =>
+  [
+    [...effectiveProjectIds.value].sort((a, b) => a - b).join(","),
+    period.value.mode,
+    formatDate(range.value.from),
+    formatDate(range.value.to),
+    period.value.execMode,
+  ].join("|");
+
+// 提交预览跟随已选作者过滤;候选作者列表不跟随勾选变化,避免每点一位作者就整表重载。
 watch(
   () =>
-    [
-      [...effectiveProjectIds.value].sort((a, b) => a - b).join(","),
-      period.value.mode,
-      formatDate(range.value.from),
-      formatDate(range.value.to),
-      authorMode.value,
-      authorMode.value === "custom" ? selectedAuthors.value.map(authorLabel).join(",") : "",
-      period.value.execMode,
-    ].join("|"),
+    `${projectAndRangeKey()}|${authorMode.value}|${
+      authorMode.value === "custom" ? selectedAuthors.value.map(authorLabel).join(",") : ""
+    }`,
   () => {
     void loadCommits();
+  },
+);
+
+watch(
+  () => `${projectAndRangeKey()}|${authorMode.value}`,
+  () => {
     void loadAuthors();
   },
 );
@@ -468,59 +490,62 @@ async function startBatch() {
 
 <template>
   <Dialog v-model:open="open">
-    <!-- flex 覆盖基类 grid;内容叠加易超视口,max-h 限制弹窗总高。
-         限高用 --titlebar-height 让开自绘标题栏,否则居中后上方只剩 1.5rem,
-         不足标题栏的 2.25rem,弹窗顶部仍会被盖住。
-         基类 sm:max-w-sm 在 ≥sm 断点的层叠顺序后于非变体类,会盖掉普通 max-w-*,
-         故宽度必须用 sm: 变体覆盖;min(*, 100%-2rem) 防止窗口较窄时弹窗贴边。
-         未生成报告时展示项目与配置双栏;锁定单项目时保持窄弹窗 -->
+    <!-- 固定工作区高度:项目列表、配置项与生成结果各自滚动,底部主操作始终可见。 -->
     <DialogContent
-      class="flex max-h-[calc(100dvh_-_var(--titlebar-height)_-_2rem)] flex-col"
+      class="flex h-[min(50rem,calc(100dvh_-_var(--titlebar-height)_-_2rem))] max-h-[calc(100dvh_-_var(--titlebar-height)_-_2rem)] flex-col gap-4 overflow-hidden p-5"
       :class="
         result || generating
           ? locked
             ? 'sm:max-w-[min(64rem,calc(100%-2rem))]'
-            : 'sm:max-w-[min(76rem,calc(100%-2rem))]'
+            : 'sm:max-w-[min(88rem,calc(100%-2rem))]'
           : locked
-            ? 'sm:max-w-[min(34rem,calc(100%-2rem))]'
-            : 'sm:max-w-[min(50rem,calc(100%-2rem))]'
+            ? 'sm:max-w-[min(38rem,calc(100%-2rem))]'
+            : 'sm:max-w-[min(72rem,calc(100%-2rem))]'
       "
+      @open-auto-focus="focusProjectSearch"
     >
-      <DialogHeader class="shrink-0">
-        <!-- pr-8 避开 DialogContent 右上角绝对定位的关闭按钮 -->
-        <div class="flex items-center justify-between pr-8">
-          <DialogTitle>{{ t("report.title") }}</DialogTitle>
+      <DialogHeader class="shrink-0 border-b pb-3.5">
+        <div class="flex items-center gap-3 pr-8">
+          <span
+            class="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"
+          >
+            <FileText class="h-5 w-5" />
+          </span>
+          <div class="min-w-0">
+            <DialogTitle class="text-base">{{ t("report.title") }}</DialogTitle>
+            <DialogDescription class="mt-1">{{ t("report.description") }}</DialogDescription>
+          </div>
         </div>
-        <DialogDescription>{{ t("report.description") }}</DialogDescription>
       </DialogHeader>
 
-      <!-- 项目范围与报告配置分栏;生成后追加 Markdown 结果栏。
-           item 的 min-width:auto 会按内容 min-content 撑破弹窗(如长 URL/英文串),
-           min-w-0 解除该自动最小宽度;min-h-0 同理,是限高下内部滚动生效的关键 -->
       <div class="flex min-h-0 min-w-0 flex-1 gap-4">
         <ReportProjectSelector
           v-if="!locked"
+          ref="projectSelectorRef"
           v-model="selectedIds"
           :projects="activeProjects"
           :tags="tagsStore.tags"
           :tag-filter-mode="tagFilterMode"
           fill-height
-          class="w-72 shrink-0 rounded-lg border bg-muted/20 p-3"
+          class="shrink-0 rounded-xl border bg-muted/20 p-3 transition-all"
+          :class="result || generating ? 'w-84' : 'w-[26rem]'"
         />
 
         <ScrollArea
-          class="min-h-0 rounded-lg border bg-muted/20 px-3"
-          :class="result || generating ? 'w-64 shrink-0' : 'flex-1'"
+          class="min-h-0 min-w-0"
+          :class="result || generating ? 'w-76 shrink-0' : 'flex-1'"
         >
-          <div class="flex flex-col gap-4 py-3">
-            <ReportPeriodControls
-              v-model="period"
-              :language="settings.language"
-              :batch-running="batchStore.running"
-              :week-ranges="weekRanges"
-            />
+          <div class="flex min-w-0 flex-col gap-5 px-1.5 py-0.5">
+            <section class="space-y-4">
+              <ReportPeriodControls
+                v-model="period"
+                :language="settings.language"
+                :batch-running="batchStore.running"
+                :week-ranges="weekRanges"
+              />
+            </section>
 
-            <div class="flex flex-col gap-1.5">
+            <section class="flex flex-col gap-2.5">
               <label class="text-sm font-medium">{{ t("report.author") }}</label>
               <div class="flex flex-wrap items-center gap-1.5">
                 <Button
@@ -528,7 +553,7 @@ async function startBatch() {
                   :key="opt.value"
                   size="sm"
                   :variant="authorMode === opt.value ? 'default' : 'outline'"
-                  class="h-7 max-w-64 px-2.5 text-xs"
+                  class="h-8 max-w-full px-2.5 text-xs"
                   @click="authorMode = opt.value"
                 >
                   <span class="truncate">
@@ -541,7 +566,6 @@ async function startBatch() {
                 </Button>
               </div>
 
-              <!-- 指定作者:多选候选 + 手动补录;分作者开关决定产出几份报告 -->
               <template v-if="authorMode === 'custom'">
                 <ReportAuthorPicker
                   v-model="selectedAuthors"
@@ -555,9 +579,9 @@ async function startBatch() {
                     class="mt-0.5 shrink-0"
                     @update:model-value="splitByAuthor = $event === true"
                   />
-                  <span class="flex flex-col">
+                  <span class="flex flex-col gap-0.5">
                     <span class="font-medium">{{ t("report.splitByAuthor") }}</span>
-                    <span class="text-[11px] text-muted-foreground">
+                    <span class="text-[11px] leading-4 text-muted-foreground">
                       {{
                         selectedAuthors.length < 2
                           ? t("report.splitByAuthorNeedTwo")
@@ -567,45 +591,21 @@ async function startBatch() {
                   </span>
                 </label>
               </template>
-            </div>
+            </section>
 
-            <ReportCommitList v-if="!isBatch && commitData.length" :commit-data="commitData" />
-
-            <!-- pb-0.5 预留按钮 active 态 translate-y-px 的下移空间,
-                 否则内容刚好撑满时按下按钮会瞬间撑出滚动条、布局位移导致 click 丢失 -->
-            <div class="flex justify-end pb-0.5">
-              <Button
-                v-if="isBatch"
-                size="sm"
-                class="w-full gap-1.5"
-                :disabled="batchStore.running || batchPlanning"
-                @click="startBatch"
-              >
-                <Loader2 v-if="batchPlanning" class="h-3.5 w-3.5 animate-spin" />
-                <Sparkles v-else class="h-3.5 w-3.5" />
-                {{ batchPlanning ? t("report.batchPlanning") : t("report.batchStart") }}
-              </Button>
-              <Button
-                v-else
-                size="sm"
-                class="w-full gap-1.5"
-                :disabled="generating || loadingCommits"
-                @click="generate"
-              >
-                <Loader2 v-if="generating" class="h-3.5 w-3.5 animate-spin" />
-                <Sparkles v-else class="h-3.5 w-3.5" />
-                {{ generating ? t("report.generating") : t("report.generate") }}
-              </Button>
-            </div>
+            <ReportCommitList
+              v-if="!isBatch && commitData.length"
+              :commit-data="commitData"
+              class="rounded-lg border bg-background/70 p-3.5"
+            />
           </div>
         </ScrollArea>
 
-        <!-- 生成前不展示结果面板;生成中即显示以呈现进度反馈。
-             批量进度不在此展示,由右下角浮窗(BatchProgressFloat)承载。
-             结果面板用 absolute 脱离文档流:行高只由左侧配置栏决定,
-             预览高度以左侧为准,Markdown 再长也只走面板内部滚动,不会撑高弹窗 -->
-        <div v-if="result || generating" class="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
-          <!-- 分作者:每份报告一个页签,标题带作者身份 -->
+        <!-- 批量进度由右下角浮窗承载;单次报告结果在第三栏独立滚动。 -->
+        <div
+          v-if="result || generating"
+          class="flex min-h-0 min-w-0 flex-1 flex-col gap-2.5 overflow-hidden rounded-xl border bg-background p-3"
+        >
           <div v-if="reports.length > 1" class="flex shrink-0 flex-wrap items-center gap-1.5">
             <Button
               v-for="(report, index) in reports"
@@ -631,6 +631,39 @@ async function startBatch() {
             />
           </div>
         </div>
+      </div>
+
+      <div
+        class="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border bg-muted/25 px-4 py-2.5"
+      >
+        <div
+          class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground"
+        >
+          <span class="font-medium text-foreground">
+            {{ t("report.selectedProjectCount", { count: effectiveProjectIds.length }) }}
+          </span>
+          <span v-if="!isBatch">{{ selectedRangeLabel }}</span>
+        </div>
+        <Button
+          v-if="isBatch"
+          class="h-9 min-w-36 gap-1.5 px-4"
+          :disabled="batchStore.running || batchPlanning"
+          @click="startBatch"
+        >
+          <Loader2 v-if="batchPlanning" class="h-4 w-4 animate-spin" />
+          <Sparkles v-else class="h-4 w-4" />
+          {{ batchPlanning ? t("report.batchPlanning") : t("report.batchStart") }}
+        </Button>
+        <Button
+          v-else
+          class="h-9 min-w-32 gap-1.5 px-4"
+          :disabled="generating || loadingCommits"
+          @click="generate"
+        >
+          <Loader2 v-if="generating" class="h-4 w-4 animate-spin" />
+          <Sparkles v-else class="h-4 w-4" />
+          {{ generating ? t("report.generating") : t("report.generate") }}
+        </Button>
       </div>
     </DialogContent>
   </Dialog>

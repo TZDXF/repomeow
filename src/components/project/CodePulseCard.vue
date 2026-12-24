@@ -317,10 +317,10 @@ function makeChartOption(
           deltaColor = DOWN_COLOR;
         }
         const candleHtml = c
-            ? [
-                `<div style="font-weight:600">${formatTimeWithSeconds(c.timestampMs)}</div>`,
-                `<div>${t("codePulse.netChange")}: <b${deltaColor ? ` style="color:${deltaColor}"` : ""}>${signedLines(candleDelta)}</b></div>`,
-              ].join("")
+          ? [
+              `<div style="font-weight:600">${formatTimeWithSeconds(c.timestampMs)}</div>`,
+              `<div>${t("codePulse.netChange")}: <b${deltaColor ? ` style="color:${deltaColor}"` : ""}>${signedLines(candleDelta)}</b></div>`,
+            ].join("")
           : `<div style="font-weight:600">${formatTimeWithSeconds(uniqueMarkers[0]?.timestampMs ?? 0)}</div>`;
         return `${candleHtml}${markerHtml}`;
       },

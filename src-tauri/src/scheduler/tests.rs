@@ -255,6 +255,7 @@ fn split_schedule() -> ReportSchedule {
         report_type: "daily".into(),
         project_ids: vec![1],
         tag_ids: vec![],
+        workspace_ids: vec![],
         author_mode: "custom".into(),
         authors: vec![
             author("Alice", "alice@corp.com"),

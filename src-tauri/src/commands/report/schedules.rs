@@ -23,6 +23,9 @@ pub struct ReportSchedule {
     pub project_ids: Vec<i64>,
     #[serde(default)]
     pub tag_ids: Vec<i64>,
+    /// 按工作空间动态包含:"ungrouped" 表示未分组项目;执行时与 project_ids/tag_ids 取并集
+    #[serde(default)]
+    pub workspace_ids: Vec<String>,
     #[serde(default = "default_author_mode")]
     pub author_mode: String,
     /// 「指定作者」模式的作者集合(author_mode = custom 时生效)
@@ -78,7 +81,9 @@ fn default_weekly_end() -> u32 {
 
 const SCHEDULE_COLS: &str = "id, name, enabled, report_type, project_ids, tag_ids, author_mode, \
      time_of_day, weekdays_only, chinese_workday_only, weekly_workweek, weekly_start_weekday, \
-     weekly_end_weekday, last_run_at, previous_day, authors, split_by_author";
+     weekly_end_weekday, last_run_at, previous_day, authors, split_by_author, workspace_ids";
+
+pub const UNGROUPED_WORKSPACE_ID: &str = "ungrouped";
 
 fn map_schedule_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReportSchedule> {
     let ids_json: String = r.get(4)?;
@@ -94,6 +99,7 @@ fn map_schedule_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ReportSchedule> {
         author_mode: r.get(6)?,
         authors: crate::commands::report::authors_from_json(&authors_json),
         split_by_author: r.get::<_, i64>(16)? != 0,
+        workspace_ids: serde_json::from_str(&r.get::<_, String>(17)?).unwrap_or_default(),
         time_of_day: r.get(7)?,
         weekdays_only: r.get::<_, i64>(8)? != 0,
         chinese_workday_only: r.get::<_, i64>(9)? != 0,
@@ -144,13 +150,14 @@ pub(crate) fn write_schedules(
         for s in schedules {
             let ids_json = serde_json::to_string(&s.project_ids).unwrap_or_default();
             let tag_ids_json = serde_json::to_string(&s.tag_ids).unwrap_or_default();
+            let workspace_ids_json = serde_json::to_string(&s.workspace_ids).unwrap_or_default();
             let authors_json = crate::commands::report::authors_to_json(&s.authors);
             tx.execute(
                 "INSERT INTO report_schedules (id, name, enabled, report_type, project_ids, tag_ids, author_mode,
                      time_of_day, weekdays_only, chinese_workday_only, weekly_workweek,
                      weekly_start_weekday, weekly_end_weekday, last_run_at, previous_day,
-                     authors, split_by_author)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                     authors, split_by_author, workspace_ids)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     s.id,
                     s.name,
@@ -169,6 +176,7 @@ pub(crate) fn write_schedules(
                     s.previous_day as i64,
                     authors_json,
                     s.split_by_author as i64,
+                    workspace_ids_json,
                 ],
             )?;
         }
@@ -201,6 +209,72 @@ pub fn read_schedules(conn: &Connection) -> AppResult<Vec<ReportSchedule>> {
         .query_map([], map_schedule_row)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+pub fn workspace_project_ids(conn: &Connection, workspace_ids: &[String]) -> AppResult<Vec<i64>> {
+    if workspace_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let include_ungrouped = workspace_ids.iter().any(|id| id == UNGROUPED_WORKSPACE_ID);
+    let named_ids: Vec<&str> = workspace_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|id| *id != UNGROUPED_WORKSPACE_ID)
+        .collect();
+
+    let mut ids = Vec::new();
+    if !named_ids.is_empty() {
+        let marks = vec!["?"; named_ids.len()].join(", ");
+        let sql = format!(
+            "SELECT DISTINCT m.project_id FROM workbench_workspace_projects m \
+             JOIN projects p ON p.id = m.project_id \
+             WHERE m.workspace_id IN ({marks}) AND p.archived_at IS NULL \
+             ORDER BY m.project_id"
+        );
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(rusqlite::params_from_iter(named_ids.iter()), |r| {
+                r.get::<_, i64>(0)
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.extend(rows);
+    }
+
+    if include_ungrouped {
+        let mut stmt = conn.prepare(
+            "SELECT p.id FROM projects p \
+             WHERE p.archived_at IS NULL AND NOT EXISTS( \
+                 SELECT 1 FROM workbench_workspace_projects m WHERE m.project_id = p.id \
+             ) ORDER BY p.id",
+        )?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        ids.extend(rows);
+    }
+
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(ids)
+}
+
+/// 解析定时报告的项目范围:固定项目 + 动态标签成员 + 动态工作空间成员取并集。
+pub fn resolve_schedule_project_ids(
+    conn: &Connection,
+    project_ids: &[i64],
+    tag_ids: &[i64],
+    workspace_ids: &[String],
+) -> AppResult<Vec<i64>> {
+    let mut ids = project_ids.to_vec();
+    for pid in tag_project_ids(conn, tag_ids)?
+        .into_iter()
+        .chain(workspace_project_ids(conn, workspace_ids)?)
+    {
+        if !ids.contains(&pid) {
+            ids.push(pid);
+        }
+    }
+    Ok(ids)
 }
 
 pub fn tag_project_ids(conn: &Connection, tag_ids: &[i64]) -> AppResult<Vec<i64>> {

@@ -321,23 +321,20 @@ async fn execute_schedule(
         crate::time_util::now_local().format("%Y-%m-%d %H:%M")
     );
 
-    // 1. 按标签反查项目,与显式选择的 project_ids 取并集
-    // (任一选中标签命中即纳入;新项目打上标签后自动生效,无需修改任务)
+    // 1. 固定项目与动态标签/工作空间成员取并集;每次执行实时反查,新加入成员自动生效。
     let effective_project_ids: Vec<i64> = {
         let db = app.state::<crate::db::Db>();
         let conn = db.0.lock().unwrap();
-        let tag_pids =
-            crate::commands::report::tag_project_ids(&conn, &schedule.tag_ids).map_err(|e| {
-                eprintln!("[scheduler] 按标签反查项目失败: {e}");
-                e
-            })?;
-        let mut ids = schedule.project_ids.clone();
-        for pid in tag_pids {
-            if !ids.contains(&pid) {
-                ids.push(pid);
-            }
-        }
-        ids
+        crate::commands::report::resolve_schedule_project_ids(
+            &conn,
+            &schedule.project_ids,
+            &schedule.tag_ids,
+            &schedule.workspace_ids,
+        )
+        .map_err(|e| {
+            eprintln!("[scheduler] 按标签/工作空间反查项目失败: {e}");
+            e
+        })?
     };
 
     // 2. 读取 AI 配置(三项任意一项缺失即拒绝执行)

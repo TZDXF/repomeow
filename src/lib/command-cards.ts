@@ -31,13 +31,7 @@ export function cardIcon(p: Pick<PinnedCommand, "kind" | "label" | "icon">) {
   return "terminal";
 }
 
-export type ComposeAction =
-  | "up -d"
-  | "up -d --build"
-  | "build"
-  | "restart"
-  | "down"
-  | "stop";
+export type ComposeAction = "up -d" | "up -d --build" | "build" | "restart" | "down" | "stop";
 
 /** pin 类型 -> 内嵌终端会话分类(与详情页各卡片一致,仅用于面板分组展示) */
 export const PIN_SESSION_KIND: Record<PinnedCommand["kind"], string> = {

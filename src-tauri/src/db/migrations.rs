@@ -23,10 +23,11 @@ const MIGRATION_019: &str = include_str!("../../migrations/019_workbench.sql");
 const MIGRATION_020: &str = include_str!("../../migrations/020_project_hooks.sql");
 const MIGRATION_021: &str = include_str!("../../migrations/021_hook_expansion.sql");
 const MIGRATION_022: &str = include_str!("../../migrations/022_hook_simplify.sql");
+const MIGRATION_023: &str = include_str!("../../migrations/023_schedule_workspace_ids.sql");
 
 /// 当前 schema 版本(= 最新迁移编号)。测试与「老库升级」断言引用这个常量,
 /// 新增迁移时只需改这里与下面的迁移块,不用逐个改测试里的裸数字。
-pub const LATEST_VERSION: i64 = 22;
+pub const LATEST_VERSION: i64 = 23;
 
 /// 015 曾在开发期短暂编号为 014,已应用该中间态的数据库会停在
 /// `user_version=14`,但报告作者列已经存在。已发布的迁移文件不能改写,
@@ -254,6 +255,10 @@ fn migrate(conn: &Connection) -> AppResult<()> {
     }
     if version < 22 {
         conn.execute_batch(MIGRATION_022)?;
+        conn.pragma_update(None, "user_version", 22)?;
+    }
+    if version < 23 {
+        add_column_once(conn, "report_schedules", "workspace_ids", MIGRATION_023)?;
         conn.pragma_update(None, "user_version", LATEST_VERSION)?;
     }
     Ok(())

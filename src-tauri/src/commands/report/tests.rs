@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests {
+    use super::schedules::{tag_project_ids, workspace_project_ids};
     use super::*;
     use crate::db;
     use crate::models::{GitAuthor, GitCommitInfo};
@@ -174,6 +175,7 @@ mod tests {
         assert_eq!(schedules[0].author_mode, "all");
         assert!(schedules[0].authors.is_empty());
         assert!(!schedules[0].split_by_author);
+        assert!(schedules[0].workspace_ids.is_empty());
     }
 
     #[test]
@@ -188,6 +190,7 @@ mod tests {
             report_type: "daily".into(),
             project_ids: vec![1, 2],
             tag_ids: vec![],
+            workspace_ids: vec!["ws-desktop".into()],
             author_mode: "custom".into(),
             authors: vec![
                 GitAuthor {
@@ -212,6 +215,7 @@ mod tests {
         write_schedules(&mut conn, std::slice::from_ref(&schedule)).unwrap();
         let read_back = read_schedules(&conn).unwrap();
         assert_eq!(read_back.len(), 1);
+        assert_eq!(read_back[0].workspace_ids, vec!["ws-desktop"]);
         assert_eq!(read_back[0].author_mode, "custom");
         assert_eq!(read_back[0].authors, schedule.authors);
         assert!(read_back[0].split_by_author);
@@ -287,6 +291,46 @@ mod tests {
         let schedules = read_schedules(&conn).unwrap();
         assert_eq!(schedules[0].project_ids, vec![1, 2]);
         assert_eq!(schedules[0].tag_ids, vec![3, 4]);
+    }
+
+    #[test]
+    fn workspace_project_ids_and_scope_union_support_dynamic_membership() {
+        let conn = test_conn();
+        let a = insert_project(&conn, "alpha");
+        let b = insert_project(&conn, "beta-archived");
+        let c = insert_project(&conn, "gamma-ungrouped");
+        let d = insert_project(&conn, "delta-tagged");
+        crate::commands::workbench::save(&conn, None, "桌面组", &[a, b]).unwrap();
+        crate::commands::workbench::save(&conn, None, "空组", &[]).unwrap();
+        let ws = crate::commands::workbench::get_state(&conn)
+            .unwrap()
+            .workspaces
+            .into_iter()
+            .find(|w| w.name == "桌面组")
+            .unwrap();
+        conn.execute(
+            "UPDATE projects SET archived_at = 1 WHERE id = ?1",
+            params![b],
+        )
+        .unwrap();
+        let tag = insert_tag(&conn, "daily");
+        tag_project(&conn, d, tag);
+
+        assert_eq!(
+            workspace_project_ids(&conn, std::slice::from_ref(&ws.id)).unwrap(),
+            vec![a]
+        );
+        assert_eq!(
+            workspace_project_ids(&conn, &["ungrouped".into()]).unwrap(),
+            vec![c, d]
+        );
+        let ids =
+            resolve_schedule_project_ids(&conn, &[b], &[tag], &[ws.id.clone(), "ungrouped".into()])
+                .unwrap();
+        let mut sorted = ids.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, vec![a, b, c, d]);
+        assert_eq!(ids.len(), 4, "同一项目多路命中时不能重复");
     }
 
     /// 插入报告 + 关联 commits;commits_per_record 表示每个 project 的 commit 数。

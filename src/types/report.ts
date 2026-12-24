@@ -99,6 +99,8 @@ export interface ReportSchedule {
   projectIds: number[];
   /** 按标签动态包含:执行时反查带有任一选中标签的未归档项目,与 projectIds 取并集 */
   tagIds: number[];
+  /** 按工作空间动态包含:"ungrouped" 表示未分组;执行时与 projectIds/tagIds 取并集 */
+  workspaceIds: string[];
   /** 提交作者范围;custom 时按 authors 指定多位作者 */
   authorMode: ReportAuthorMode;
   /** 「指定作者」模式的作者集合 */
