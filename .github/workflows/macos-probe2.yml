@@ -1,0 +1,21 @@
+name: macos-probe2
+on:
+  push:
+    branches: [codex/macos-runner-probe2]
+jobs:
+  no-env-t3:
+    runs-on: macos-latest
+    timeout-minutes: 3
+    steps:
+      - run: echo ok-no-env-t3
+  no-env-t30:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - run: echo ok-no-env-t30
+  env-update-t3:
+    runs-on: macos-latest
+    timeout-minutes: 3
+    environment: update
+    steps:
+      - run: echo ok-env-update-t3
