@@ -5,6 +5,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      macos_only:
+        description: "Only rebuild macOS targets into the existing draft release"
+        type: boolean
+        default: false
 
 jobs:
   release:
@@ -22,10 +27,10 @@ jobs:
             args: "--bundles nsis"
           # macOS:arm64 / x64 各构建一次;Apple 工具链可在 arm64 机器上原生编译
           # x86_64 目标,无需独立 Intel runner。
-          - platform: macos-latest
+          - platform: macos-15
             target: aarch64-apple-darwin
             args: "--target aarch64-apple-darwin --bundles dmg app"
-          - platform: macos-latest
+          - platform: macos-15
             target: x86_64-apple-darwin
             args: "--target x86_64-apple-darwin --bundles dmg app"
           # Linux:选 22.04 而非 24.04——WebKitGTK 4.1 依赖齐全,AppImage 工具链(libfuse2)开箱可用
@@ -102,7 +107,9 @@ jobs:
             fi
           done
 
+      # workflow_dispatch 指定 macos_only 时仅构建 macOS，跳过其他平台构建与上传（步骤级 if 才能用 matrix）
       - name: Build and publish release
+        if: ${{ github.event_name == 'push' || !inputs.macos_only || matrix.platform == 'macos-15' }}
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
