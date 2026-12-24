@@ -83,10 +83,6 @@ export type ProjectHookKind =
   | "webhook"
   | "aiPrompt";
 
-export type ProjectHookWaitMode = "exit" | "spawn";
-export type ProjectHookOnFailure = "continue" | "stop";
-export type ProjectHookSourceFilter = "all" | "manual" | "automatic";
-export type ProjectHookCwdMode = "project" | "worktree";
 export type ProjectHookRunStatus =
   | "queued"
   | "running"
@@ -113,15 +109,6 @@ export interface ProjectHook {
   /** 相对基础工作目录的子目录 cwd 覆盖 */
   working_dir: string;
   enabled: boolean;
-  /** 0 表示不限时 */
-  timeout_secs: number;
-  wait_mode: ProjectHookWaitMode;
-  on_failure: ProjectHookOnFailure;
-  branch_filter: string;
-  path_filter: string;
-  source_filter: ProjectHookSourceFilter;
-  cwd_mode: ProjectHookCwdMode;
-  notify_on_failure: boolean;
   sort_order: number;
   created_at: number;
   updated_at: number;
@@ -136,14 +123,6 @@ export interface ProjectHookInput {
   actionConfig: string;
   workingDir: string;
   enabled: boolean;
-  timeoutSecs: number;
-  waitMode: ProjectHookWaitMode;
-  onFailure: ProjectHookOnFailure;
-  branchFilter: string;
-  pathFilter: string;
-  sourceFilter: ProjectHookSourceFilter;
-  cwdMode: ProjectHookCwdMode;
-  notifyOnFailure: boolean;
 }
 
 export interface ProjectHookRun {

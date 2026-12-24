@@ -159,8 +159,7 @@ repomeow-cli script delete --id 1
 repomeow-cli hook stages
 repomeow-cli hook list (-p <项目目录> | --project-id <id>) [--stage <阶段>]
 repomeow-cli hook runs (-p <项目目录> | --project-id <id>) [--stage <阶段>] [--limit 50] [--batch-id <批次id>]
-repomeow-cli hook save --project-id <id> --stage commit --kind inlineCommand --target-key "pnpm lint" [--label 标签] [--args 参数] [--action-config '{"k":"v"}'] [--working-dir 子目录] [--timeout-secs 600] [--wait-mode exit|spawn] [--on-failure continue|stop] [--branch-filter main] [--path-filter src/**] [--source-filter all|manual|automatic] [--cwd-mode project|worktree] [--enabled true|false] [--notify-on-failure true|false]
-repomeow-cli hook save --id <hookId> [--label 新标签] [--enabled false]   # 更新模式:未传字段保留原值
+repomeow-cli hook save --project-id <id> --stage commit --kind inlineCommand --target-key "pnpm lint" [--label 标签] [--args 参数] [--action-config '{"k":"v"}'] [--working-dir 子目录] [--enabled true|false]   # 仅创建,不支持更新
 repomeow-cli hook delete --id <hookId>
 repomeow-cli hook set-enabled --id <hookId> --enabled true|false
 repomeow-cli hook run (-p <项目目录> | --project-id <id>) --stage <阶段> [--work-dir <worktree目录>] [--no-wait] [--timeout-secs 900]
@@ -181,10 +180,10 @@ repomeow-cli hook run --hook-id <hookId> [--stage <阶段>] [--work-dir <worktre
 | `webhook` | 请求 URL | `{"method":"POST","headers":{"Content-Type":"application/json"}}` |
 | `aiPrompt` | 提示词文本 | `{"systemPrompt":"...","maxOutputTokens":2000}` |
 
-- `save` 布尔参数使用显式值(`--enabled true` / `--enabled false`、`--notify-on-failure true|false`,兼容 `1/0`、`yes/no`),不支持裸 `--enabled`;未传时创建用默认值(`enabled=true, timeout_secs=600, wait_mode="exit", on_failure="continue", source_filter="all", cwd_mode="project", notify_on_failure=true`),更新保留原值。`--timeout-secs` 允许 0(表示不限时),负数报错;配置合法性(stage/kind 组合、timeout、action_config 必填字段、working_dir 安全相对路径、判重)由后端 `validate_input` 校验,返回 `hook_stage_unknown` / `hook_kind_unknown` / `hook_invalid_config` / `hook_duplicate` 等错误码。输出为保存后的 `ProjectHook` JSON(snake_case 字段,含 `id`、`project_id`、`sort_order` 等)。
+- `save` 仅创建 Hook（命令名保留兼容，不支持 `--id` 更新或编辑已有配置；需要改参数/过滤/策略时删除后重建，或使用 `set-enabled` 启停）。`--enabled` 使用显式布尔值（`true/false`，兼容 `1/0`、`yes/no`），默认 `true`。不提供超时、等待模式、失败策略、过滤、工作目录模式或外部推送开关参数：执行固定串行等待（保护超时 600 秒），任一失败立即停止后续项并发送操作系统桌面通知。配置合法性由 `validate_input` 校验，错误码如 `hook_stage_unknown` / `hook_kind_unknown` / `hook_invalid_config` / `hook_duplicate`。输出新建 `ProjectHook` JSON（snake_case 字段，不再包含策略/过滤/通知字段）。
 - `set-enabled` 返回 `{"id":...,"enabled":true|false}`;`delete` 返回 `{"deleted":true,"id":...}`。
 - `runs` 的 `--limit` 范围 `1..=500`(默认 50),返回 `{"runs":[...]}`(按 id 倒序;`status` 可能为 `queued`/`running`/`succeeded`/`failed`/`timeout`/`skipped`)。`--batch-id` 只返回该批次记录。
-- `run` 的 `--stage` 与 `--hook-id` 至少给一个;只给 `--hook-id` 时自动取该 Hook 的 `stage` 与所属项目,指定 `--hook-id` 运行时忽略 `enabled` 与过滤条件。`--work-dir` 指定执行所在的 worktree 目录。执行结果状态与退出码:
+- `run` 的 `--stage` 与 `--hook-id` 至少给一个;只给 `--hook-id` 时自动取该 Hook 的 `stage` 与所属项目,指定 `--hook-id` 运行时忽略 `enabled`（运行后若失败仍会停止本批后续项）。`--work-dir` 指定执行所在的 worktree 目录。执行结果状态与退出码:
   - `--no-wait`:桌面预插 `queued` 记录后立即返回退出码 `0` 与 `{"batchId","projectId","total","waiting":false}`,不等待执行完成。
   - 默认等待:每 500ms 查询数据库直到预创建行全部到达终态(`succeeded`/`failed`/`timeout`/`skipped`)。若全部成功(含 `skipped`),stdout 输出 `{"batchId","projectId","total","succeeded","failed","skipped","runs":[...]}` 并以退出码 `0` 结束(`timeout` 计入 `failed`)。
   - 任一 Hook `failed` 或 `timeout`:以退出码 `1` 在 stderr 输出 `{"code":"hook_run_failed","message":"X/Y 个 Hook 执行失败","detail":"<结果汇总 JSON 字符串>"}`,stdout 为空。

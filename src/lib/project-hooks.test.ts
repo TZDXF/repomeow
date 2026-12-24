@@ -13,7 +13,6 @@ import {
   formatHookDuration,
   hookNavigation,
   hookTargetPreview,
-  hookToInput,
   isCommandHookKind,
   isHookTargetAvailable,
   isPreHookStage,
@@ -44,14 +43,6 @@ function makeHook(overrides: Partial<ProjectHook> = {}): ProjectHook {
     action_config: base.actionConfig,
     working_dir: base.workingDir,
     enabled: true,
-    timeout_secs: base.timeoutSecs,
-    wait_mode: base.waitMode,
-    on_failure: base.onFailure,
-    branch_filter: base.branchFilter,
-    path_filter: base.pathFilter,
-    source_filter: base.sourceFilter,
-    cwd_mode: base.cwdMode,
-    notify_on_failure: false,
     sort_order: 0,
     created_at: 1,
     updated_at: 1,
@@ -188,14 +179,17 @@ describe("action_config 容错解析与序列化", () => {
 });
 
 describe("Hook 默认值、预览与运行记录", () => {
-  it("worktree_create 默认跟随 worktree，hookToInput 保留配置", () => {
-    expect(defaultHookInput("dockerCompose", "worktree_create").cwdMode).toBe("worktree");
-    expect(defaultHookInput("inlineCommand", "commit").cwdMode).toBe("project");
-    const hook = makeHook({ cwd_mode: "worktree", timeout_secs: 0, branch_filter: "main" });
-    expect(hookToInput(hook)).toMatchObject({
-      cwdMode: "worktree",
-      timeoutSecs: 0,
-      branchFilter: "main",
+  it("创建 Hook 默认只包含命令目标与启用状态，不携带策略或过滤字段", () => {
+    const input = defaultHookInput("inlineCommand", "commit");
+    expect(input).toEqual({
+      stage: "commit",
+      kind: "inlineCommand",
+      targetKey: "",
+      label: "",
+      args: "",
+      actionConfig: "",
+      workingDir: "",
+      enabled: true,
     });
   });
 

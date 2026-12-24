@@ -478,6 +478,61 @@ mod tests {
     }
 
     #[test]
+    fn migration_022_simplifies_hooks_and_preserves_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        migrations::run(&conn).unwrap();
+
+        // 还原到 021 的扩展表结构并停在 user_version = 21。
+        conn.execute_batch("DROP TABLE project_hooks;").unwrap();
+        conn.execute_batch(include_str!("../../migrations/020_project_hooks.sql"))
+            .unwrap();
+        conn.execute_batch(include_str!("../../migrations/021_hook_expansion.sql"))
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO projects (id, path, name, created_at, updated_at)
+             VALUES (1, '/repo', 'demo', 1, 1);
+             INSERT INTO project_hooks (
+                 id, project_id, stage, kind, target_key, label,
+                 on_failure, branch_filter, notify_on_failure, sort_order, created_at, updated_at
+             ) VALUES (7, 1, 'commit', 'inlineCommand', 'pnpm lint', 'lint',
+                       'continue', 'main', 1, 0, 1, 1);
+             INSERT INTO notify_channels (
+                 id, name, kind, webhook_url, events, created_at, updated_at
+             ) VALUES ('c1', 'feishu', 'feishu', 'https://example.com/hook', '[\"hook_failure\",\"report\"]', 1, 1);",
+        )
+        .unwrap();
+        conn.pragma_update(None, "user_version", 21).unwrap();
+
+        migrations::run(&conn).expect("021 -> 022 升级成功");
+        assert_eq!(
+            conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(),
+            migrations::LATEST_VERSION
+        );
+        for removed in [
+            "timeout_secs",
+            "wait_mode",
+            "on_failure",
+            "branch_filter",
+            "path_filter",
+            "source_filter",
+            "cwd_mode",
+            "notify_on_failure",
+        ] {
+            assert!(!has_column(&conn, "project_hooks", removed), "列 {removed} 应已删除");
+        }
+        for kept in ["id", "target_key", "args", "action_config", "working_dir", "enabled", "sort_order"] {
+            assert!(has_column(&conn, "project_hooks", kept), "列 {kept} 应保留");
+        }
+        let hooks = crate::commands::hook::store::list_hooks(&conn, 1).unwrap();
+        assert_eq!(hooks.len(), 1);
+        assert_eq!(hooks[0].label, "lint");
+        let channels = crate::commands::notify::list_channels(&conn).unwrap();
+        assert_eq!(channels[0].0.events, vec!["report".to_string()]);
+        migrations::run(&conn).expect("重复执行保持幂等");
+    }
+
+    #[test]
     fn migration_notify_failure_degrades_instead_of_blocking_startup() {
         // TZD-227 人工决定:通知侧迁移失败降级 —— 应用照常启动(版本号继续推进),
         // 坏掉的通知 schema 由通知页自己报错。

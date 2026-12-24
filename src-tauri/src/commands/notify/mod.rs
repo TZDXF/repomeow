@@ -7,7 +7,6 @@
 //!   - `wiki_update`:Wiki 自动增量更新完成且确有页面更新时触发
 //!   - `app_update`:应用自身检测到新版本时推送该版本更新日志(同版本只推一次)
 //!   - `report`:定时日报/周报落库后触发;`test` 为设置页的测试发送
-//!   - `hook_failure`:项目阶段 Hook 执行失败时触发
 //! - 投递失败只写记录与 stderr,不影响报告生成与 Git 检查主流程
 //! - webhook 地址、签名密钥与 body 内的 token 都是凭据:不出现在错误串与投递记录里
 //!   (见 `scrub`)
@@ -49,8 +48,6 @@ pub(crate) const EVENT_WIKI_UPDATE: &str = "wiki_update";
 pub(crate) const EVENT_APP_UPDATE: &str = "app_update";
 /// 日报/周报生成事件
 pub(crate) const EVENT_REPORT: &str = "report";
-/// 项目阶段 Hook 执行失败事件
-pub(crate) const EVENT_HOOK_FAILURE: &str = "hook_failure";
 /// 设置页测试发送(不参与订阅匹配)
 const EVENT_TEST: &str = "test";
 /// 投递记录保留条数
@@ -319,7 +316,10 @@ fn map_channel_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(NotifyChannel, 
             secret: row.get(4)?,
             options: serde_json::from_str(&options_json).unwrap_or_default(),
             enabled: row.get::<_, i64>(6)? != 0,
-            events: serde_json::from_str(&events_json).unwrap_or_default(),
+            events: {
+                let raw: Vec<String> = serde_json::from_str(&events_json).unwrap_or_default();
+                normalize_events(&raw)
+            },
         },
         row.get(8)?,
         row.get(9)?,
@@ -730,7 +730,6 @@ pub(crate) fn normalize_events(events: &[String]) -> Vec<String> {
         EVENT_WIKI_UPDATE,
         EVENT_APP_UPDATE,
         EVENT_REPORT,
-        EVENT_HOOK_FAILURE,
     ]
     .into_iter()
     .filter(|known| events.iter().any(|event| event == known))
@@ -1499,62 +1498,6 @@ pub(crate) fn report_message(
     }
 }
 
-/// Hook 失败详情写入卡片正文的最大字符数(保留末尾,通常真正的报错在尾部)
-const HOOK_FAILURE_DETAIL_MAX_CHARS: usize = 1000;
-
-fn tail_chars(text: &str, max_chars: usize) -> String {
-    let trimmed = text.trim();
-    let count = trimmed.chars().count();
-    if count <= max_chars {
-        return trimmed.to_string();
-    }
-    let tail: String = trimmed.chars().skip(count - max_chars).collect();
-    format!("…{tail}")
-}
-
-/// Hook 执行失败消息:Hook 名称、项目、阶段、退出码与截断后的失败详情
-pub(crate) fn hook_failure_message(
-    language: &str,
-    hook_label: &str,
-    stage: &str,
-    project_name: &str,
-    exit_code: Option<i32>,
-    detail: &str,
-) -> NotifyMessage {
-    let exit_label = exit_code.map_or_else(|| "-".to_string(), |code| code.to_string());
-    let detail = tail_chars(detail, HOOK_FAILURE_DETAIL_MAX_CHARS);
-    let detail = if detail.is_empty() {
-        "-".to_string()
-    } else {
-        detail
-    };
-    let mut lines = Vec::new();
-    let title = if is_en(language) {
-        lines.push(format!("**Hook** {hook_label}"));
-        lines.push(format!("**Project** {project_name}"));
-        lines.push(format!("**Stage** {stage}"));
-        lines.push(format!("**Exit code** {exit_label}"));
-        lines.push(String::new());
-        lines.push("**Details**".to_string());
-        format!("⚠️ {project_name} hook failed")
-    } else {
-        lines.push(format!("**Hook** {hook_label}"));
-        lines.push(format!("**项目** {project_name}"));
-        lines.push(format!("**阶段** {stage}"));
-        lines.push(format!("**退出码** {exit_label}"));
-        lines.push(String::new());
-        lines.push("**失败详情**".to_string());
-        format!("⚠️ {project_name} Hook 执行失败")
-    };
-    lines.push(detail);
-    NotifyMessage {
-        title,
-        template: "red".into(),
-        markdown: lines.join("\n"),
-        event: EVENT_HOOK_FAILURE.into(),
-    }
-}
-
 // ── 代码更新事件 ───────────────────────────────────────────────────────
 
 /// 项目 HEAD 基线的 key(`notify_state` 表),按归一化路径隔离。
@@ -1825,30 +1768,6 @@ pub(crate) async fn notify_wiki_update(app: &AppHandle, project_name: &str, page
     }
 }
 
-/// Hook 执行失败后派发失败通知(订阅了 `hook_failure` 的渠道才会收到)。
-pub(crate) async fn notify_hook_failure(
-    app: &AppHandle,
-    hook_label: &str,
-    stage_label_or_stage: &str,
-    project_name: &str,
-    exit_code: Option<i32>,
-    detail: &str,
-) {
-    let data_dir = crate::workday::data_dir(app);
-    let language = crate::scheduler::load_language(&data_dir);
-    let message = hook_failure_message(
-        &language,
-        hook_label,
-        stage_label_or_stage,
-        project_name,
-        exit_code,
-        detail,
-    );
-    if let Err(error) = dispatch(app, EVENT_HOOK_FAILURE, message).await {
-        eprintln!("[notify] Hook 失败通知派发失败: {error}");
-    }
-}
-
 /// 应用自身检测到新版本时推送该版本的更新日志(前后端唯一入口)。
 ///
 /// 去重靠 `notify_state` 的 `app_update` 键(值为最后推送过的版本号):每小时静默检查、
@@ -1904,44 +1823,4 @@ pub(crate) async fn notify_report(
     let language = crate::scheduler::load_language(&data_dir);
     let message = report_message(&language, schedule_name, range_label, project_names, result);
     dispatch(app, EVENT_REPORT, message).await
-}
-
-#[cfg(test)]
-mod hook_failure_tests {
-    use super::*;
-
-    #[test]
-    fn hook_failure_message_bilingual_fields_and_tail_truncation() {
-        let zh = hook_failure_message(
-            "zh-CN",
-            "构建校验",
-            "before_push",
-            "RepoMeow",
-            Some(2),
-            "编译失败: 缺少依赖",
-        );
-        assert_eq!(zh.title, "⚠️ RepoMeow Hook 执行失败");
-        assert_eq!(zh.template, "red");
-        assert_eq!(zh.event, EVENT_HOOK_FAILURE);
-        assert!(zh.markdown.contains("**Hook** 构建校验"));
-        assert!(zh.markdown.contains("**退出码** 2"));
-        assert!(zh.markdown.contains("编译失败: 缺少依赖"));
-
-        let en = hook_failure_message("en-US", "lint", "commit", "RepoMeow", None, "exit failed");
-        assert_eq!(en.title, "⚠️ RepoMeow hook failed");
-        assert!(en.markdown.contains("**Exit code** -"));
-
-        let long_detail = format!("{}尾部根因", "x".repeat(1500));
-        let truncated = hook_failure_message(
-            "zh-CN",
-            "build",
-            "commit",
-            "RepoMeow",
-            Some(1),
-            &long_detail,
-        );
-        assert!(truncated.markdown.contains("尾部根因"));
-        let detail_line = truncated.markdown.rsplit('\n').next().unwrap_or_default();
-        assert!(detail_line.chars().count() <= HOOK_FAILURE_DETAIL_MAX_CHARS + 1);
-    }
 }

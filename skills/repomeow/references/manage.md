@@ -106,7 +106,6 @@ repomeow-cli hook stages
 repomeow-cli hook list (-p <项目目录> | --project-id <id>) [--stage commit]
 repomeow-cli hook runs (-p <项目目录> | --project-id <id>) [--stage commit] [--limit 50] [--batch-id <id>]
 repomeow-cli hook save --project-id <id> --stage commit --kind inlineCommand --target-key "pnpm lint"
-repomeow-cli hook save --id <hookId> --label 新名称 --enabled false   # 更新未传字段保留原值
 repomeow-cli hook set-enabled --id <hookId> --enabled true
 repomeow-cli hook delete --id <hookId>
 repomeow-cli hook run -p <项目目录> --stage commit [--work-dir <worktree目录>] [--timeout-secs 900] [--no-wait]
@@ -115,7 +114,7 @@ repomeow-cli hook run --hook-id <hookId> [--no-wait]
 
 - 阶段共 10 个:`code_update`、`branch_switch`、`commit`、`push`、`worktree_create`、`wiki_update`、`report_after`(`blocking=false`),以及前置拦截型 `before_pull`、`before_push`、`before_report`(`blocking=true`,仅在 RepoMeow 内触发主流程时拦截;外部终端裸跑 `git` 命令不会触发)。
 - 类型 `kind`:`packageScript`(`target_key` 为 `<dir>\n<script>`)、`customCommand`(命令 id 字符串)、`inlineCommand`(命令文本)、`dockerCompose`(compose 相对路径,`action_config` 如 `{"action":"up","services":["web"]}`)、`webhook`(URL,`action_config` 如 `{"method":"POST","headers":{}}`)、`aiPrompt`(提示词,`action_config` 如 `{"systemPrompt":"...","maxOutputTokens":2000}`)。
-- `--enabled`、`--notify-on-failure` 需显式传布尔值(如 `--enabled false`);`runs` 的 `--limit` 为 1-500。
+- `hook save` 仅创建，不支持 `--id` 更新、执行策略、过滤或外部推送参数；修改命令/参数需 `delete` 后重新 `save`。`--enabled` 需显式传布尔值（如 `--enabled false`），启用状态调整用 `set-enabled`；`runs` 的 `--limit` 为 1-500。所有 Hook 固定串行等待退出，任一失败立即停止后续项并发送系统桌面通知。
 - `hook run` 默认等待终态并输出 `batchId`/`total`/`succeeded`/`failed`/`skipped`/`runs`;全部成功(含 `skipped`)退出码 0,任一 `failed`/`timeout` 输出 `code="hook_run_failed"` 退出码 1(`detail` 内含结果汇总 JSON),超时为 `hook_wait_timeout`。脚本只要触发结果时用 `--no-wait` 立即拿 `batchId`,再用 `hook runs --batch-id <id>` 轮询。触发 Hook 属于有副作用的执行,仅在用户明确要求时运行。
 
 ## 桌面终端 Tab

@@ -329,7 +329,6 @@ export function serializeAiPromptActionConfig(config: AiPromptActionConfig): str
 export interface DefaultHookInputOverrides {
   label?: string;
   targetKey?: string;
-  cwdMode?: ProjectHook["cwd_mode"];
 }
 
 export function defaultHookInput(
@@ -356,35 +355,6 @@ export function defaultHookInput(
     actionConfig,
     workingDir: "",
     enabled: true,
-    timeoutSecs: 600,
-    waitMode: "exit",
-    onFailure: "continue",
-    branchFilter: "",
-    pathFilter: "",
-    sourceFilter: "all",
-    cwdMode: overrides.cwdMode ?? (stage === "worktree_create" ? "worktree" : "project"),
-    notifyOnFailure: false,
-  };
-}
-
-export function hookToInput(hook: ProjectHook): ProjectHookInput {
-  return {
-    stage: hook.stage,
-    kind: hook.kind,
-    targetKey: hook.target_key,
-    label: hook.label,
-    args: hook.args,
-    actionConfig: hook.action_config,
-    workingDir: hook.working_dir,
-    enabled: hook.enabled,
-    timeoutSecs: hook.timeout_secs,
-    waitMode: hook.wait_mode,
-    onFailure: hook.on_failure,
-    branchFilter: hook.branch_filter,
-    pathFilter: hook.path_filter,
-    sourceFilter: hook.source_filter,
-    cwdMode: hook.cwd_mode,
-    notifyOnFailure: hook.notify_on_failure,
   };
 }
 

@@ -132,6 +132,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         // 开机自启(Windows 注册表 Run 项 / macOS LaunchAgent,由设置页开关控制);
@@ -364,7 +365,6 @@ pub fn run() {
             commands::script::delete_custom_command,
             commands::hook::list_project_hooks,
             commands::hook::create_project_hook,
-            commands::hook::save_project_hook,
             commands::hook::set_project_hook_enabled,
             commands::hook::delete_project_hook,
             commands::hook::reorder_project_hooks,

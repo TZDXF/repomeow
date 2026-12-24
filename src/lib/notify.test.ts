@@ -178,19 +178,12 @@ describe("事件开关", () => {
     expect(eventLabelKey("wiki_update")).toBe("notifyChannel.eventWikiUpdate");
     expect(eventLabelKey("app_update")).toBe("notifyChannel.eventAppUpdate");
     expect(eventLabelKey("report")).toBe("notifyChannel.eventReport");
-    expect(eventLabelKey("hook_failure")).toBe("notifyChannel.eventHookFailure");
     expect(eventLabelKey("test")).toBe("notifyChannel.logEventTest");
     expect(eventLabelKey("future")).toBe("notifyChannel.eventUnknown");
   });
 
-  it("事件表与后端白名单同序,且五项都可勾选", () => {
-    expect([...NOTIFY_EVENTS]).toEqual([
-      "git_update",
-      "wiki_update",
-      "app_update",
-      "report",
-      "hook_failure",
-    ]);
+  it("事件表与后端白名单同序,且四项都可勾选", () => {
+    expect([...NOTIFY_EVENTS]).toEqual(["git_update", "wiki_update", "app_update", "report"]);
     for (const event of NOTIFY_EVENTS) {
       expect(toggleEvent([], event, true)).toEqual([event]);
     }
@@ -523,13 +516,7 @@ describe("表单初值", () => {
     const input = createEmptyChannelInput("new-id");
     expect(input.id).toBe("new-id");
     expect(input.kind).toBe("feishu");
-    expect(input.events).toEqual([
-      "git_update",
-      "wiki_update",
-      "app_update",
-      "report",
-      "hook_failure",
-    ]);
+    expect(input.events).toEqual(["git_update", "wiki_update", "app_update", "report"]);
     expect(input.enabled).toBe(true);
     expect(input.options).toEqual({});
   });

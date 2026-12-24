@@ -41,8 +41,7 @@ import HookStagePanel from "./hooks/HookStagePanel.vue";
 import NativeGitHooksCard from "./hooks/NativeGitHooksCard.vue";
 import { STAGE_ICONS } from "./hooks/hook-meta";
 
-const HookConfigDialog = defineAsyncComponent(() => import("./hooks/HookConfigDialog.vue")),
-  HookRunHistoryDialog = defineAsyncComponent(() => import("./hooks/HookRunHistoryDialog.vue"));
+const HookRunHistoryDialog = defineAsyncComponent(() => import("./hooks/HookRunHistoryDialog.vue"));
 
 const props = withDefaults(defineProps<{ project: Project; disabled?: boolean }>(), {
     disabled: false,
@@ -311,31 +310,17 @@ async function addChoice(payload: HookChoicePayload) {
   }
   adding.value = true;
   try {
-    if (
-      payload.kind === "dockerCompose" ||
-      (payload.kind === "inlineCommand" && !!payload.workingDir)
-    ) {
-      const input = defaultHookInput(payload.kind, payload.stage, {
-        targetKey: payload.targetKey,
-        label: payload.label ?? "",
-      });
-      input.actionConfig = payload.actionConfig ?? "";
-      input.workingDir = payload.workingDir ?? "";
-      await cmd("save_project_hook", {
-        projectId: props.project.id,
-        id: null,
-        input,
-        index: payload.index ?? null,
-      });
-    } else {
-      await cmd("create_project_hook", {
-        projectId: props.project.id,
-        stage: payload.stage,
-        kind: payload.kind,
-        targetKey: payload.targetKey,
-        index: payload.index ?? null,
-      });
-    }
+    const input = defaultHookInput(payload.kind, payload.stage, {
+      targetKey: payload.targetKey,
+      label: payload.label ?? "",
+    });
+    input.actionConfig = payload.actionConfig ?? "";
+    input.workingDir = payload.workingDir ?? "";
+    await cmd("create_project_hook", {
+      projectId: props.project.id,
+      input,
+      index: payload.index ?? null,
+    });
     activeStage.value = payload.stage;
     await loadHooks();
     toast.success(t("hooks.added"));
@@ -464,20 +449,9 @@ async function confirmRemove() {
 
 // ── 配置与运行历史对话框 ──────────────────────────────────────────────────────
 
-const configOpen = ref(false),
-  editingHook = ref<ProjectHook | null>(null),
-  configInitialKind = ref<ProjectHookKind>("inlineCommand"),
-  configInitialStage = ref<ProjectHookStage>("code_update"),
-  historyOpen = ref(false),
+const historyOpen = ref(false),
   historyInitialStage = ref<ProjectHookStage | "all">("all"),
   historyFocusHookId = ref<number | null>(null);
-
-function openEdit(hook: ProjectHook) {
-  editingHook.value = hook;
-  configInitialKind.value = hook.kind;
-  configInitialStage.value = hook.stage;
-  configOpen.value = true;
-}
 
 function openHistory(hookId: number | null) {
   historyFocusHookId.value = hookId;
@@ -717,7 +691,6 @@ watch(
           @run-hook="(hook) => void runNow(hook)"
           @run-stage="void runNow()"
           @open-history="openHistory"
-          @edit="openEdit"
           @remove="pendingRemove = $event"
           @toggle-enabled="(payload) => void toggleEnabled(payload)"
         />
@@ -741,15 +714,6 @@ watch(
       />
     </div>
 
-    <HookConfigDialog
-      v-model:open="configOpen"
-      :project-id="project.id"
-      :hook="editingHook"
-      :initial-stage="configInitialStage"
-      :initial-kind="configInitialKind"
-      :options="options"
-      @saved="void loadHooks()"
-    />
     <HookRunHistoryDialog
       v-model:open="historyOpen"
       :project-id="project.id"

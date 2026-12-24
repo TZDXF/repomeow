@@ -1,13 +1,14 @@
-//! Hook 执行引擎:事件触发去重合并、手动立即运行、前置同步等待、超时/长驻处理与运行历史落库。
+//! Hook 执行引擎:事件触发去重合并、手动立即运行、串行等待、失败即停止与系统通知。
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rusqlite::{params, Connection, OptionalExtension};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 
 use crate::background_task::{BackgroundTask, TaskOutcome};
 use crate::commands::open::resolve_shell;
@@ -23,6 +24,8 @@ use super::{actions, store};
 
 /// 运行记录变更事件:payload 形如 {"projectId": 1, "batchId": "..."}。
 pub(crate) const HOOK_RUNS_CHANGED_EVENT: &str = "project-hook-runs://changed";
+/// 单条 Hook 的固定保护超时（不再提供逐条超时或长驻策略配置）。
+const HOOK_TIMEOUT_SECS: u64 = 600;
 
 static NEXT_BATCH_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -262,7 +265,7 @@ pub(crate) fn build_trigger_context(
 
 /// 由 CLI Wiki 更新事件构造正常事件上下文(stage=wiki_update, trigger_source=manual):
 /// 解析所属主项目并保留 worktree `work_dir`,根据桌面数据目录与 `updated_page_ids` 填充页面标题。
-/// 供 spawn_stage_hooks_with_context 走正常过滤分支,不经过 spawn_run_now 的 bypass_filters。
+/// 供 spawn_stage_hooks_with_context 走事件触发队列。
 pub(crate) fn build_wiki_update_context(
     conn: &Connection,
     data_dir: &Path,
@@ -333,7 +336,7 @@ fn ensure_worker_spawned(app: &AppHandle, key: (i64, String)) {
     });
 }
 
-/// 按项目触发后台阶段 Hook(应用过滤条件,相同 project+stage 正在运行时合并为运行结束后补跑一次)。
+/// 按项目触发后台阶段 Hook(执行全部启用项,相同 project+stage 正在运行时合并为运行结束后补跑一次)。
 pub(crate) fn spawn_stage_hooks_with_context(app: &AppHandle, ctx: HookTriggerContext) {
     if ctx.project_id <= 0
         || !store::STAGES.contains(&ctx.stage.as_str())
@@ -613,17 +616,13 @@ fn outcome_from_exit(
     }
 }
 
-fn base_cwd_for_hook(hook: &ProjectHook, ctx: &HookTriggerContext) -> String {
-    if hook.cwd_mode == "worktree" {
-        ctx.work_dir
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(clean_str)
-            .unwrap_or_else(|| clean_str(&ctx.project_path))
-    } else {
-        clean_str(&ctx.project_path)
-    }
+fn base_cwd_for_hook(ctx: &HookTriggerContext) -> String {
+    ctx.work_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(clean_str)
+        .unwrap_or_else(|| clean_str(&ctx.project_path))
 }
 
 async fn run_command_hook(
@@ -631,7 +630,7 @@ async fn run_command_hook(
     hook: &ProjectHook,
     ctx: &HookTriggerContext,
 ) -> HookOutcome {
-    let base_cwd = base_cwd_for_hook(hook, ctx);
+    let base_cwd = base_cwd_for_hook(ctx);
 
     let args_rendered = actions::render_template(&hook.args, ctx);
     // 复用应用当前 Db 连接解析 customCommand,避免另开文件连接在自定义数据目录/测试环境下路径不一致;
@@ -716,55 +715,12 @@ async fn run_command_hook(
         };
     }
 
-    if hook.wait_mode == "spawn" {
-        // 长驻启动即成功:宽限 3 秒,期间退出按 exit_code 判定,超时仍 Running 保留后台运行
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            match session_status_with_exit_code_impl(&manager, session_id) {
-                Some((status, exit_code)) if status != TerminalSessionStatus::Running => {
-                    return outcome_from_exit(status, exit_code, session_id, &manager);
-                }
-                None => {
-                    return HookOutcome {
-                        status: "failed",
-                        exit_code: None,
-                        session_id: Some(session_id),
-                        error_message: "会话启动后消失".into(),
-                        output_summary: String::new(),
-                    };
-                }
-                _ => {}
-            }
-            if Instant::now() >= deadline {
-                let tail = session_log_summary(&manager, session_id, 20, 1800);
-                let summary = if tail.is_empty() {
-                    "长驻模式：进程已在后台运行，未等待退出".to_string()
-                } else {
-                    format!("长驻模式：进程已在后台运行，未等待退出\n{tail}")
-                };
-                return HookOutcome {
-                    status: "succeeded",
-                    exit_code: None,
-                    session_id: Some(session_id),
-                    error_message: String::new(),
-                    output_summary: summary,
-                };
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    }
-
-    // exit 模式:等待退出或超时
-    let timeout_secs = hook.timeout_secs.max(0) as u64;
-    let waited = if timeout_secs > 0 {
-        tokio::time::timeout(
-            Duration::from_secs(timeout_secs),
-            poll_session_exit(&manager, session_id),
-        )
-        .await
-    } else {
-        Ok(poll_session_exit(&manager, session_id).await)
-    };
+    // 固定等待命令退出：只有退出码为 0 才算成功，才能可靠执行「失败即停止」。
+    let waited = tokio::time::timeout(
+        Duration::from_secs(HOOK_TIMEOUT_SECS),
+        poll_session_exit(&manager, session_id),
+    )
+    .await;
     match waited {
         Ok(Some((status, exit_code))) => outcome_from_exit(status, exit_code, session_id, &manager),
         Ok(None) => HookOutcome {
@@ -780,7 +736,7 @@ async fn run_command_hook(
                 status: "timeout",
                 exit_code: None,
                 session_id: Some(session_id),
-                error_message: format!("执行超时(超过 {timeout_secs} 秒)"),
+                error_message: format!("执行超时(超过 {HOOK_TIMEOUT_SECS} 秒)"),
                 output_summary: session_log_summary(&manager, session_id, 30, 3000),
             }
         }
@@ -795,23 +751,18 @@ async fn execute_one_hook(
     if is_command_kind(&hook.kind) {
         return run_command_hook(app, hook, ctx).await;
     }
-    let timeout_secs = hook.timeout_secs.max(0) as u64;
     let fut = actions::execute_non_command_action(app, hook, ctx);
-    let result = if timeout_secs > 0 {
-        match tokio::time::timeout(Duration::from_secs(timeout_secs), fut).await {
-            Ok(res) => res,
-            Err(_) => {
-                return HookOutcome {
-                    status: "timeout",
-                    exit_code: None,
-                    session_id: None,
-                    error_message: format!("执行超时(超过 {timeout_secs} 秒)"),
-                    output_summary: String::new(),
-                }
-            }
+    let result = match tokio::time::timeout(Duration::from_secs(HOOK_TIMEOUT_SECS), fut).await {
+        Ok(res) => res,
+        Err(_) => {
+            return HookOutcome {
+                status: "timeout",
+                exit_code: None,
+                session_id: None,
+                error_message: format!("执行超时(超过 {HOOK_TIMEOUT_SECS} 秒)"),
+                output_summary: String::new(),
+            };
         }
-    } else {
-        fut.await
     };
     match result {
         Ok(summary) => HookOutcome {
@@ -848,29 +799,12 @@ async fn execute_batch(
     ctx: &HookTriggerContext,
     hooks: Vec<ProjectHook>,
     precreated_ids: Vec<Option<i64>>,
-    bypass_filters: bool,
-    fail_stage_on_error: bool,
 ) -> BatchSummary {
-    let _ = fail_stage_on_error;
-    // 配对 (hook, 预创建 run_id),过滤掉不匹配的项(被过滤但预创建过的行标 skipped,避免悬挂 queued)
-    let mut pairs: Vec<(ProjectHook, Option<i64>)> = Vec::new();
-    let mut filtered_out_runs: Vec<i64> = Vec::new();
-    for (idx, hook) in hooks.into_iter().enumerate() {
-        let pre_id = precreated_ids.get(idx).copied().flatten();
-        let keep = bypass_filters || (hook.enabled && store::hook_matches_context(&hook, ctx));
-        if keep {
-            pairs.push((hook, pre_id));
-        } else if let Some(rid) = pre_id {
-            filtered_out_runs.push(rid);
-        }
-    }
-    if !filtered_out_runs.is_empty() {
-        if let Some(db) = app.try_state::<Db>() {
-            let conn = lock_poison(&db.0);
-            mark_hook_runs_skipped(&conn, &filtered_out_runs);
-        }
-        emit_runs_changed(app, ctx.project_id, batch_id);
-    }
+    let pairs: Vec<(ProjectHook, Option<i64>)> = hooks
+        .into_iter()
+        .enumerate()
+        .map(|(idx, hook)| (hook, precreated_ids.get(idx).copied().flatten()))
+        .collect();
     if pairs.is_empty() {
         return BatchSummary::default();
     }
@@ -949,51 +883,91 @@ async fn execute_batch(
         emit_runs_changed(app, ctx.project_id, batch_id);
 
         if !is_ok {
-            let detail_for_notify = {
-                let base = if outcome.error_message.is_empty() {
-                    format!("Hook 状态: {}", outcome.status)
-                } else {
-                    outcome.error_message.clone()
-                };
-                let combined = if outcome.output_summary.is_empty() {
-                    base
-                } else {
-                    format!("{base}\n{}", outcome.output_summary)
-                };
-                truncate_chars(&combined, 2000)
-            };
-            if hook.notify_on_failure {
-                actions::send_failure_notification(
-                    app,
-                    hook,
-                    ctx,
-                    outcome.exit_code,
-                    &detail_for_notify,
-                )
-                .await;
-            }
-            if hook.on_failure == "stop" {
-                // 剩余未执行项:若有预创建记录则标记 skipped
-                let remaining_run_ids: Vec<i64> = pairs[idx + 1..]
-                    .iter()
-                    .filter_map(|(_, rid)| *rid)
-                    .collect();
-                if !remaining_run_ids.is_empty() {
-                    if let Some(db) = app.try_state::<Db>() {
-                        let conn = lock_poison(&db.0);
-                        mark_hook_runs_skipped(&conn, &remaining_run_ids);
-                    }
+            send_system_failure_notification(app, hook, ctx, &outcome);
+            // 固定失败即停止：剩余未执行项若有预创建记录则标记 skipped。
+            let remaining_run_ids: Vec<i64> = pairs[idx + 1..]
+                .iter()
+                .filter_map(|(_, rid)| *rid)
+                .collect();
+            if !remaining_run_ids.is_empty() {
+                if let Some(db) = app.try_state::<Db>() {
+                    let conn = lock_poison(&db.0);
+                    mark_hook_runs_skipped(&conn, &remaining_run_ids);
                 }
-                completed = total;
-                task.set_completed(completed);
-                emit_runs_changed(app, ctx.project_id, batch_id);
-                break;
             }
+            completed = total;
+            task.set_completed(completed);
+            emit_runs_changed(app, ctx.project_id, batch_id);
+            break;
         }
     }
 
     task.finish(summarize_outcome(summary.succeeded, summary.executed), None);
     summary
+}
+
+fn hook_failure_notification_text(
+    language: &str,
+    project_name: &str,
+    hook_label: &str,
+    stage_label: &str,
+    exit_code: Option<i32>,
+    detail: &str,
+) -> (String, String) {
+    let en = language.starts_with("en");
+    let exit_label = exit_code.map_or_else(|| "-".to_string(), |code| code.to_string());
+    let clean = clean_output_text(detail);
+    let short_detail = clean.trim();
+    let short_detail: String = short_detail.chars().take(500).collect();
+    if en {
+        (
+            format!("⚠️ {project_name} Hook failed"),
+            format!(
+                "Hook: {hook_label}\nStage: {stage_label} · Exit code: {exit_label}\n{}",
+                if short_detail.is_empty() { "Execution failed" } else { &short_detail }
+            ),
+        )
+    } else {
+        (
+            format!("⚠️ {project_name} Hook 执行失败"),
+            format!(
+                "Hook：{hook_label}\n阶段：{stage_label} · 退出码：{exit_label}\n{}",
+                if short_detail.is_empty() { "执行失败" } else { &short_detail }
+            ),
+        )
+    }
+}
+
+fn send_system_failure_notification(
+    app: &AppHandle,
+    hook: &ProjectHook,
+    ctx: &HookTriggerContext,
+    outcome: &HookOutcome,
+) {
+    let data_dir = crate::workday::data_dir(app);
+    let language = crate::scheduler::load_language(&data_dir);
+    let detail = if outcome.output_summary.is_empty() {
+        outcome.error_message.clone()
+    } else if outcome.error_message.is_empty() {
+        outcome.output_summary.clone()
+    } else {
+        format!("{}\n{}", outcome.error_message, outcome.output_summary)
+    };
+    let (title, body) = hook_failure_notification_text(
+        &language,
+        &ctx.project_name,
+        &hook.label,
+        if language.starts_with("en") {
+            &ctx.stage
+        } else {
+            stage_label(&ctx.stage)
+        },
+        outcome.exit_code,
+        &detail,
+    );
+    if let Err(error) = app.notification().builder().title(title).body(body).show() {
+        eprintln!("[hook] 发送系统失败通知失败: {error}");
+    }
 }
 
 fn pre_stage_lock(project_id: i64, stage: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -1006,8 +980,7 @@ fn pre_stage_lock(project_id: i64, stage: &str) -> Arc<tokio::sync::Mutex<()>> {
 }
 
 /// 同步等待前置拦截型阶段执行完毕。无启用 Hook 直接 Ok(())。
-/// 任一匹配 Hook 失败即返回 ErrorCode::HookStageBlocked(message 含失败项与原因);
-/// 单个 Hook 的 on_failure 决定失败后是否继续执行本阶段剩余 Hook。
+/// 任一启用 Hook 失败即停止剩余项并返回 ErrorCode::HookStageBlocked(message 含失败项与原因)。
 #[allow(dead_code)] // 由触发方集成调用
 pub(crate) async fn run_pre_stage_hooks(
     app: &AppHandle,
@@ -1024,7 +997,7 @@ pub(crate) async fn run_pre_stage_hooks(
         store::list_stage_hooks(&conn, ctx.project_id, &ctx.stage)
             .unwrap_or_default()
             .into_iter()
-            .filter(|h| h.enabled && store::hook_matches_context(h, ctx))
+            .filter(|h| h.enabled)
             .collect()
     };
 
@@ -1038,7 +1011,7 @@ pub(crate) async fn run_pre_stage_hooks(
         return Ok(());
     }
     let batch_id = next_batch_id();
-    let summary = execute_batch(app, &batch_id, ctx, hooks, Vec::new(), false, true).await;
+    let summary = execute_batch(app, &batch_id, ctx, hooks, Vec::new()).await;
     if let Some(db) = app.try_state::<Db>() {
         let conn = lock_poison(&db.0);
         let _ = store::prune_hook_runs(&conn, ctx.project_id);
@@ -1065,11 +1038,15 @@ async fn run_queue_item(app: &AppHandle, item: QueueItem) {
                 .try_state::<Db>()
                 .map(|db| {
                     let conn = lock_poison(&db.0);
-                    store::list_stage_hooks(&conn, ctx.project_id, &ctx.stage).unwrap_or_default()
+                    store::list_stage_hooks(&conn, ctx.project_id, &ctx.stage)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|h| h.enabled)
+                    .collect()
                 })
                 .unwrap_or_default();
             let batch_id = next_batch_id();
-            execute_batch(app, &batch_id, &ctx, hooks, Vec::new(), false, false).await;
+            execute_batch(app, &batch_id, &ctx, hooks, Vec::new()).await;
         }
         QueueItem::Manual(job) => {
             let all_hooks = app
@@ -1097,7 +1074,7 @@ async fn run_queue_item(app: &AppHandle, item: QueueItem) {
                     mark_hook_runs_skipped(&conn, &deleted_runs);
                 }
             }
-            execute_batch(app, &job.batch_id, &job.ctx, hooks, pre_ids, true, false).await;
+            execute_batch(app, &job.batch_id, &job.ctx, hooks, pre_ids).await;
         }
     }
     if let Some(db) = app.try_state::<Db>() {
@@ -1225,7 +1202,7 @@ mod tests {
     }
 
     #[test]
-    fn wiki_update_event_context_preserves_worktree_and_applies_filters() {
+    fn wiki_update_event_context_preserves_worktree_and_context() {
         use crate::commands::project;
 
         let root = std::env::temp_dir().join(format!(
@@ -1315,53 +1292,6 @@ mod tests {
         assert_eq!(ctx.wiki_updated_pages, vec!["架构设计", "概览", "missing"]);
         assert!(ctx.changed_files.is_empty());
 
-        let base_hook = ProjectHook {
-            id: 1,
-            project_id: proj.id,
-            stage: "wiki_update".into(),
-            kind: "inlineCommand".into(),
-            target_key: "echo".into(),
-            label: "echo".into(),
-            args: String::new(),
-            action_config: String::new(),
-            working_dir: String::new(),
-            enabled: true,
-            timeout_secs: 60,
-            wait_mode: "exit".into(),
-            on_failure: "continue".into(),
-            branch_filter: String::new(),
-            path_filter: String::new(),
-            source_filter: "manual".into(),
-            cwd_mode: "worktree".into(),
-            notify_on_failure: false,
-            sort_order: 0,
-            created_at: 0,
-            updated_at: 0,
-        };
-        // enabled 检查由 execute_batch 执行;过滤条件经 hook_matches_context 匹配
-        assert!(base_hook.enabled && store::hook_matches_context(&base_hook, &ctx));
-        let auto_only = ProjectHook {
-            source_filter: "automatic".into(),
-            ..base_hook.clone()
-        };
-        assert!(!store::hook_matches_context(&auto_only, &ctx));
-        let branch_hit = ProjectHook {
-            branch_filter: "wt-*".into(),
-            ..base_hook.clone()
-        };
-        assert!(store::hook_matches_context(&branch_hit, &ctx));
-        let branch_miss = ProjectHook {
-            branch_filter: "main".into(),
-            ..base_hook.clone()
-        };
-        assert!(!store::hook_matches_context(&branch_miss, &ctx));
-        // 与桌面 wiki_update 一致 changed_files 为空:配置 path_filter 时不命中
-        let path_filtered = ProjectHook {
-            path_filter: "src/**".into(),
-            ..base_hook.clone()
-        };
-        assert!(!store::hook_matches_context(&path_filtered, &ctx));
-
         // work_dir 缺省/空白时回退到触发更新的项目路径
         let fallback =
             build_wiki_update_context(&conn, &data_dir, &wt_clean, Some("  "), &ids).unwrap();
@@ -1379,52 +1309,37 @@ mod tests {
     }
 
     #[test]
-    fn base_cwd_respects_worktree_cwd_mode() {
-        let hook = ProjectHook {
-            id: 1,
-            project_id: 1,
-            stage: "code_update".into(),
-            kind: "inlineCommand".into(),
-            target_key: "echo".into(),
-            label: "echo".into(),
-            args: String::new(),
-            action_config: String::new(),
-            working_dir: String::new(),
-            enabled: true,
-            timeout_secs: 60,
-            wait_mode: "exit".into(),
-            on_failure: "continue".into(),
-            branch_filter: String::new(),
-            path_filter: String::new(),
-            source_filter: "all".into(),
-            cwd_mode: "worktree".into(),
-            notify_on_failure: false,
-            sort_order: 0,
-            created_at: 0,
-            updated_at: 0,
-        };
+    fn base_cwd_prefers_trigger_work_dir_and_falls_back_to_project() {
         let ctx = HookTriggerContext {
             project_path: "/repo/main".into(),
             work_dir: Some("/repo/worktrees/feat/".into()),
             ..HookTriggerContext::default()
         };
         assert_eq!(
-            base_cwd_for_hook(&hook, &ctx),
+            base_cwd_for_hook(&ctx),
             clean_str("/repo/worktrees/feat")
         );
-        let project_mode = ProjectHook {
-            cwd_mode: "project".into(),
-            ..hook.clone()
-        };
-        assert_eq!(
-            base_cwd_for_hook(&project_mode, &ctx),
-            clean_str("/repo/main")
-        );
         let no_wt = HookTriggerContext {
-            work_dir: None,
+            work_dir: Some("  ".into()),
             ..ctx
         };
-        assert_eq!(base_cwd_for_hook(&hook, &no_wt), clean_str("/repo/main"));
+        assert_eq!(base_cwd_for_hook(&no_wt), clean_str("/repo/main"));
+    }
+
+    #[test]
+    fn system_failure_notification_contains_hook_exit_and_tail_detail() {
+        let (zh_title, zh_body) = hook_failure_notification_text(
+            "zh-CN", "RepoMeow", "lint", "推送前", Some(2), "error: lint failed",
+        );
+        assert!(zh_title.contains("RepoMeow"));
+        assert!(zh_body.contains("lint"));
+        assert!(zh_body.contains("退出码：2"));
+        assert!(zh_body.contains("lint failed"));
+        let (en_title, en_body) = hook_failure_notification_text(
+            "en-US", "RepoMeow", "build", "commit", None, "boom",
+        );
+        assert_eq!(en_title, "⚠️ RepoMeow Hook failed");
+        assert!(en_body.contains("Exit code: -"));
     }
 
     #[cfg(unix)]
@@ -1460,10 +1375,9 @@ mod tests {
             target_key: custom.id.to_string(),
             label: String::new(),
             args: "--stage {{STAGE}} --branch {{BRANCH}}".into(),
-            timeout_secs: 30,
             ..ProjectHookInput::default()
         };
-        let saved = store::save_hook(&conn, None, project.id, &input, None).unwrap();
+        let saved = store::create_hook(&conn, project.id, &input, None).unwrap();
         assert_eq!(saved.label, "echo-custom");
         // args 拼接后为 `echo custom-out --stage code_update --branch feature/hook-test`
         let ctx = HookTriggerContext {
@@ -1503,7 +1417,7 @@ mod tests {
             target_key: ".\ngreet".into(),
             ..ProjectHookInput::default()
         };
-        let pkg_hook = store::save_hook(&conn, None, project.id, &pkg_input, None).unwrap();
+        let pkg_hook = store::create_hook(&conn, project.id, &pkg_input, None).unwrap();
         let (pkg_cmd, pkg_cwd) =
             actions::resolve_command_action_with_conn(&conn, &dir_str, &pkg_hook, "").unwrap();
         let pkg_out = std::process::Command::new("sh")

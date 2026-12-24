@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::commands::hook::store;
-use crate::models::{ProjectHook, ProjectHookInput, ProjectHookRun};
+use crate::models::{ProjectHookInput, ProjectHookRun};
 use crate::path_util::clean_str;
 use crate::terminal_ipc::TerminalIpcRequest;
 
@@ -55,21 +55,18 @@ pub(super) enum HookCommands {
         #[arg(long)]
         batch_id: Option<String>,
     },
-    /// 创建或更新 Hook 配置(传 --id 更新,未传字段保留原值)
+    /// 创建 Hook 配置(仅创建,不支持编辑;启停用 set-enabled)
     Save {
-        /// Hook id(传入则更新已有配置)
-        #[arg(long)]
-        id: Option<i64>,
-        /// 项目目录(创建时与 --project-id 二选一;更新时可省略)
+        /// 项目目录(与 --project-id 二选一)
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: Option<String>,
-        /// 项目 id(创建时与 --project-directory 二选一;更新时可省略)
+        /// 项目 id(与 --project-directory 二选一)
         #[arg(long)]
         project_id: Option<i64>,
-        /// 阶段(创建必填,见 hook stages)
+        /// 阶段(必填,见 hook stages)
         #[arg(long)]
         stage: Option<String>,
-        /// 动作类型(创建必填): packageScript/customCommand/inlineCommand/dockerCompose/webhook/aiPrompt
+        /// 动作类型(必填): packageScript/customCommand/inlineCommand/dockerCompose/webhook/aiPrompt
         #[arg(long)]
         kind: Option<String>,
         /// 目标标识(npm script 名、自定义命令 id、compose 服务等)
@@ -87,33 +84,9 @@ pub(super) enum HookCommands {
         /// 项目内相对工作目录
         #[arg(long)]
         working_dir: Option<String>,
-        /// 超时秒数(默认 600,0 表示不限时)
-        #[arg(long)]
-        timeout_secs: Option<i64>,
-        /// 等待模式: exit(等待退出,默认) / spawn(启动即完成)
-        #[arg(long)]
-        wait_mode: Option<String>,
-        /// 失败策略: continue(继续后续,默认) / stop(停止本批后续)
-        #[arg(long)]
-        on_failure: Option<String>,
-        /// 分支过滤(glob)
-        #[arg(long)]
-        branch_filter: Option<String>,
-        /// 路径过滤规则
-        #[arg(long)]
-        path_filter: Option<String>,
-        /// 触发来源过滤(默认 all)
-        #[arg(long)]
-        source_filter: Option<String>,
-        /// 工作目录模式(默认 project)
-        #[arg(long)]
-        cwd_mode: Option<String>,
-        /// 是否启用(--enabled true 或 --enabled false,未传保留原值)
+        /// 创建时是否启用(--enabled true 或 false,默认 true)
         #[arg(long, num_args = 1, value_parser = clap::builder::BoolishValueParser::new())]
         enabled: Option<bool>,
-        /// 失败时是否通知(--notify-on-failure true 或 false)
-        #[arg(long, num_args = 1, value_parser = clap::builder::BoolishValueParser::new())]
-        notify_on_failure: Option<bool>,
     },
     /// 删除指定 Hook
     Delete {
@@ -141,7 +114,7 @@ pub(super) enum HookCommands {
         /// 阶段(与 --hook-id 至少给一个)
         #[arg(long)]
         stage: Option<String>,
-        /// 只运行指定 Hook id(忽略 enabled 与过滤条件)
+        /// 只运行指定 Hook id(忽略 enabled)
         #[arg(long)]
         hook_id: Option<i64>,
         /// 执行所在 worktree 目录(默认主工作区)
@@ -165,15 +138,7 @@ pub(super) struct HookSavePatch {
     pub args: Option<String>,
     pub action_config: Option<String>,
     pub working_dir: Option<String>,
-    pub timeout_secs: Option<i64>,
-    pub wait_mode: Option<String>,
-    pub on_failure: Option<String>,
-    pub branch_filter: Option<String>,
-    pub path_filter: Option<String>,
-    pub source_filter: Option<String>,
-    pub cwd_mode: Option<String>,
     pub enabled: Option<bool>,
-    pub notify_on_failure: Option<bool>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -207,68 +172,28 @@ fn validate_kind(kind: &str) -> Result<(), ToolFailure> {
     }
 }
 
-fn pick(value: &Option<String>, current: String) -> String {
-    value.clone().unwrap_or(current)
-}
-
-/// 合并 save 参数:更新时以现有 Hook 为基础覆盖已传字段;创建时必填 stage/kind 并套用默认值。
+/// 构造创建参数:必填 stage/kind,其余可选字段使用默认值。
 pub(super) fn build_hook_input(
-    existing: Option<&ProjectHook>,
     patch: &HookSavePatch,
 ) -> Result<ProjectHookInput, ToolFailure> {
-    if let Some(stage) = patch.stage.as_deref() {
-        validate_stage(stage)?;
-    }
-    if let Some(kind) = patch.kind.as_deref() {
-        validate_kind(kind)?;
-    }
-    if let Some(timeout) = patch.timeout_secs {
-        if timeout < 0 {
-            return Err(ToolFailure::new(
-                "invalid_arguments",
-                "--timeout-secs 不能为负数(0 表示不限时)",
-            ));
-        }
-    }
-
-    let mut input = match existing {
-        Some(hook) => ProjectHookInput::from_hook(hook),
-        None => {
-            let stage = patch.stage.clone().ok_or_else(|| {
-                ToolFailure::new("invalid_arguments", "创建 Hook 必须指定 --stage")
-            })?;
-            let kind = patch.kind.clone().ok_or_else(|| {
-                ToolFailure::new("invalid_arguments", "创建 Hook 必须指定 --kind")
-            })?;
-            ProjectHookInput {
-                stage,
-                kind,
-                ..ProjectHookInput::default()
-            }
-        }
-    };
-
-    if let Some(stage) = &patch.stage {
-        input.stage = stage.clone();
-    }
-    if let Some(kind) = &patch.kind {
-        input.kind = kind.clone();
-    }
-    input.target_key = pick(&patch.target_key, input.target_key);
-    input.label = pick(&patch.label, input.label);
-    input.args = pick(&patch.args, input.args);
-    input.action_config = pick(&patch.action_config, input.action_config);
-    input.working_dir = pick(&patch.working_dir, input.working_dir);
-    input.timeout_secs = patch.timeout_secs.unwrap_or(input.timeout_secs);
-    input.wait_mode = pick(&patch.wait_mode, input.wait_mode);
-    input.on_failure = pick(&patch.on_failure, input.on_failure);
-    input.branch_filter = pick(&patch.branch_filter, input.branch_filter);
-    input.path_filter = pick(&patch.path_filter, input.path_filter);
-    input.source_filter = pick(&patch.source_filter, input.source_filter);
-    input.cwd_mode = pick(&patch.cwd_mode, input.cwd_mode);
-    input.enabled = patch.enabled.unwrap_or(input.enabled);
-    input.notify_on_failure = patch.notify_on_failure.unwrap_or(input.notify_on_failure);
-    Ok(input)
+    let stage = patch.stage.clone().ok_or_else(|| {
+        ToolFailure::new("invalid_arguments", "创建 Hook 必须指定 --stage")
+    })?;
+    let kind = patch.kind.clone().ok_or_else(|| {
+        ToolFailure::new("invalid_arguments", "创建 Hook 必须指定 --kind")
+    })?;
+    validate_stage(&stage)?;
+    validate_kind(&kind)?;
+    Ok(ProjectHookInput {
+        stage,
+        kind,
+        target_key: patch.target_key.clone().unwrap_or_default(),
+        label: patch.label.clone().unwrap_or_default(),
+        args: patch.args.clone().unwrap_or_default(),
+        action_config: patch.action_config.clone().unwrap_or_default(),
+        working_dir: patch.working_dir.clone().unwrap_or_default(),
+        enabled: patch.enabled.unwrap_or(true),
+    })
 }
 
 /// 校验 --project-directory / --project-id 互斥关系。
@@ -347,16 +272,6 @@ fn resolve_project_target(
         ));
     }
     Ok(None)
-}
-
-fn read_hook_row_id_project(conn: &Connection, id: i64) -> Result<Option<i64>, ToolFailure> {
-    conn.query_row(
-        "SELECT project_id FROM project_hooks WHERE id = ?1",
-        [id],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(|e| db_error("查询 Hook 失败", e))
 }
 
 fn is_terminal_status(status: &str) -> bool {
@@ -542,7 +457,6 @@ pub(super) async fn execute(command: HookCommands) -> Result<Value, ToolFailure>
             .await
         }
         HookCommands::Save {
-            id,
             project_directory,
             project_id,
             stage,
@@ -552,15 +466,7 @@ pub(super) async fn execute(command: HookCommands) -> Result<Value, ToolFailure>
             args,
             action_config,
             working_dir,
-            timeout_secs,
-            wait_mode,
-            on_failure,
-            branch_filter,
-            path_filter,
-            source_filter,
-            cwd_mode,
             enabled,
-            notify_on_failure,
         } => {
             let patch = HookSavePatch {
                 stage,
@@ -570,60 +476,23 @@ pub(super) async fn execute(command: HookCommands) -> Result<Value, ToolFailure>
                 args,
                 action_config,
                 working_dir,
-                timeout_secs,
-                wait_mode,
-                on_failure,
-                branch_filter,
-                path_filter,
-                source_filter,
-                cwd_mode,
                 enabled,
-                notify_on_failure,
             };
-            super::blocking_tool("保存 Hook 配置任务失败", move || {
+            super::blocking_tool("创建 Hook 任务失败", move || {
                 let root = data_root_or_default(None)?;
                 let db = open_db(&root)?;
                 let conn = db.0.lock().unwrap();
-                let (target_project_id, existing) = match id {
-                    Some(hook_id) => {
-                        let hook_project_id = read_hook_row_id_project(&conn, hook_id)?
-                            .ok_or_else(|| {
-                                ToolFailure::new("hook_not_found", format!("Hook {hook_id} 不存在"))
-                            })?;
-                        if let Some((selector_id, _)) = resolve_project_target(
-                            &conn,
-                            project_id,
-                            project_directory.as_deref(),
-                            false,
-                        )? {
-                            if selector_id != hook_project_id {
-                                return Err(ToolFailure::new(
-                                    "invalid_arguments",
-                                    "指定项目与原 Hook 所属项目不一致",
-                                ));
-                            }
-                        }
-                        let hook = store::list_hooks(&conn, hook_project_id)
-                            .map_err(|e| map_app_err("查询 Hook 配置失败", e))?
-                            .into_iter()
-                            .find(|hook| hook.id == hook_id);
-                        (hook_project_id, hook)
-                    }
-                    None => {
-                        let (pid, _) = resolve_project_target(
-                            &conn,
-                            project_id,
-                            project_directory.as_deref(),
-                            true,
-                        )?
-                        .expect("required project target");
-                        (pid, None)
-                    }
-                };
-                let input = build_hook_input(existing.as_ref(), &patch)?;
-                let saved = store::save_hook(&conn, id, target_project_id, &input, None)
-                    .map_err(|e| map_app_err("保存 Hook 配置失败", e))?;
-                Ok(json!(saved))
+                let input = build_hook_input(&patch)?;
+                let (project_id, _) = resolve_project_target(
+                    &conn,
+                    project_id,
+                    project_directory.as_deref(),
+                    true,
+                )?
+                .expect("required project target");
+                let created = store::create_hook(&conn, project_id, &input, None)
+                    .map_err(|e| map_app_err("创建 Hook 配置失败", e))?;
+                Ok(json!(created))
             })
             .await
         }
@@ -861,32 +730,6 @@ mod tests {
     use super::*;
     use rusqlite::Connection;
 
-    fn sample_hook() -> ProjectHook {
-        ProjectHook {
-            id: 7,
-            project_id: 3,
-            stage: "code_update".into(),
-            kind: "packageScript".into(),
-            target_key: "build".into(),
-            label: "构建".into(),
-            args: "--mode prod".into(),
-            action_config: "{\"timeout\":1}".into(),
-            working_dir: "packages/web".into(),
-            enabled: true,
-            timeout_secs: 300,
-            wait_mode: "exit".into(),
-            on_failure: "abort".into(),
-            branch_filter: "main".into(),
-            path_filter: "src/**".into(),
-            source_filter: "manual".into(),
-            cwd_mode: "worktree".into(),
-            notify_on_failure: true,
-            sort_order: 0,
-            created_at: 1,
-            updated_at: 2,
-        }
-    }
-
     fn sample_run(status: &str) -> ProjectHookRun {
         ProjectHookRun {
             id: 1,
@@ -921,13 +764,13 @@ mod tests {
 
     #[test]
     fn build_input_for_create_requires_stage_and_kind() {
-        let missing_stage = build_hook_input(None, &HookSavePatch::default()).unwrap_err();
+        let missing_stage = build_hook_input(&HookSavePatch::default()).unwrap_err();
         assert_eq!(missing_stage.code, "invalid_arguments");
         let patch = HookSavePatch {
             stage: Some("commit".into()),
             ..Default::default()
         };
-        let missing_kind = build_hook_input(None, &patch).unwrap_err();
+        let missing_kind = build_hook_input(&patch).unwrap_err();
         assert_eq!(missing_kind.code, "invalid_arguments");
 
         let full = HookSavePatch {
@@ -935,79 +778,32 @@ mod tests {
             kind: Some("inlineCommand".into()),
             target_key: Some("echo ok".into()),
             enabled: Some(false),
-            timeout_secs: Some(120),
             ..Default::default()
         };
-        let input = build_hook_input(None, &full).unwrap();
+        let input = build_hook_input(&full).unwrap();
         assert_eq!(input.stage, "commit");
         assert_eq!(input.kind, "inlineCommand");
+        assert_eq!(input.target_key, "echo ok");
         assert!(!input.enabled);
-        assert_eq!(input.timeout_secs, 120);
-        assert_eq!(input.wait_mode, "exit");
-        assert_eq!(input.source_filter, "all");
-        assert!(input.notify_on_failure);
     }
 
     #[test]
-    fn build_input_for_update_preserves_unspecified_fields() {
-        let existing = sample_hook();
-        let patch = HookSavePatch {
-            label: Some("新标签".into()),
-            enabled: Some(false),
-            notify_on_failure: Some(false),
+    fn build_input_rejects_unknown_stage_and_kind() {
+        let stage_err = build_hook_input(&HookSavePatch {
+            stage: Some("not_a_stage".into()),
+            kind: Some("packageScript".into()),
             ..Default::default()
-        };
-        let input = build_hook_input(Some(&existing), &patch).unwrap();
-        assert_eq!(input.label, "新标签");
-        assert!(!input.enabled);
-        assert!(!input.notify_on_failure);
-        assert_eq!(input.stage, "code_update");
-        assert_eq!(input.kind, "packageScript");
-        assert_eq!(input.target_key, "build");
-        assert_eq!(input.args, "--mode prod");
-        assert_eq!(input.action_config, "{\"timeout\":1}");
-        assert_eq!(input.working_dir, "packages/web");
-        assert_eq!(input.timeout_secs, 300);
-        assert_eq!(input.on_failure, "abort");
-        assert_eq!(input.branch_filter, "main");
-        assert_eq!(input.path_filter, "src/**");
-        assert_eq!(input.source_filter, "manual");
-        assert_eq!(input.cwd_mode, "worktree");
-    }
-
-    #[test]
-    fn build_input_rejects_unknown_stage_kind_and_timeout() {
-        let stage_err = build_hook_input(
-            None,
-            &HookSavePatch {
-                stage: Some("not_a_stage".into()),
-                kind: Some("packageScript".into()),
-                ..Default::default()
-            },
-        )
+        })
         .unwrap_err();
         assert_eq!(stage_err.code, "hook_stage_unknown");
 
-        let kind_err = build_hook_input(
-            None,
-            &HookSavePatch {
-                stage: Some("commit".into()),
-                kind: Some("not_a_kind".into()),
-                ..Default::default()
-            },
-        )
+        let kind_err = build_hook_input(&HookSavePatch {
+            stage: Some("commit".into()),
+            kind: Some("not_a_kind".into()),
+            ..Default::default()
+        })
         .unwrap_err();
         assert_eq!(kind_err.code, "hook_kind_unknown");
-
-        let timeout_err = build_hook_input(
-            Some(&sample_hook()),
-            &HookSavePatch {
-                timeout_secs: Some(-1),
-                ..Default::default()
-            },
-        )
-        .unwrap_err();
-        assert_eq!(timeout_err.code, "invalid_arguments");
     }
 
     #[test]
@@ -1060,6 +856,29 @@ mod tests {
     }
 
     #[test]
+    fn clap_rejects_removed_edit_policy_filter_and_notify_flags() {
+        use clap::Parser;
+        for extra in [
+            vec!["--id", "7"],
+            vec!["--on-failure", "continue"],
+            vec!["--timeout-secs", "30"],
+            vec!["--wait-mode", "spawn"],
+            vec!["--branch-filter", "main"],
+            vec!["--path-filter", "src/**"],
+            vec!["--source-filter", "manual"],
+            vec!["--cwd-mode", "worktree"],
+            vec!["--notify-on-failure", "true"],
+        ] {
+            let mut args = vec![
+                "repomeow", "hook", "save", "--project-id", "2", "--stage", "commit",
+                "--kind", "inlineCommand", "--target-key", "pnpm lint",
+            ];
+            args.extend(extra);
+            assert!(super::super::Cli::try_parse_from(args).is_err());
+        }
+    }
+
+    #[test]
     fn clap_parses_hook_bool_options_and_run_defaults() {
         use clap::Parser;
         let cli = super::super::Cli::try_parse_from([
@@ -1076,8 +895,6 @@ mod tests {
             "pnpm lint",
             "--enabled",
             "false",
-            "--notify-on-failure",
-            "true",
         ])
         .unwrap();
         assert!(super::super::is_cli_head("hook"));
@@ -1086,7 +903,6 @@ mod tests {
             super::super::Commands::Hook(HookCommands::Save {
                 project_id: Some(2),
                 enabled: Some(false),
-                notify_on_failure: Some(true),
                 ..
             })
         ));

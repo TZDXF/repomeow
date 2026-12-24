@@ -1,14 +1,13 @@
-//! Hook 配置存储、校验、过滤匹配、导入导出与运行历史读写。
+//! Hook 配置存储、创建校验、排序启停与运行历史读写。
 
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
-use globset::{GlobBuilder, GlobMatcher};
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::commands::script;
 use crate::error::{AppError, AppResult, ErrorCode};
-use crate::models::{HookTriggerContext, ProjectHook, ProjectHookInput, ProjectHookRun};
+use crate::models::{ProjectHook, ProjectHookInput, ProjectHookRun};
 use crate::path_util::{canonical_clean, clean_str};
 use crate::time_util::now_ts;
 
@@ -42,7 +41,7 @@ pub fn is_pre_stage(stage: &str) -> bool {
 }
 
 /// project_hooks 全列常量(顺序与 map_hook_row 严格一致)。
-pub(crate) const HOOK_COLS: &str = "id, project_id, stage, kind, target_key, label, args, action_config, working_dir, enabled, timeout_secs, wait_mode, on_failure, branch_filter, path_filter, source_filter, cwd_mode, notify_on_failure, sort_order, created_at, updated_at";
+pub(crate) const HOOK_COLS: &str = "id, project_id, stage, kind, target_key, label, args, action_config, working_dir, enabled, sort_order, created_at, updated_at";
 
 const RUN_COLS: &str = "id, batch_id, hook_id, project_id, stage, label, kind, status, trigger_source, exit_code, session_id, error_message, output_summary, started_at, finished_at, duration_ms";
 
@@ -58,17 +57,9 @@ fn map_hook_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectHook> {
         action_config: row.get(7)?,
         working_dir: row.get(8)?,
         enabled: row.get::<_, i64>(9)? != 0,
-        timeout_secs: row.get(10)?,
-        wait_mode: row.get(11)?,
-        on_failure: row.get(12)?,
-        branch_filter: row.get(13)?,
-        path_filter: row.get(14)?,
-        source_filter: row.get(15)?,
-        cwd_mode: row.get(16)?,
-        notify_on_failure: row.get::<_, i64>(17)? != 0,
-        sort_order: row.get(18)?,
-        created_at: row.get(19)?,
-        updated_at: row.get(20)?,
+        sort_order: row.get(10)?,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
     })
 }
 
@@ -241,42 +232,26 @@ fn default_label(conn: &Connection, project_id: i64, input: &ProjectHookInput) -
     }
 }
 
-/// 创建/更新 Hook(id 为 None 创建,Some 更新)。label 为空时按 target 推导。
+/// 创建 Hook。label 为空时按 target 推导。
 /// 判重规则:同项目同阶段下 (kind, target_key, args, label) 完全相同视为重复 -> HookDuplicate。
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn save_hook(
+pub(crate) fn create_hook(
     conn: &Connection,
-    id: Option<i64>,
     project_id: i64,
     input: &ProjectHookInput,
     index: Option<usize>,
 ) -> AppResult<ProjectHook> {
     let tx = conn.unchecked_transaction()?;
-    let saved = save_hook_inner(&tx, id, project_id, input, index)?;
-    tx.commit()?;
-    Ok(saved)
-}
-
-/// 不自行开启事务的 save_hook 核心,供外层事务(copy/import)复用。
-fn save_hook_inner(
-    conn: &Connection,
-    id: Option<i64>,
-    project_id: i64,
-    input: &ProjectHookInput,
-    index: Option<usize>,
-) -> AppResult<ProjectHook> {
-    validate_input(conn, project_id, input)?;
+    validate_input(&tx, project_id, input)?;
     let label = if input.label.trim().is_empty() {
-        default_label(conn, project_id, input)
+        default_label(&tx, project_id, input)
     } else {
         input.label.trim().to_string()
     };
 
-    let tx = conn;
     let duplicate: bool = tx.query_row(
         "SELECT COUNT(*) > 0 FROM project_hooks
          WHERE project_id = ?1 AND stage = ?2 AND kind = ?3 AND target_key = ?4
-           AND args = ?5 AND label = ?6 AND id != COALESCE(?7, -1)",
+           AND args = ?5 AND label = ?6",
         params![
             project_id,
             input.stage,
@@ -284,7 +259,6 @@ fn save_hook_inner(
             input.target_key,
             input.args,
             label,
-            id
         ],
         |row| row.get(0),
     )?;
@@ -293,143 +267,53 @@ fn save_hook_inner(
     }
 
     let now = now_ts();
-    let old_info: Option<(String, i64)> = if let Some(hook_id) = id {
-        tx.query_row(
-            "SELECT stage, sort_order FROM project_hooks WHERE id = ?1 AND project_id = ?2",
-            params![hook_id, project_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?
-        .ok_or_else(|| AppError::coded(ErrorCode::HookCommandNotFound, hook_id.to_string()))?
-        .into()
-    } else {
-        None
-    };
-
     let enabled = i64::from(input.enabled);
-    let notify = i64::from(input.notify_on_failure);
-    let hook_id = if let Some(hook_id) = id {
-        tx.execute(
-            "UPDATE project_hooks SET
-                project_id = ?1, stage = ?2, kind = ?3, target_key = ?4, label = ?5,
-                args = ?6, action_config = ?7, working_dir = ?8, enabled = ?9,
-                timeout_secs = ?10, wait_mode = ?11, on_failure = ?12,
-                branch_filter = ?13, path_filter = ?14, source_filter = ?15,
-                cwd_mode = ?16, notify_on_failure = ?17, updated_at = ?18
-             WHERE id = ?19",
-            params![
-                project_id,
-                input.stage,
-                input.kind,
-                input.target_key,
-                label,
-                input.args,
-                input.action_config,
-                input.working_dir,
-                enabled,
-                input.timeout_secs,
-                input.wait_mode,
-                input.on_failure,
-                input.branch_filter,
-                input.path_filter,
-                input.source_filter,
-                input.cwd_mode,
-                notify,
-                now,
-                hook_id,
-            ],
-        )?;
-        hook_id
-    } else {
-        tx.execute(
-            "INSERT INTO project_hooks (
-                project_id, stage, kind, target_key, label, args, action_config, working_dir,
-                enabled, timeout_secs, wait_mode, on_failure, branch_filter, path_filter,
-                source_filter, cwd_mode, notify_on_failure, sort_order, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, 0, ?18, ?18)",
-            params![
-                project_id,
-                input.stage,
-                input.kind,
-                input.target_key,
-                label,
-                input.args,
-                input.action_config,
-                input.working_dir,
-                enabled,
-                input.timeout_secs,
-                input.wait_mode,
-                input.on_failure,
-                input.branch_filter,
-                input.path_filter,
-                input.source_filter,
-                input.cwd_mode,
-                notify,
-                now,
-            ],
-        )?;
-        tx.last_insert_rowid()
-    };
+    tx.execute(
+        "INSERT INTO project_hooks (
+            project_id, stage, kind, target_key, label, args, action_config, working_dir,
+            enabled, sort_order, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, ?10, ?10)",
+        params![
+            project_id,
+            input.stage,
+            input.kind,
+            input.target_key,
+            label,
+            input.args,
+            input.action_config,
+            input.working_dir,
+            enabled,
+            now,
+        ],
+    )?;
+    let hook_id = tx.last_insert_rowid();
 
-    // 目标阶段顺序重排(UPDATE 不改 sort_order,可据旧 sort_order 精确还原原相对位置)
-    let target_rows: Vec<(i64, i64)> = {
+    let target_rows: Vec<i64> = {
         let mut stmt = tx.prepare(
-            "SELECT id, sort_order FROM project_hooks
+            "SELECT id FROM project_hooks
              WHERE project_id = ?1 AND stage = ?2 AND id != ?3 ORDER BY sort_order, id",
         )?;
         let rows = stmt.query_map(params![project_id, input.stage, hook_id], |row| {
-            Ok((row.get(0)?, row.get(1)?))
+            row.get(0)
         })?;
-        rows.collect::<Result<Vec<(i64, i64)>, _>>()?
+        rows.collect::<Result<Vec<_>, _>>()?
     };
-    let target_pos = match index {
-        Some(idx) => idx.min(target_rows.len()),
-        None => match &old_info {
-            Some((old_stage, old_order)) if old_stage == &input.stage => target_rows
-                .iter()
-                .filter(|(other_id, other_order)| {
-                    *other_order < *old_order || (*other_order == *old_order && *other_id < hook_id)
-                })
-                .count(),
-            _ => target_rows.len(),
-        },
-    };
-    let mut ordered: Vec<i64> = target_rows
-        .into_iter()
-        .map(|(other_id, _)| other_id)
-        .collect();
-    ordered.insert(target_pos.min(ordered.len()), hook_id);
+    let target_pos = index.unwrap_or(target_rows.len()).min(target_rows.len());
+    let mut ordered = target_rows;
+    ordered.insert(target_pos, hook_id);
     for (pos, hid) in ordered.iter().enumerate() {
         tx.execute(
             "UPDATE project_hooks SET sort_order = ?1 WHERE id = ?2",
             params![pos as i64, hid],
         )?;
     }
-
-    // 若跨阶段移动,压缩原阶段 sort_order
-    if let Some((old, _)) = old_info {
-        if old != input.stage {
-            let old_ids: Vec<i64> = {
-                let mut stmt = tx.prepare(
-                    "SELECT id FROM project_hooks WHERE project_id = ?1 AND stage = ?2 ORDER BY sort_order, id",
-                )?;
-                let rows = stmt.query_map(params![project_id, old], |row| row.get(0))?;
-                rows.collect::<Result<Vec<i64>, _>>()?
-            };
-            for (pos, hid) in old_ids.iter().enumerate() {
-                tx.execute(
-                    "UPDATE project_hooks SET sort_order = ?1 WHERE id = ?2",
-                    params![pos as i64, hid],
-                )?;
-            }
-        }
-    }
+    tx.commit()?;
 
     conn.query_row(&hook_select("id = ?1"), params![hook_id], map_hook_row)
         .map_err(AppError::from)
 }
 
-/// 兼容旧 create_project_hook 入口(按 kind/target_key 构造默认 input 并校验目标存在)。
+#[cfg(test)]
 pub(crate) fn create_hook_at(
     conn: &Connection,
     project_id: i64,
@@ -444,7 +328,7 @@ pub(crate) fn create_hook_at(
         target_key: target_key.to_string(),
         ..ProjectHookInput::default()
     };
-    save_hook(conn, None, project_id, &input, index)
+    create_hook(conn, project_id, &input, index)
 }
 
 pub(crate) fn set_hook_enabled(conn: &Connection, id: i64, enabled: bool) -> AppResult<()> {
@@ -590,88 +474,7 @@ pub(crate) fn resolve_project_for_path(
     None
 }
 
-fn compile_matcher(pattern: &str) -> Option<GlobMatcher> {
-    GlobBuilder::new(pattern)
-        .literal_separator(false)
-        .build()
-        .ok()
-        .map(|g| g.compile_matcher())
-}
-
-fn pattern_matches(pattern: &str, value: &str) -> bool {
-    match compile_matcher(pattern) {
-        Some(m) => {
-            m.is_match(value) || (value.contains('\\') && m.is_match(value.replace('\\', "/")))
-        }
-        None => pattern == value,
-    }
-}
-
-fn source_matches(source_filter: &str, trigger_source: &str) -> bool {
-    match source_filter {
-        "" | "all" => true,
-        "manual" => matches!(trigger_source, "manual" | "cli"),
-        "automatic" => trigger_source == "automatic",
-        _ => false,
-    }
-}
-
-fn branch_matches(branch_filter: &str, branch: Option<&str>) -> bool {
-    let patterns: Vec<&str> = branch_filter
-        .split(['\n', ','])
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
-    if patterns.is_empty() {
-        return true;
-    }
-    let Some(branch) = branch else {
-        return false;
-    };
-    patterns.iter().any(|pat| pattern_matches(pat, branch))
-}
-
-fn path_matches(path_filter: &str, changed_files: &[String]) -> bool {
-    if path_filter.trim().is_empty() {
-        return true;
-    }
-    if changed_files.is_empty() {
-        return false;
-    }
-    let mut includes: Vec<&str> = Vec::new();
-    let mut excludes: Vec<&str> = Vec::new();
-    for line in path_filter.lines() {
-        let rule = line.trim();
-        if rule.is_empty() {
-            continue;
-        }
-        if let Some(rest) = rule.strip_prefix('!') {
-            let pat = rest.trim();
-            if !pat.is_empty() {
-                excludes.push(pat);
-            }
-        } else {
-            includes.push(rule);
-        }
-    }
-    if includes.is_empty() && excludes.is_empty() {
-        return true;
-    }
-    changed_files.iter().any(|file| {
-        let included = includes.is_empty() || includes.iter().any(|p| pattern_matches(p, file));
-        let excluded = excludes.iter().any(|p| pattern_matches(p, file));
-        included && !excluded
-    })
-}
-
-/// 判断 Hook 的过滤条件是否匹配触发上下文(branch_filter / source_filter / path_filter)。
-pub(crate) fn hook_matches_context(hook: &ProjectHook, ctx: &HookTriggerContext) -> bool {
-    source_matches(&hook.source_filter, &ctx.trigger_source)
-        && branch_matches(&hook.branch_filter, ctx.branch.as_deref())
-        && path_matches(&hook.path_filter, &ctx.changed_files)
-}
-
-/// 校验输入配置合法性(stage/kind/timeout/wait_mode/on_failure/filters/url/docker/ai 必填项与 working_dir 安全相对路径)。
+/// 校验输入配置合法性(stage/kind/target/url/docker/ai 与 working_dir 安全相对路径)。
 pub(crate) fn validate_input(
     conn: &Connection,
     project_id: i64,
@@ -683,36 +486,6 @@ pub(crate) fn validate_input(
     }
     if !KINDS.contains(&input.kind.as_str()) {
         return Err(invalid_config(format!("invalid kind: {}", input.kind)));
-    }
-    if !(0..=86_400).contains(&input.timeout_secs) {
-        return Err(invalid_config(format!(
-            "invalid timeout_secs: {}",
-            input.timeout_secs
-        )));
-    }
-    if !matches!(input.wait_mode.as_str(), "exit" | "spawn") {
-        return Err(invalid_config(format!(
-            "invalid wait_mode: {}",
-            input.wait_mode
-        )));
-    }
-    if !matches!(input.on_failure.as_str(), "continue" | "stop") {
-        return Err(invalid_config(format!(
-            "invalid on_failure: {}",
-            input.on_failure
-        )));
-    }
-    if !matches!(input.source_filter.as_str(), "all" | "manual" | "automatic") {
-        return Err(invalid_config(format!(
-            "invalid source_filter: {}",
-            input.source_filter
-        )));
-    }
-    if !matches!(input.cwd_mode.as_str(), "project" | "worktree") {
-        return Err(invalid_config(format!(
-            "invalid cwd_mode: {}",
-            input.cwd_mode
-        )));
     }
     if !input.working_dir.trim().is_empty() && safe_relative_dir(input.working_dir.trim()).is_none()
     {
@@ -926,9 +699,7 @@ mod tests {
         let custom = script::create_command(&conn, pid, "格式化", "pnpm format", "", "").unwrap();
 
         // customCommand 默认 label 取命令名
-        let c_hook = save_hook(
-            &conn,
-            None,
+        let c_hook = create_hook(&conn,
             pid,
             &base_input("code_update", "customCommand", &custom.id.to_string()),
             None,
@@ -938,29 +709,27 @@ mod tests {
 
         // customCommand 属于别的项目/不存在 -> HookCommandNotFound
         assert!(matches!(
-            save_hook(&conn, None, pid, &base_input("code_update", "customCommand", "9999"), None),
+            create_hook(&conn, pid, &base_input("code_update", "customCommand", "9999"), None),
             Err(ref e) if e.is_code(ErrorCode::HookCommandNotFound)
         ));
         assert!(matches!(
-            save_hook(&conn, None, pid, &base_input("code_update", "customCommand", "abc"), None),
+            create_hook(&conn, pid, &base_input("code_update", "customCommand", "abc"), None),
             Err(ref e) if e.is_code(ErrorCode::HookCommandNotFound)
         ));
 
         // packageScript 不存在/逃逸 -> HookCommandNotFound
         assert!(matches!(
-            save_hook(&conn, None, pid, &base_input("code_update", "packageScript", ".\nmissing"), None),
+            create_hook(&conn, pid, &base_input("code_update", "packageScript", ".\nmissing"), None),
             Err(ref e) if e.is_code(ErrorCode::HookCommandNotFound)
         ));
         assert!(matches!(
-            save_hook(&conn, None, pid, &base_input("code_update", "packageScript", "..\ndev"), None),
+            create_hook(&conn, pid, &base_input("code_update", "packageScript", "..\ndev"), None),
             Err(ref e) if e.is_code(ErrorCode::HookCommandNotFound)
         ));
 
         // inlineCommand 默认 label 截断,webhook host 默认 label
         let long_cmd = "a".repeat(60);
-        let inline = save_hook(
-            &conn,
-            None,
+        let inline = create_hook(&conn,
             pid,
             &base_input("commit", "inlineCommand", &long_cmd),
             None,
@@ -968,9 +737,7 @@ mod tests {
         .unwrap();
         assert_eq!(inline.label.chars().count(), 40);
 
-        let webhook = save_hook(
-            &conn,
-            None,
+        let webhook = create_hook(&conn,
             pid,
             &base_input("push", "webhook", "https://example.com/hook/1"),
             None,
@@ -978,40 +745,16 @@ mod tests {
         .unwrap();
         assert_eq!(webhook.label, "example.com");
         assert!(matches!(
-            save_hook(&conn, None, pid, &base_input("push", "webhook", "ftp://example.com/x"), None),
+            create_hook(&conn, pid, &base_input("push", "webhook", "ftp://example.com/x"), None),
             Err(ref e) if e.is_code(ErrorCode::HookInvalidConfig)
         ));
         assert!(matches!(
-            save_hook(&conn, None, pid, &base_input("push", "webhook", "not a url"), None),
+            create_hook(&conn, pid, &base_input("push", "webhook", "not a url"), None),
             Err(ref e) if e.is_code(ErrorCode::HookInvalidConfig)
         ));
 
         // 各类枚举/范围/相对路径校验
         for bad in [
-            ProjectHookInput {
-                timeout_secs: -1,
-                ..base_input("push", "inlineCommand", "ls")
-            },
-            ProjectHookInput {
-                timeout_secs: 86_401,
-                ..base_input("push", "inlineCommand", "ls")
-            },
-            ProjectHookInput {
-                wait_mode: "forever".into(),
-                ..base_input("push", "inlineCommand", "ls")
-            },
-            ProjectHookInput {
-                on_failure: "panic".into(),
-                ..base_input("push", "inlineCommand", "ls")
-            },
-            ProjectHookInput {
-                source_filter: "cron".into(),
-                ..base_input("push", "inlineCommand", "ls")
-            },
-            ProjectHookInput {
-                cwd_mode: "home".into(),
-                ..base_input("push", "inlineCommand", "ls")
-            },
             ProjectHookInput {
                 working_dir: "../outside".into(),
                 ..base_input("push", "inlineCommand", "ls")
@@ -1043,51 +786,43 @@ mod tests {
         ] {
             assert!(
                 matches!(
-                    save_hook(&conn, None, pid, &bad, None),
+                    create_hook(&conn, pid, &bad, None),
                     Err(ref e) if e.is_code(ErrorCode::HookInvalidConfig)
                 ),
                 "expected HookInvalidConfig for {bad:?}"
             );
         }
-        // 超时 0 与 86400 合法
-        for ok_timeout in [0, 86_400] {
-            save_hook(
-                &conn,
-                None,
-                pid,
-                &ProjectHookInput {
-                    timeout_secs: ok_timeout,
-                    label: format!("t{ok_timeout}"),
-                    ..base_input("push", "aiPrompt", "总结变更")
-                },
-                None,
-            )
-            .unwrap();
-        }
         assert!(matches!(
-            save_hook(&conn, None, 99999, &base_input("push", "inlineCommand", "ls"), None),
+            create_hook(&conn, 99999, &base_input("push", "inlineCommand", "ls"), None),
             Err(ref e) if e.is_code(ErrorCode::ProjectNotFound)
         ));
     }
 
     #[test]
     fn dedup_allows_different_args_and_orders_correctly() {
-        let (conn, pid, path) = setup_project("order", r#"{"a":"1","b":"2","c":"3","d":"4"}"#);
+        let (conn, pid, _path) = setup_project("order", r#"{"a":"1","b":"2","c":"3","d":"4"}"#);
         let ha = create_hook_at(&conn, pid, "commit", "packageScript", ".\na", None).unwrap();
         let hb = create_hook_at(&conn, pid, "commit", "packageScript", ".\nb", None).unwrap();
         assert_eq!(ha.sort_order, 0);
         assert_eq!(hb.sort_order, 1);
 
         // 参数不同允许共存,完全相同判重
-        let mut args_a = ProjectHookInput::from_hook(&ha);
-        args_a.args = "--watch".into();
-        let ha_args = save_hook(&conn, None, pid, &args_a, None).unwrap();
+        let args_a = ProjectHookInput {
+            stage: ha.stage.clone(),
+            kind: ha.kind.clone(),
+            target_key: ha.target_key.clone(),
+            label: ha.label.clone(),
+            args: "--watch".into(),
+            action_config: ha.action_config.clone(),
+            working_dir: ha.working_dir.clone(),
+            enabled: ha.enabled,
+        };
+        let ha_args = create_hook(&conn, pid, &args_a, None).unwrap();
         assert_ne!(ha_args.id, ha.id);
         assert!(matches!(
-            save_hook(&conn, None, pid, &args_a, None),
+            create_hook(&conn, pid, &args_a, None),
             Err(ref e) if e.is_code(ErrorCode::HookDuplicate)
         ));
-
         // 指定位置插入
         let hd = create_hook_at(&conn, pid, "commit", "packageScript", ".\nd", Some(0)).unwrap();
         let hc = create_hook_at(&conn, pid, "commit", "packageScript", ".\nc", Some(2)).unwrap();
@@ -1098,193 +833,26 @@ mod tests {
             .collect();
         assert_eq!(ids, vec![hd.id, ha.id, hc.id, hb.id, ha_args.id]);
 
-        // 同阶段更新不传 index 保持原位置
-        let mut edit_hc = ProjectHookInput::from_hook(&hc);
-        edit_hc.label = "c-edited".into();
-        let updated = save_hook(&conn, Some(hc.id), pid, &edit_hc, None).unwrap();
-        assert_eq!(updated.label, "c-edited");
-        let ids: Vec<i64> = list_stage_hooks(&conn, pid, "commit")
-            .unwrap()
-            .into_iter()
-            .map(|h| h.id)
-            .collect();
-        assert_eq!(ids[2], hc.id);
-
-        // 跨阶段移动追加到目标阶段末尾,并压缩原阶段 sort_order
-        let other = create_hook_at(&conn, pid, "push", "packageScript", ".\nb", None).unwrap();
-        let mut move_hd = ProjectHookInput::from_hook(&hd);
-        move_hd.stage = "push".into();
-        save_hook(&conn, Some(hd.id), pid, &move_hd, None).unwrap();
-        let push_ids: Vec<i64> = list_stage_hooks(&conn, pid, "push")
-            .unwrap()
-            .into_iter()
-            .map(|h| h.id)
-            .collect();
-        assert_eq!(push_ids, vec![other.id, hd.id]);
-        let commit_hooks = list_stage_hooks(&conn, pid, "commit").unwrap();
-        assert_eq!(
-            commit_hooks
-                .iter()
-                .map(|h| h.sort_order)
-                .collect::<Vec<_>>(),
-            vec![0, 1, 2, 3]
-        );
-
         // reorder 校验归属
+        let other = create_hook_at(&conn, pid, "push", "packageScript", ".\nb", None).unwrap();
         assert!(reorder_hooks(&conn, pid, "commit", &[hc.id, 999999]).is_err());
         assert!(reorder_hooks(&conn, pid, "commit", &[other.id]).is_err());
-        reorder_hooks(&conn, pid, "commit", &[ha.id, hc.id, hb.id, ha_args.id]).unwrap();
+        reorder_hooks(&conn, pid, "commit", &[ha.id, hd.id, hc.id, hb.id, ha_args.id]).unwrap();
         let ids: Vec<i64> = list_stage_hooks(&conn, pid, "commit")
             .unwrap()
             .into_iter()
             .map(|h| h.id)
             .collect();
-        assert_eq!(ids, vec![ha.id, hc.id, hb.id, ha_args.id]);
+        assert_eq!(ids, vec![ha.id, hd.id, hc.id, hb.id, ha_args.id]);
 
-        // enabled 开关与更新不存在 id
+        // enabled 开关
         set_hook_enabled(&conn, ha.id, false).unwrap();
         assert!(!store_hook(&conn, ha.id).enabled);
-        assert!(matches!(
-            save_hook(&conn, Some(999999), pid, &base_input("commit", "inlineCommand", "ls"), None),
-            Err(ref e) if e.is_code(ErrorCode::HookCommandNotFound)
-        ));
-        let _ = path;
     }
 
     fn store_hook(conn: &Connection, id: i64) -> ProjectHook {
         conn.query_row(&hook_select("id = ?1"), params![id], map_hook_row)
             .unwrap()
-    }
-
-    #[test]
-    fn filters_branch_source_and_paths() {
-        let base_hook = |branch: &str, path: &str, source: &str| ProjectHook {
-            id: 1,
-            project_id: 1,
-            stage: "code_update".into(),
-            kind: "inlineCommand".into(),
-            target_key: "ls".into(),
-            label: "ls".into(),
-            args: String::new(),
-            action_config: String::new(),
-            working_dir: String::new(),
-            enabled: true,
-            timeout_secs: 60,
-            wait_mode: "exit".into(),
-            on_failure: "continue".into(),
-            branch_filter: branch.into(),
-            path_filter: path.into(),
-            source_filter: source.into(),
-            cwd_mode: "project".into(),
-            notify_on_failure: false,
-            sort_order: 0,
-            created_at: 0,
-            updated_at: 0,
-        };
-        let ctx_with = |branch: Option<&str>, files: &[&str], source: &str| HookTriggerContext {
-            branch: branch.map(str::to_string),
-            changed_files: files.iter().map(|s| s.to_string()).collect(),
-            trigger_source: source.into(),
-            ..HookTriggerContext::default()
-        };
-
-        // source_filter
-        let m = base_hook("", "", "manual");
-        assert!(hook_matches_context(&m, &ctx_with(None, &[], "manual")));
-        assert!(hook_matches_context(&m, &ctx_with(None, &[], "cli")));
-        assert!(!hook_matches_context(&m, &ctx_with(None, &[], "automatic")));
-        let a = base_hook("", "", "automatic");
-        assert!(hook_matches_context(&a, &ctx_with(None, &[], "automatic")));
-        assert!(!hook_matches_context(&a, &ctx_with(None, &[], "manual")));
-        assert!(!hook_matches_context(&a, &ctx_with(None, &[], "cli")));
-        let all = base_hook("", "", "all");
-        assert!(hook_matches_context(&all, &ctx_with(None, &[], "whatever")));
-
-        // branch_filter:逗号/换行分隔 glob、无效 glob 回退字符串相等、None 分支不匹配
-        let bf = base_hook("main, release/*\nfix-[0-9]*", "", "all");
-        assert!(hook_matches_context(
-            &bf,
-            &ctx_with(Some("main"), &[], "manual")
-        ));
-        assert!(hook_matches_context(
-            &bf,
-            &ctx_with(Some("release/1.0"), &[], "manual")
-        ));
-        assert!(hook_matches_context(
-            &bf,
-            &ctx_with(Some("fix-42"), &[], "manual")
-        ));
-        assert!(!hook_matches_context(
-            &bf,
-            &ctx_with(Some("develop"), &[], "manual")
-        ));
-        assert!(!hook_matches_context(&bf, &ctx_with(None, &[], "manual")));
-        let invalid_glob = base_hook("a[unclosed", "", "all");
-        assert!(hook_matches_context(
-            &invalid_glob,
-            &ctx_with(Some("a[unclosed"), &[], "manual")
-        ));
-        assert!(!hook_matches_context(
-            &invalid_glob,
-            &ctx_with(Some("abc"), &[], "manual")
-        ));
-
-        // path_filter:包含+排除、仅排除、仅包含、空 changed_files
-        let inc_exc = base_hook("", "src/**/*.ts\n!src/generated/**", "all");
-        assert!(hook_matches_context(
-            &inc_exc,
-            &ctx_with(None, &["src/a/b.ts"], "manual")
-        ));
-        assert!(!hook_matches_context(
-            &inc_exc,
-            &ctx_with(None, &["src/generated/x.ts"], "manual")
-        ));
-        assert!(hook_matches_context(
-            &inc_exc,
-            &ctx_with(None, &["src/generated/x.ts", "src/ok.ts"], "manual")
-        ));
-        assert!(!hook_matches_context(
-            &inc_exc,
-            &ctx_with(None, &["README.md"], "manual")
-        ));
-        assert!(!hook_matches_context(
-            &inc_exc,
-            &ctx_with(None, &[], "manual")
-        ));
-
-        let only_exc = base_hook("", "!docs/**\n!*.lock", "all");
-        assert!(hook_matches_context(
-            &only_exc,
-            &ctx_with(None, &["src/main.rs"], "manual")
-        ));
-        assert!(!hook_matches_context(
-            &only_exc,
-            &ctx_with(None, &["docs/a.md", "pnpm.lock"], "manual")
-        ));
-        assert!(!hook_matches_context(
-            &only_exc,
-            &ctx_with(None, &[], "manual")
-        ));
-
-        let only_inc = base_hook("", "packages/web/**\npackage.json", "all");
-        assert!(hook_matches_context(
-            &only_inc,
-            &ctx_with(None, &["packages/web/src/a.ts"], "manual")
-        ));
-        assert!(!hook_matches_context(
-            &only_inc,
-            &ctx_with(None, &["packages/api/a.ts"], "manual")
-        ));
-        // 包含逗号的 glob 不被逗号拆坏
-        let comma_glob = base_hook("", "*.{ts,tsx}", "all");
-        assert!(hook_matches_context(
-            &comma_glob,
-            &ctx_with(None, &["src/a.tsx"], "manual")
-        ));
-        assert!(hook_matches_context(
-            &base_hook("", "", "all"),
-            &ctx_with(None, &[], "manual")
-        ));
     }
 
     #[test]
@@ -1358,17 +926,13 @@ mod tests {
     #[test]
     fn history_lifecycle() {
         let (conn, pid, path) = setup_project("history", r#"{"build":"vite build"}"#);
-        let hook_a = save_hook(
-            &conn,
-            None,
+        let hook_a = create_hook(&conn,
             pid,
             &base_input("commit", "inlineCommand", "echo a"),
             None,
         )
         .unwrap();
-        let hook_b = save_hook(
-            &conn,
-            None,
+        let hook_b = create_hook(&conn,
             pid,
             &base_input("commit", "inlineCommand", "echo b"),
             None,

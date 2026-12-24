@@ -13,7 +13,7 @@ use serde_json::json;
 use tauri::{AppHandle, Manager};
 
 use crate::ai::sdk;
-use crate::commands::{notify, script};
+use crate::commands::script;
 use crate::db::Db;
 use crate::error::{AppError, AppResult, ErrorCode};
 use crate::models::{HookTriggerContext, ProjectHook};
@@ -70,7 +70,7 @@ pub(crate) fn build_hook_env(ctx: &HookTriggerContext) -> Vec<(String, String)> 
 }
 
 /// 解析命令型 Hook(packageScript / customCommand / inlineCommand / dockerCompose):
-/// 入参 base_cwd 为已按 cwd_mode 选好的基础工作目录,args_rendered 为模板替换后的附加参数。
+/// 入参 base_cwd 为触发上下文的基础工作目录,args_rendered 为模板替换后的附加参数。
 /// 返回 (完整命令字符串, 绝对工作目录)。
 pub(crate) fn resolve_command_action(
     base_cwd: &str,
@@ -730,24 +730,6 @@ pub(crate) async fn execute_non_command_action(
     }
 }
 
-/// Hook 失败时向订阅了 hook_failure 事件的通知渠道推送失败详情(旁路,内部消化错误仅 eprintln)。
-pub(crate) async fn send_failure_notification(
-    app: &AppHandle,
-    hook: &ProjectHook,
-    ctx: &HookTriggerContext,
-    exit_code: Option<i32>,
-    detail: &str,
-) {
-    notify::notify_hook_failure(
-        app,
-        &hook_display_label(hook),
-        &ctx.stage,
-        &ctx.project_name,
-        exit_code,
-        detail,
-    )
-    .await;
-}
 
 #[cfg(test)]
 mod tests {
@@ -769,14 +751,6 @@ mod tests {
             action_config: String::new(),
             working_dir: String::new(),
             enabled: true,
-            timeout_secs: 600,
-            wait_mode: "exit".to_string(),
-            on_failure: "continue".to_string(),
-            branch_filter: String::new(),
-            path_filter: String::new(),
-            source_filter: "all".to_string(),
-            cwd_mode: "project".to_string(),
-            notify_on_failure: true,
             sort_order: 0,
             created_at: 0,
             updated_at: 0,
@@ -1097,7 +1071,6 @@ line2"}"#,
     fn runner_entry_point_signatures_stay_stable() {
         // runner.rs 并行接入前在测试构建中显式引用,既锁定签名又覆盖入口可达性。
         let _non_command = execute_non_command_action;
-        let _notify = send_failure_notification;
         let _resolve = resolve_command_action;
         let _resolve_with_conn = resolve_command_action_with_conn;
         let _template = render_template;

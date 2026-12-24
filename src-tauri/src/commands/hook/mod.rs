@@ -2,9 +2,9 @@
 //! Worktree 创建 / 报告前后等)执行项目命令或扩展动作,并支持前置拦截型 Hook。
 //!
 //! 子模块分工:
-//! - `store`:配置校验、CRUD/排序/启停、过滤纯函数、运行历史读写
-//! - `runner`:阶段触发、并发去重合并、串行执行、超时/长驻等待模式、上下文环境变量注入与历史落库
-//! - `actions`:模板与环境变量渲染、各类命令解析、Webhook/AI 动作执行、失败通知
+//! - `store`:配置校验、创建/排序/启停与运行历史读写
+//! - `runner`:阶段触发、并发去重合并、串行执行、失败即停止、上下文环境变量注入与历史落库
+//! - `actions`:模板与环境变量渲染、各类命令解析与动作执行
 //! - `native`:项目原生 Git hooks 探测(与应用事件 Hook 区分展示)
 
 pub(crate) mod actions;
@@ -33,36 +33,16 @@ pub fn list_project_hooks(db: State<'_, Db>, project_id: i64) -> AppResult<Vec<P
 }
 
 #[tauri::command]
-#[allow(clippy::too_many_arguments)]
 pub fn create_project_hook(
     app: AppHandle,
     db: State<'_, Db>,
     project_id: i64,
-    stage: String,
-    kind: String,
-    target_key: String,
-    index: Option<usize>,
-) -> AppResult<ProjectHook> {
-    let result = {
-        let conn = db.0.lock().unwrap();
-        store::create_hook_at(&conn, project_id, &stage, &kind, &target_key, index)?
-    };
-    emit_hooks_changed(&app);
-    Ok(result)
-}
-
-#[tauri::command]
-pub fn save_project_hook(
-    app: AppHandle,
-    db: State<'_, Db>,
-    project_id: i64,
-    id: Option<i64>,
     input: ProjectHookInput,
     index: Option<usize>,
 ) -> AppResult<ProjectHook> {
     let result = {
         let conn = db.0.lock().unwrap();
-        store::save_hook(&conn, id, project_id, &input, index)?
+        store::create_hook(&conn, project_id, &input, index)?
     };
     emit_hooks_changed(&app);
     Ok(result)

@@ -397,20 +397,13 @@ pub struct ProjectHook {
     pub action_config: String,
     pub working_dir: String,
     pub enabled: bool,
-    pub timeout_secs: i64,
-    pub wait_mode: String,
-    pub on_failure: String,
-    pub branch_filter: String,
-    pub path_filter: String,
-    pub source_filter: String,
-    pub cwd_mode: String,
-    pub notify_on_failure: bool,
     pub sort_order: i64,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
-/// 创建/编辑 Hook 的可提交字段(不含 id/project_id/sort_order/created_at)。
+/// 创建 Hook 的可提交字段(不含 id/project_id/sort_order/created_at)。
+/// 执行固定串行等待、失败即停止；不支持单条过滤、策略或外部推送配置。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProjectHookInput {
@@ -428,41 +421,10 @@ pub struct ProjectHookInput {
     pub working_dir: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default = "default_hook_timeout_secs")]
-    pub timeout_secs: i64,
-    #[serde(default = "default_hook_wait_mode")]
-    pub wait_mode: String,
-    #[serde(default = "default_hook_on_failure")]
-    pub on_failure: String,
-    #[serde(default)]
-    pub branch_filter: String,
-    #[serde(default)]
-    pub path_filter: String,
-    #[serde(default = "default_hook_source_filter")]
-    pub source_filter: String,
-    #[serde(default = "default_hook_cwd_mode")]
-    pub cwd_mode: String,
-    #[serde(default = "default_true")]
-    pub notify_on_failure: bool,
 }
 
 fn default_true() -> bool {
     true
-}
-fn default_hook_timeout_secs() -> i64 {
-    600
-}
-fn default_hook_wait_mode() -> String {
-    "exit".into()
-}
-fn default_hook_on_failure() -> String {
-    "continue".into()
-}
-fn default_hook_source_filter() -> String {
-    "all".into()
-}
-fn default_hook_cwd_mode() -> String {
-    "project".into()
 }
 
 impl Default for ProjectHookInput {
@@ -476,38 +438,6 @@ impl Default for ProjectHookInput {
             action_config: String::new(),
             working_dir: String::new(),
             enabled: true,
-            timeout_secs: default_hook_timeout_secs(),
-            wait_mode: default_hook_wait_mode(),
-            on_failure: default_hook_on_failure(),
-            branch_filter: String::new(),
-            path_filter: String::new(),
-            source_filter: default_hook_source_filter(),
-            cwd_mode: default_hook_cwd_mode(),
-            notify_on_failure: true,
-        }
-    }
-}
-
-impl ProjectHookInput {
-    /// 从已有配置拷贝可编辑字段。
-    pub fn from_hook(hook: &ProjectHook) -> Self {
-        Self {
-            stage: hook.stage.clone(),
-            kind: hook.kind.clone(),
-            target_key: hook.target_key.clone(),
-            label: hook.label.clone(),
-            args: hook.args.clone(),
-            action_config: hook.action_config.clone(),
-            working_dir: hook.working_dir.clone(),
-            enabled: hook.enabled,
-            timeout_secs: hook.timeout_secs,
-            wait_mode: hook.wait_mode.clone(),
-            on_failure: hook.on_failure.clone(),
-            branch_filter: hook.branch_filter.clone(),
-            path_filter: hook.path_filter.clone(),
-            source_filter: hook.source_filter.clone(),
-            cwd_mode: hook.cwd_mode.clone(),
-            notify_on_failure: hook.notify_on_failure,
         }
     }
 }
@@ -542,7 +472,7 @@ pub struct HookTriggerContext {
     /// 实际触发事件的目录(主工作区或具体 worktree / 新建 worktree 路径)。
     pub work_dir: Option<String>,
     pub branch: Option<String>,
-    /// manual / automatic / cli(其中 cli 在 source_filter 上按 manual 归类)。
+    /// manual / automatic / cli。
     pub trigger_source: String,
     pub stage: String,
     pub old_head: Option<String>,

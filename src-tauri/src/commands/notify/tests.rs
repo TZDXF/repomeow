@@ -901,7 +901,6 @@ fn every_event_works_on_every_kind() {
             &["RepoMeow".to_string()],
             "## 今日完成",
         ),
-        hook_failure_message("zh-CN", "lint", "commit", "RepoMeow", Some(1), "failed"),
     ];
     assert_eq!(
         messages
@@ -913,7 +912,6 @@ fn every_event_works_on_every_kind() {
             EVENT_WIKI_UPDATE,
             EVENT_APP_UPDATE,
             EVENT_REPORT,
-            EVENT_HOOK_FAILURE
         ]
     );
     for kind in ChannelKind::ALL {
@@ -1307,14 +1305,13 @@ fn normalize_events_keeps_known_values_in_stable_order() {
             EVENT_WIKI_UPDATE.to_string(),
             EVENT_APP_UPDATE.to_string(),
             EVENT_REPORT.to_string(),
-            EVENT_HOOK_FAILURE.to_string(),
+            "hook_failure".to_string(),
         ]),
         vec![
             EVENT_GIT_UPDATE,
             EVENT_WIKI_UPDATE,
             EVENT_APP_UPDATE,
             EVENT_REPORT,
-            EVENT_HOOK_FAILURE
         ]
     );
     assert!(normalize_events(&[]).is_empty());
@@ -1323,7 +1320,7 @@ fn normalize_events_keeps_known_values_in_stable_order() {
 /// 新事件必须留在白名单里:漏加会让设置页勾选的新事件在保存时被静默过滤
 #[test]
 fn normalize_events_keeps_each_new_event_on_its_own() {
-    for event in [EVENT_WIKI_UPDATE, EVENT_APP_UPDATE, EVENT_HOOK_FAILURE] {
+    for event in [EVENT_WIKI_UPDATE, EVENT_APP_UPDATE] {
         assert_eq!(
             normalize_events(&[event.to_string()]),
             vec![event.to_string()]

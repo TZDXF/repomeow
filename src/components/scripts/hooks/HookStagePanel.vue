@@ -9,7 +9,6 @@ import {
   Inbox,
   Info,
   LoaderCircle,
-  Pencil,
   Play,
   ShieldAlert,
   Trash2,
@@ -63,7 +62,6 @@ const props = withDefaults(
     runHook: [hook: ProjectHook];
     runStage: [];
     openHistory: [hookId: number | null];
-    edit: [hook: ProjectHook];
     remove: [hook: ProjectHook];
     toggleEnabled: [payload: { hook: ProjectHook; enabled: boolean }];
   }>(),
@@ -96,42 +94,6 @@ function previewOf(hook: ProjectHook): string {
     return `${option.command}${hook.args.trim() ? ` ${hook.args}` : ""}`;
   }
   return hookTargetPreview(hook);
-}
-
-function policyChips(hook: ProjectHook): string[] {
-  const chips: string[] = [];
-  if (hook.wait_mode === "spawn" && hook.kind !== "webhook" && hook.kind !== "aiPrompt") {
-    chips.push(t("hooks.chips.spawn"));
-  }
-  if (hook.timeout_secs !== 600) {
-    chips.push(
-      hook.timeout_secs === 0
-        ? t("hooks.chips.noTimeout")
-        : t("hooks.chips.timeout", { seconds: hook.timeout_secs }),
-    );
-  }
-  if (hook.on_failure === "stop") {
-    chips.push(t("hooks.chips.stop"));
-  }
-  if (hook.branch_filter.trim()) {
-    chips.push(t("hooks.chips.branch", { branch: hook.branch_filter.trim() }));
-  }
-  if (hook.source_filter !== "all") {
-    chips.push(t(`hooks.chips.source_${hook.source_filter}`));
-  }
-  if (hook.cwd_mode === "worktree") {
-    chips.push(t("hooks.chips.worktree"));
-  }
-  if (hook.path_filter.trim()) {
-    chips.push(t("hooks.chips.path"));
-  }
-  if (hook.working_dir.trim() && hook.working_dir.trim() !== ".") {
-    chips.push(t("hooks.chips.workingDir", { dir: hook.working_dir.trim() }));
-  }
-  if (hook.notify_on_failure) {
-    chips.push(t("hooks.chips.notify"));
-  }
-  return chips;
 }
 
 function onStageAdd(event: { newDraggableIndex?: number; newIndex?: number; item?: HTMLElement }) {
@@ -255,7 +217,7 @@ function onDragEnd() {
         class="flex shrink-0 items-center justify-between px-1 text-[11px] text-muted-foreground"
       >
         <span>{{ t("hooks.orderHint") }} · {{ t("hooks.dropZoneHint") }}</span>
-        <span>{{ t("hooks.manualBypassHint") }}</span>
+        <span>{{ t("hooks.failureStopHint") }}</span>
       </div>
 
       <ScrollArea class="min-h-0 flex-1">
@@ -333,15 +295,6 @@ function onDragEnd() {
               >
                 {{ previewOf(hook) }}
               </div>
-              <div v-if="policyChips(hook).length" class="flex flex-wrap gap-1">
-                <span
-                  v-for="chip in policyChips(hook)"
-                  :key="chip"
-                  class="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
-                >
-                  {{ chip }}
-                </span>
-              </div>
             </div>
 
             <div class="flex shrink-0 flex-wrap items-center justify-end gap-1">
@@ -381,16 +334,6 @@ function onDragEnd() {
                   class="size-3.5 animate-spin"
                 />
                 <Play v-else class="size-3.5 text-emerald-600" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                :disabled="disabled"
-                :title="t('hooks.edit')"
-                :aria-label="t('hooks.edit')"
-                @click="emit('edit', hook)"
-              >
-                <Pencil class="size-3.5" />
               </Button>
               <Button
                 variant="ghost"
