@@ -1398,7 +1398,12 @@ export default {
     title: "Scheduled Tasks",
     description: "Manage the app's built-in tasks and scheduled reports",
     editDescription: "Configure the run time, project scope, and commit authors",
-    selectionSummary: "{projects} projects selected · {tags} dynamic tags",
+    selectionSummary:
+      "{projects} projects selected · {tags} dynamic tags · {workspaces} dynamic workspaces",
+    scopeRequired: "Select at least one project, include by tags, or include by workspace",
+    dynamicIncludeLabel: "Dynamic scope",
+    dynamicIncludeHint: "Updates automatically with tag or workspace members",
+    workspaceIncludeLabel: "Include by workspace",
     systemGitUpdate: "Git update check",
     systemTask: "System task",
     everyMinutes: "Every {count} minutes",

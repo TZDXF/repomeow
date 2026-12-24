@@ -51,6 +51,7 @@ repomeow-cli report history-delete --id <报告id>
 repomeow-cli report schedules
 
 # 全量覆盖:先 schedules 导出编辑,再写回(JSON 数组);仅在明确要求覆盖时执行
+# 数组元素支持 projectIds(固定项目)、tagIds(动态标签)、workspaceIds(动态工作空间,ungrouped 表示未分组);执行时三者取并集
 repomeow-cli report schedules-save --file <调度.json>
 ```
 

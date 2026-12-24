@@ -105,18 +105,21 @@ function addManual() {
     </p>
 
     <div class="flex items-center gap-1.5">
-      <Input v-model="search" class="h-7 text-xs" :placeholder="t('report.authorSearch')" />
+      <Input
+        v-model="search"
+        class="h-7 min-w-0 flex-1 text-xs"
+        :placeholder="t('report.authorSearch')"
+      />
+      <Loader2
+        v-if="loading"
+        class="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground"
+        :aria-label="t('report.authorLoading')"
+      />
     </div>
 
     <div class="rounded-md border">
-      <div
-        v-if="loading"
-        class="flex items-center gap-1.5 px-2 py-2 text-[11px] text-muted-foreground"
-      >
-        <Loader2 class="h-3 w-3 animate-spin" />
-        {{ t("report.authorLoading") }}
-      </div>
-      <ScrollArea v-else-if="visibleCandidates.length" class="max-h-40">
+      <!-- 已有列表时刷新只显示角标 spinner,不卸载 ScrollArea,保留滚动位置与 DOM 节点。 -->
+      <ScrollArea v-if="visibleCandidates.length" class="max-h-40">
         <button
           v-for="candidate in visibleCandidates"
           :key="authorLabel(candidate)"
@@ -148,6 +151,13 @@ function addManual() {
           </span>
         </button>
       </ScrollArea>
+      <div
+        v-else-if="loading"
+        class="flex items-center gap-1.5 px-2 py-2 text-[11px] text-muted-foreground"
+      >
+        <Loader2 class="h-3 w-3 animate-spin" />
+        {{ t("report.authorLoading") }}
+      </div>
       <p v-else class="px-2 py-2 text-[11px] text-muted-foreground">
         {{ t("report.authorEmpty") }}
       </p>

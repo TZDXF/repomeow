@@ -21,6 +21,7 @@ function makeSchedule(overrides: Partial<ReportSchedule> = {}): ReportSchedule {
     reportType: "daily",
     projectIds: [1, 2],
     tagIds: [3],
+    workspaceIds: ["ws-1"],
     authorMode: "all",
     authors: [],
     splitByAuthor: false,
@@ -52,9 +53,11 @@ describe("scheduleToForm", () => {
       authorMode: "all",
       projectIds: [1, 2],
       tagIds: [3],
+      workspaceIds: ["ws-1"],
     });
     expect(form.projectIds).not.toBe(s.projectIds);
     expect(form.tagIds).not.toBe(s.tagIds);
+    expect(form.workspaceIds).not.toBe(s.workspaceIds);
   });
 
   it("缺省 authors/splitByAuthor 的老配置回填为空作者 + 不分作者(等于现状)", () => {
@@ -62,9 +65,11 @@ describe("scheduleToForm", () => {
     const legacy = makeSchedule({ authorMode: "me" }) as Partial<ReportSchedule>;
     delete legacy.authors;
     delete legacy.splitByAuthor;
+    delete legacy.workspaceIds;
     const form = scheduleToForm(legacy as ReportSchedule);
     expect(form.authors).toEqual([]);
     expect(form.splitByAuthor).toBe(false);
+    expect(form.workspaceIds).toEqual([]);
     expect(form.authorMode).toBe("me");
   });
 
@@ -120,11 +125,25 @@ describe("weekdayModeOf", () => {
 });
 
 describe("isScheduleFormValid", () => {
-  it("项目或包含标签至少一项", () => {
+  it("固定项目、动态标签或动态工作空间至少一项", () => {
     const base = { authorMode: "me" as const, authors: [] };
-    expect(isScheduleFormValid({ ...base, projectIds: [], tagIds: [] })).toBe(false);
-    expect(isScheduleFormValid({ ...base, projectIds: [1], tagIds: [] })).toBe(true);
-    expect(isScheduleFormValid({ ...base, projectIds: [], tagIds: [2] })).toBe(true);
+    expect(isScheduleFormValid({ ...base, projectIds: [], tagIds: [], workspaceIds: [] })).toBe(
+      false,
+    );
+    expect(isScheduleFormValid({ ...base, projectIds: [1], tagIds: [], workspaceIds: [] })).toBe(
+      true,
+    );
+    expect(isScheduleFormValid({ ...base, projectIds: [], tagIds: [2], workspaceIds: [] })).toBe(
+      true,
+    );
+    expect(
+      isScheduleFormValid({
+        ...base,
+        projectIds: [],
+        tagIds: [],
+        workspaceIds: ["ws-1"],
+      }),
+    ).toBe(true);
   });
 });
 

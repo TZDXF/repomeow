@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { Clock, Loader2, Pencil, Play, Power, PowerOff, Tags, Trash2 } from "@lucide/vue";
+import { Boxes, Clock, Loader2, Pencil, Play, Power, PowerOff, Tags, Trash2 } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatLocalDateTime } from "@/lib/format";
@@ -15,6 +15,7 @@ import {
 } from "@/composables/report-schedule/schedule-utils";
 import { useProjectsStore } from "@/stores/projects";
 import { useTagsStore } from "@/stores/tags";
+import { useWorkbenchStore } from "@/stores/workbench";
 import type { ReportSchedule } from "@/types";
 
 /** 报告定时任务列表:展示配置摘要,发出启停/编辑/删除/手动执行事件(不直接改数据) */
@@ -28,6 +29,7 @@ const emit = defineEmits<{
   { t, locale } = useI18n(),
   projectStore = useProjectsStore(),
   tagsStore = useTagsStore(),
+  workbench = useWorkbenchStore(),
   weekdayNames = computed(() => weekdayShortNames(locale.value));
 
 function weekdayLabel(mode: WeekdayMode) {
@@ -58,6 +60,16 @@ function scheduleProjectNames(ids: number[]) {
 
 function scheduleTagNames(ids: number[]) {
   return tagNames(ids, tagsStore.tags);
+}
+
+function scheduleWorkspaceNames(ids: string[]) {
+  return ids
+    .map((id) =>
+      id === "ungrouped"
+        ? t("workbench.ungrouped")
+        : (workbench.groups.find((workspace) => workspace.id === id)?.name ?? ""),
+    )
+    .filter(Boolean);
 }
 
 /** 作者范围描述:me/all 固定文案;指定作者列姓名,分作者时带标记 */
@@ -133,6 +145,16 @@ function lastRun(ts: number | null) {
           >
             <Tags class="h-3 w-3" />
             {{ scheduleTagNames(s.tagIds).join(", ") }}
+          </span>
+          <span
+            v-if="scheduleWorkspaceNames(s.workspaceIds ?? []).length"
+            class="flex max-w-64 items-center gap-1 truncate"
+            :title="scheduleWorkspaceNames(s.workspaceIds ?? []).join(', ')"
+          >
+            <Boxes class="h-3 w-3 shrink-0" />
+            <span class="truncate">
+              {{ scheduleWorkspaceNames(s.workspaceIds ?? []).join(", ") }}
+            </span>
           </span>
         </div>
         <div class="mt-1 text-[11px] text-muted-foreground">

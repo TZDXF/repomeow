@@ -27,6 +27,8 @@ export interface ScheduleFormState {
   projectIds: number[];
   /** 按标签动态包含(持久化进任务,执行时反查项目);区别于仅过滤显示的筛选标签 */
   tagIds: number[];
+  /** 按工作空间动态包含:"ungrouped" 表示未分组项目;与 tagIds 相互独立 */
+  workspaceIds: string[];
 }
 
 /** 新建任务的表单默认值(与原 openCreate 的重置值一致) */
@@ -45,6 +47,7 @@ export function createEmptyScheduleForm(): ScheduleFormState {
     splitByAuthor: false,
     projectIds: [],
     tagIds: [],
+    workspaceIds: [],
   };
 }
 
@@ -77,16 +80,21 @@ export function scheduleToForm(s: ReportSchedule): ScheduleFormState {
     authors: [...(s.authors ?? [])],
     splitByAuthor: s.splitByAuthor ?? false,
     projectIds: [...s.projectIds],
-    tagIds: [...s.tagIds],
+    tagIds: [...(s.tagIds ?? [])],
+    workspaceIds: [...(s.workspaceIds ?? [])],
   };
 }
 
-/** 表单是否可提交:至少勾选一个项目或一个「按标签包含」标签;
+/** 表单是否可提交:固定项目、动态标签、动态工作空间至少一项;
  *  指定作者模式还要求至少一位作者(否则执行时会拿空名单生成,只能报错跳过) */
 export function isScheduleFormValid(
-  form: Pick<ScheduleFormState, "projectIds" | "tagIds" | "authorMode" | "authors">,
+  form: Pick<
+    ScheduleFormState,
+    "projectIds" | "tagIds" | "workspaceIds" | "authorMode" | "authors"
+  >,
 ): boolean {
-  const hasScope = form.projectIds.length > 0 || form.tagIds.length > 0;
+  const hasScope =
+    form.projectIds.length > 0 || form.tagIds.length > 0 || form.workspaceIds.length > 0;
   if (!hasScope) {
     return false;
   }
@@ -128,6 +136,7 @@ export function buildScheduleFromForm(
     reportType: form.reportType,
     projectIds: [...form.projectIds],
     tagIds: [...form.tagIds],
+    workspaceIds: [...form.workspaceIds],
     authorMode: form.authorMode,
     // 非「指定作者」模式不携带作者集合,避免切换回 me/all 后仍残留名单
     authors: form.authorMode === "custom" ? uniqueAuthors(form.authors) : [],
