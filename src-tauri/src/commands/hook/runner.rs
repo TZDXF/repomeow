@@ -1211,7 +1211,7 @@ mod tests {
             now_ts_nanos()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let root = std::fs::canonicalize(&root).unwrap();
+        let root = std::path::PathBuf::from(crate::path_util::canonical_clean(&root));
         let main_dir = root.join("main").to_string_lossy().to_string();
         let data_dir = root.join("data");
         std::fs::create_dir_all(&main_dir).unwrap();
