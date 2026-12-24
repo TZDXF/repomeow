@@ -794,6 +794,8 @@ body.code-pulse-window {
   corner-shape: squircle;
 }
 
-.code-pulse-toolbar {
-  corner-shape: squircle;
+/* 独立浮窗的顶部拖拽带：占据文档流自身高度，位于图表上方，hover 工具栏不再覆盖图表。 */
+.code-pulse-titlebar {
+  flex: 0 0 auto;
+  height: 32px;
 }

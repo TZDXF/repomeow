@@ -605,24 +605,17 @@ onBeforeUnmount(() => {
           : 'overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-sm'
     "
   >
-    <div
-      v-if="standalone"
-      data-tauri-drag-region
-      class="app-drag-region absolute inset-x-0 top-0 z-20 flex h-2 items-center justify-center"
-      :title="t('codePulse.dragWindow')"
-      @dblclick.stop.prevent
-    >
-      <span
-        class="pointer-events-none h-0.5 w-8 rounded-full bg-muted-foreground/40 opacity-0 transition-opacity group-hover:opacity-100"
-      />
-    </div>
     <header
       v-if="standalone"
       data-tauri-drag-region="deep"
-      class="code-pulse-toolbar app-drag-region pointer-events-none absolute inset-x-2 top-2.5 z-30 flex items-center justify-between gap-2 rounded-[14px] border border-border/70 bg-background/90 px-2 py-1 opacity-0 shadow-lg backdrop-blur-md transition-opacity duration-150 group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100"
+      class="code-pulse-titlebar app-drag-region flex items-center justify-between gap-2 px-2.5"
+      :title="t('codePulse.dragWindow')"
       @dblclick.stop.prevent
     >
-      <div class="app-no-drag inline-flex shrink-0 rounded-lg bg-muted p-0.5">
+      <div
+        data-tauri-drag-region="false"
+        class="app-no-drag inline-flex shrink-0 rounded-lg bg-muted p-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100"
+      >
         <button
           type="button"
           class="rounded-md px-2 py-0.5 text-[11px] transition-colors"
@@ -646,7 +639,16 @@ onBeforeUnmount(() => {
           {{ t("codePulse.modeSplit") }}
         </button>
       </div>
-      <div class="app-no-drag flex items-center gap-0.5">
+      <div class="flex min-w-0 flex-1 items-center justify-center self-stretch">
+        <span
+          class="h-1 w-8 rounded-full bg-muted-foreground/40 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
+          aria-hidden="true"
+        />
+      </div>
+      <div
+        data-tauri-drag-region="false"
+        class="app-no-drag flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100"
+      >
         <Button
           variant="ghost"
           size="icon-sm"
@@ -673,7 +675,7 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <header v-else class="flex flex-wrap items-center gap-2 border-b px-2.5 py-2">
+    <header v-if="!standalone" class="flex flex-wrap items-center gap-2 border-b px-2.5 py-2">
       <div class="flex min-w-0 items-center gap-2">
         <span
           class="relative flex shrink-0 items-center justify-center rounded-lg bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
