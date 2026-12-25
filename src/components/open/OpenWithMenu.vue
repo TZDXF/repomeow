@@ -65,6 +65,7 @@ async function openWith(option: OpenWithOption) {
       @click.stop="openWith(current)"
     >
       <OpenWithIcon
+        :key="current.id"
         :kind="current.custom ? undefined : current.kind"
         :icon="current.icon"
         :icon-class="compact ? 'h-3.5 w-3.5' : 'h-4 w-4'"
