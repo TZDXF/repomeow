@@ -51,7 +51,7 @@ import { usePinsStore } from "@/stores/pins";
 import { useChatStore } from "@/stores/chat";
 import { useProjectsStore } from "@/stores/projects";
 import { useWorkbenchStore } from "@/stores/workbench";
-import type { Project } from "@/types";
+import type { GitWorktree, Project } from "@/types";
 
 const bench = useWorkbenchStore(),
   { t } = useI18n(),
@@ -133,14 +133,14 @@ watch(
 // 与 npm/docker/自定义命令卡片——store 的 git 读写均以 project.path 执行并把结果回填 project.git,
 // 用副本即可让操作落在 worktree 上,且不污染列表里主工作区的状态;自定义命令按 project_id
 // 存取,副本保留原 id,增删改与「常用命令」标记仍跨工作区共享,仅执行目录跟随 worktree。
-const worktreeOpen = ref(false),
-  switcherRef = ref<InstanceType<typeof WorktreeSwitcher> | null>(null),
+const worktrees = ref<GitWorktree[]>([]),
+  worktreesLoading = ref(false),
   activeWorktreePath = ref<string | null>(null),
   worktreeProject = ref<Project | null>(null),
   /** 各项目记忆的工作区选择:projectId -> worktree 绝对路径(与 useCollapsibleOpen 同走 localStorage) */
   worktreeSelection = useLocalStorage<Record<string, string>>("repomeow.worktree-selection", {});
 
-// 进入/切换项目时恢复记忆的工作区;选中的 worktree 是否仍存在由 WorktreeSwitcher 加载
+// 进入/切换项目时恢复记忆的工作区;选中的 worktree 是否仍存在由详情页加载
 // 列表后校验,已删除时会把 activeWorktreePath 重置为 null(自动回退主工作区)
 watch(
   () => project.value?.id,
@@ -190,10 +190,44 @@ watch(project, (p) => {
   }
 });
 
-/** worktree 面板变更(增删/合回/变基)后:刷新切换下拉列表,并强制重拉
- * 当前工作区状态(变基/被合入会改变 ahead/behind 与未提交统计) */
-function onWorktreeChanged() {
-  switcherRef.value?.reload();
+// 切换器与介绍页共用列表，避免旧查询覆盖增删结果。
+let worktreeRequest = 0;
+function applyWorktrees(rows: GitWorktree[]) {
+  worktreeRequest++;
+  worktreesLoading.value = false;
+  worktrees.value = rows;
+  if (activeWorktreePath.value && !rows.some((w) => w.path === activeWorktreePath.value)) {
+    activeWorktreePath.value = null;
+  }
+}
+
+async function reloadWorktrees() {
+  const repo = project.value;
+  if (!repo?.path_exists || !repo.git?.is_repo) {
+    return;
+  }
+  const request = ++worktreeRequest;
+  worktreesLoading.value = true;
+  try {
+    const rows = await store.listWorktrees(repo);
+    if (request === worktreeRequest) {
+      applyWorktrees(rows);
+    }
+  } catch (error) {
+    if (request === worktreeRequest) {
+      worktreesLoading.value = false;
+      toast.error(String(error));
+    }
+  }
+}
+
+async function onWorktreeChanged(rows?: GitWorktree[]) {
+  if (rows) {
+    applyWorktrees(rows);
+    await nextTick();
+  } else {
+    void reloadWorktrees();
+  }
   const target = worktreeProject.value ?? project.value;
   if (target) {
     // 合回/变基刚改变了工作区,必须真正重扫:先丢弃该路径的检查记录再发起
@@ -242,6 +276,24 @@ const detailViews = useLocalStorage<Record<string, DetailView>>(
       }
     },
   });
+
+watch(
+  [
+    () => (project.value?.path_exists && project.value.git?.is_repo ? project.value.path : null),
+    () => detailView.value === "intro",
+  ],
+  ([path, intro], [previousPath]) => {
+    if (path !== previousPath) {
+      worktreeRequest++;
+      worktrees.value = [];
+      worktreesLoading.value = false;
+    }
+    if (path && (path !== previousPath || intro)) {
+      void reloadWorktrees();
+    }
+  },
+  { immediate: true },
+);
 
 // 任务中心点击 Hook 任务:切回主工作区(终端会话归属主项目 id)并打开 Hook 视图。
 // 具体打开历史还是聚焦终端会话由 ProjectHooks 消费同一 nonce 请求,避免多个 watcher 重复触发。
@@ -544,10 +596,11 @@ async function saveDesc() {
                 <div class="flex min-w-0 flex-wrap items-center gap-2">
                   <WorktreeSwitcher
                     v-if="project.git?.is_repo"
-                    ref="switcherRef"
+                    :worktrees="worktrees"
+                    :loading="worktreesLoading"
                     v-model:path="activeWorktreePath"
                     :project="project"
-                    @manage="worktreeOpen = true"
+                    @refresh="reloadWorktrees"
                   />
 
                   <GitStatusBar :project="worktreeProject ?? project" />
@@ -707,11 +760,22 @@ async function saveDesc() {
               </div>
             </template>
             <AiAssetsView v-else-if="detailView === 'ai'" :project="worktreeProject ?? project" />
-            <ProjectIntro
-              v-else-if="detailView === 'intro'"
-              :key="(worktreeProject ?? project).path"
-              :project="worktreeProject ?? project"
-            />
+            <template v-else-if="detailView === 'intro'">
+              <WorktreePanel
+                v-if="project.git?.is_repo"
+                :key="project.path"
+                :project="project"
+                :worktrees="worktrees"
+                :loading="worktreesLoading"
+                :active-path="activeWorktreePath"
+                @refresh="reloadWorktrees"
+                @changed="onWorktreeChanged"
+              />
+              <ProjectIntro
+                :key="(worktreeProject ?? project).path"
+                :project="worktreeProject ?? project"
+              />
+            </template>
           </ScrollArea>
           <!-- Hook 配置属于项目主工作区:后端校验/解析/触发都按 projects.path;
                切到 worktree 时用主 project 展示并禁用编辑。页面自身固定高度,避免阶段与命令被纵向滚动拆散。 -->
@@ -774,12 +838,6 @@ async function saveDesc() {
     </div>
 
     <RelocateProjectDialog v-model:open="relocateOpen" :project="project" />
-    <WorktreePanel
-      v-model:open="worktreeOpen"
-      :project="project"
-      :active-path="activeWorktreePath"
-      @changed="onWorktreeChanged"
-    />
   </div>
 
   <div

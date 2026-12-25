@@ -4,12 +4,11 @@ import Dialog from "@/components/common/ProjectDialog.vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
-import { GitBranchPlus, Loader2, TriangleAlert, Undo2 } from "@lucide/vue";
+import { FolderGit2, GitBranchPlus, Loader2, RefreshCw, TriangleAlert, Undo2 } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import ScrollArea from "@/components/common/ScrollArea.vue";
 import {
   Select,
   SelectGroup,
@@ -18,7 +17,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { Switch } from "@/components/ui/switch";
 import WorktreeGraph from "@/components/git/WorktreeGraph.vue";
 import WorktreeOpsDialogs from "@/components/git/WorktreeOpsDialogs.vue";
@@ -29,16 +27,14 @@ import type { GitBranches, GitWorktree, Project } from "@/types";
 const { t } = useI18n(),
   props = defineProps<{
     project: Project;
+    worktrees: GitWorktree[];
+    loading: boolean;
     /** 详情页当前选中的工作区路径(树形图上高亮),null = 主工作区 */
     activePath?: string | null;
   }>(),
-  open = defineModel<boolean>("open", { required: true }),
-  /** worktree 列表增删或合并/变基落地后通知父组件(切换下拉据此刷新并校验当前选中) */
-  emit = defineEmits<{ changed: [] }>(),
+  emit = defineEmits<{ changed: [rows?: GitWorktree[]]; refresh: [] }>(),
   store = useProjectsStore(),
   settings = useSettingsStore(),
-  worktrees = ref<GitWorktree[]>([]),
-  loading = ref(false),
   branches = ref<GitBranches>({ local: [], remote: [], tracking: [] }),
   // --- 新建 worktree 表单 ---
   createOpen = ref(false),
@@ -71,7 +67,7 @@ function remoteShortName(remote: string) {
 
 // 已被某个 worktree 检出的分支名(挂载已有分支时不可再选)
 const checkedOutBranches = computed(() => {
-    return new Set(worktrees.value.map((w) => w.branch).filter((b): b is string => !!b));
+    return new Set(props.worktrees.map((w) => w.branch).filter((b): b is string => !!b));
   }),
   // 可挂载的已有分支:本地/远程均排除已被检出的。远程分支全量列出——本地与远程
   // 可能不同步,同名时两者是不同提交,由用户选择挂载哪一侧(后端按远程语义对齐)
@@ -94,32 +90,8 @@ const checkedOutBranches = computed(() => {
     return branches.value.local.includes(b) ? b : remoteShortName(b);
   });
 
-async function load() {
-  loading.value = true;
-  try {
-    const [wts, brs] = await Promise.all([
-      store.listWorktrees(props.project),
-      store.listBranches(props.project),
-    ]);
-    worktrees.value = wts;
-    branches.value = brs;
-  } catch (e) {
-    toast.error(String(e));
-  } finally {
-    loading.value = false;
-  }
-}
-
-watch(open, (v) => {
-  if (v) {
-    load();
-    createOpen.value = false;
-    rebaseInterruptedPath.value = null;
-  }
-});
-
 // 展开新建表单时:基点默认当前分支,目录按设置模板预填
-watch(createOpen, (v) => {
+watch(createOpen, async (v, _, onCleanup) => {
   if (!v) {
     return;
   }
@@ -128,6 +100,20 @@ watch(createOpen, (v) => {
   existingBranch.value = "";
   dirTouched.value = false;
   dirPath.value = applyTemplate(effectiveBranch.value);
+  let cancelled = false;
+  onCleanup(() => {
+    cancelled = true;
+  });
+  try {
+    const list = await store.listBranches(props.project);
+    if (!cancelled) {
+      branches.value = list;
+    }
+  } catch (error) {
+    if (!cancelled) {
+      toast.error(String(error));
+    }
+  }
 });
 
 // 分支名变化且目录未被手动修改时,同步模板中的 {branch}
@@ -153,14 +139,14 @@ async function create() {
     const current = currentBranch.value,
       startPoint =
         isNew && baseBranch.value && baseBranch.value !== current ? baseBranch.value : undefined;
-    worktrees.value = await store.addWorktree(props.project, dir, name, {
+    const rows = await store.addWorktree(props.project, dir, name, {
       createBranch: isNew,
       startPoint,
       // 新建分支时记录创建来源(默认即当前分支),供合并/变基默认回到来源分支
       baseBranch: isNew ? baseBranch.value || (current ?? undefined) : undefined,
     });
     toast.success(t("git.worktree.created", { name: effectiveBranch.value || name }));
-    emit("changed");
+    emit("changed", rows);
     createOpen.value = false;
     newBranch.value = "";
   } catch (e) {
@@ -168,12 +154,6 @@ async function create() {
   } finally {
     creating.value = false;
   }
-}
-
-/** 合并/变基落地后:刷新列表(HEAD/来源领先数已变化)并通知父组件同步工作区状态 */
-function onOpsChanged() {
-  load();
-  emit("changed");
 }
 
 async function abortRebase(w: GitWorktree) {
@@ -215,13 +195,13 @@ async function remove() {
   }
   removing.value = true;
   try {
-    worktrees.value = await store.removeWorktree(props.project, w.path, {
+    const rows = await store.removeWorktree(props.project, w.path, {
       force: removeForce.value,
       deleteBranch: removeDeleteBranch.value,
       branch: w.branch,
     });
     toast.success(t("git.worktree.removed"));
-    emit("changed");
+    emit("changed", rows);
     removeTarget.value = null;
   } catch (e) {
     toast.error(String(e));
@@ -232,18 +212,39 @@ async function remove() {
 </script>
 
 <template>
-  <Dialog v-model:open="open">
-    <!-- grid-cols-1:隐式列轨会按树形图 max-content 撑出对话框,钳为 minmax(0,1fr) -->
-    <DialogContent class="grid-cols-1 sm:max-w-3xl">
-      <DialogHeader>
-        <DialogTitle class="flex items-center gap-2">
-          {{ t("git.worktree.title") }}
-          <Badge v-if="worktrees.length" variant="secondary" class="font-normal">
-            {{ t("git.worktree.count", { count: worktrees.length }) }}
-          </Badge>
-        </DialogTitle>
-      </DialogHeader>
-
+  <section
+    class="mx-6 mt-5 min-w-0 overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-sm"
+  >
+    <header class="flex flex-wrap items-center gap-2 border-b px-4 py-3">
+      <div class="flex size-8 items-center justify-center rounded-xl bg-primary/10 text-primary">
+        <FolderGit2 class="size-4" />
+      </div>
+      <h2 class="text-sm font-semibold">{{ t("git.worktree.title") }}</h2>
+      <Badge v-if="worktrees.length" variant="secondary" class="font-normal">
+        {{ t("git.worktree.count", { count: worktrees.length }) }}
+      </Badge>
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        class="ml-auto"
+        :title="t('common.refresh')"
+        :aria-label="t('common.refresh')"
+        :disabled="loading || creating || removing"
+        @click="emit('refresh')"
+      >
+        <RefreshCw class="size-3.5" :class="{ 'animate-spin': loading }" />
+      </Button>
+      <Button
+        v-if="!createOpen && worktrees.length > 1"
+        variant="outline"
+        size="sm"
+        @click="createOpen = true"
+      >
+        <GitBranchPlus class="h-3.5 w-3.5" />
+        {{ t("git.worktree.create") }}
+      </Button>
+    </header>
+    <div class="grid min-w-0 grid-cols-1 gap-3 p-4">
       <!-- 主工作区合并冲突进行中:提供中止入口 -->
       <div
         v-if="(project.git?.conflicted ?? 0) > 0"
@@ -257,13 +258,16 @@ async function remove() {
         </Button>
       </div>
 
-      <div v-if="loading" class="flex items-center gap-2 py-6 text-xs text-muted-foreground">
+      <div
+        v-if="loading && !worktrees.length"
+        class="flex items-center gap-2 py-6 text-xs text-muted-foreground"
+      >
         <Loader2 class="h-3.5 w-3.5 animate-spin" />
         {{ t("common.loading") }}
       </div>
 
-      <ScrollArea v-else class="max-h-80">
-        <div class="pr-3">
+      <div v-else-if="worktrees.length" class="max-h-80 overflow-auto">
+        <div class="min-w-[460px]">
           <WorktreeGraph
             :worktrees="worktrees"
             :active-path="activePath ?? null"
@@ -277,18 +281,11 @@ async function remove() {
             @create="createOpen = true"
           />
         </div>
-      </ScrollArea>
-
-      <Separator />
-
-      <!-- 新建 worktree -->
-      <div v-if="!createOpen" class="flex justify-end">
-        <Button variant="outline" size="sm" @click="createOpen = true">
-          <GitBranchPlus class="h-3.5 w-3.5" />
-          {{ t("git.worktree.create") }}
-        </Button>
       </div>
-      <form v-else class="flex flex-col gap-3" @submit.prevent="create">
+      <Button v-else variant="outline" size="sm" @click="emit('refresh')">{{
+        t("common.retry")
+      }}</Button>
+      <form v-if="createOpen" class="flex flex-col gap-3 border-t pt-3" @submit.prevent="create">
         <div class="grid grid-cols-2 gap-3">
           <label class="flex flex-col gap-1.5 text-xs text-muted-foreground">
             {{ t("git.worktree.sourceLabel") }}
@@ -379,8 +376,8 @@ async function remove() {
           </Button>
         </div>
       </form>
-    </DialogContent>
-  </Dialog>
+    </div>
+  </section>
 
   <!-- 删除确认(可选强制/删分支) -->
   <Dialog :open="!!removeTarget" @update:open="removeTarget = null">
@@ -416,6 +413,6 @@ async function remove() {
     v-model:rebasing-path="rebasingPath"
     v-model:rebase-interrupted-path="rebaseInterruptedPath"
     :project="project"
-    @changed="onOpsChanged"
+    @changed="emit('changed')"
   />
 </template>

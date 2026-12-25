@@ -1,42 +1,29 @@
 <script setup lang="ts">
 import { DropdownMenuContent } from "@/components/common/project-floating-content";
-import { computed, ref, watch } from "vue";
+import { computed } from "vue";
 import { useI18n } from "vue-i18n";
-import { toast } from "vue-sonner";
-import { Check, ChevronDown, FolderGit2, GitBranch, Loader2, Settings2 } from "@lucide/vue";
+import { Check, ChevronDown, FolderGit2, GitBranch, Loader2 } from "@lucide/vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
   DropdownMenuItem,
   DropdownMenuLabel,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { useProjectsStore } from "@/stores/projects";
 import { displayRelativeTo } from "@/lib/path";
 import type { GitWorktree, Project } from "@/types";
 
-/**
- * 工作区切换下拉:在主工作区与各 worktree 之间切换详情页的当前工作目录。
- * model 为选中的 worktree 绝对路径,null 表示主工作区;列表在挂载与每次打开
- * 下拉时刷新,当前选中的 worktree 已不存在(被管理面板或外部删除)时自动回退
- * 主工作区。管理操作(新建/删除/合回/变基)经 manage 事件交给 WorktreePanel。
- */
 const { t } = useI18n(),
-  props = defineProps<{ project: Project }>(),
+  props = defineProps<{ project: Project; worktrees: GitWorktree[]; loading: boolean }>(),
   path = defineModel<string | null>("path", { required: true }),
-  emit = defineEmits<{ manage: [] }>(),
-  store = useProjectsStore(),
-  worktrees = ref<GitWorktree[]>([]),
-  loading = ref(false),
-  open = ref(false),
-  mainWorktree = computed(() => worktrees.value.find((w) => w.is_main)),
+  emit = defineEmits<{ refresh: [] }>(),
+  mainWorktree = computed(() => props.worktrees.find((w) => w.is_main)),
   /** 主工作区之外的 linked worktree */
-  linkedWorktrees = computed(() => worktrees.value.filter((w) => !w.is_main)),
+  linkedWorktrees = computed(() => props.worktrees.filter((w) => !w.is_main)),
   /** 触发按钮显示名:仅选中 linked worktree 时展示其分支名/短 hash,主工作区只显示图标 */
   currentLabel = computed(() => {
-    const w = worktrees.value.find((x) => x.path === path.value);
+    const w = props.worktrees.find((x) => x.path === path.value);
     // 列表尚未加载到时先用通用文案兜底(加载完成会校验并可能回退主工作区)
     if (!w) {
       return t("git.worktree.workspace");
@@ -49,52 +36,18 @@ function displayPath(w: GitWorktree) {
   return displayRelativeTo(mainWorktree.value?.path ?? "", w.path);
 }
 
-async function load() {
-  loading.value = true;
-  try {
-    worktrees.value = await store.listWorktrees(props.project);
-    // 当前选中的 worktree 已不存在时回退主工作区(父组件会同步清除持久化记录)
-    if (path.value && !worktrees.value.some((w) => w.path === path.value)) {
-      path.value = null;
-    }
-  } catch (e) {
-    toast.error(String(e));
-  } finally {
-    loading.value = false;
-  }
-}
-
-watch(() => props.project.id, load, { immediate: true });
-// 每次打开下拉刷新列表,保证面板外(如命令行)的增删也能看到
-watch(open, (v) => {
-  if (v) {
-    load();
-  }
-});
-
 function select(target: string | null) {
   if (target !== path.value) {
     path.value = target;
   }
 }
-
-/** 管理面板创建/删除 worktree 后由父组件调用,刷新列表并校验当前选中 */
-defineExpose({ reload: load });
 </script>
 
 <template>
-  <!-- 主工作区且无其他 worktree:退化为普通按钮,点击直接打开管理面板(新建第一个 worktree) -->
-  <Button
-    v-if="!path && linkedWorktrees.length === 0"
-    variant="outline"
-    size="xs"
-    :title="t('git.worktree.manage')"
-    @click="emit('manage')"
+  <DropdownMenu
+    v-if="path || linkedWorktrees.length"
+    @update:open="(open) => open && emit('refresh')"
   >
-    <FolderGit2 class="h-3.5 w-3.5" />
-    <Settings2 class="h-3 w-3 opacity-60" />
-  </Button>
-  <DropdownMenu v-else v-model:open="open">
     <DropdownMenuTrigger as-child>
       <Button variant="outline" size="xs" :title="t('git.worktree.switchWorkspace')">
         <FolderGit2 class="h-3.5 w-3.5" />
@@ -143,11 +96,6 @@ defineExpose({ reload: load });
           </div>
         </DropdownMenuItem>
       </template>
-      <DropdownMenuSeparator />
-      <DropdownMenuItem class="gap-2 text-xs" @click="emit('manage')">
-        <Settings2 class="h-3.5 w-3.5" />
-        {{ t("git.worktree.manage") }}
-      </DropdownMenuItem>
     </DropdownMenuContent>
   </DropdownMenu>
 </template>
