@@ -11,7 +11,7 @@
 
 ## 前置条件
 
-- Node 18+(脚本用原生 `node:fs` / `node:child_process`,无外部依赖)
+- Node:仅单独运行纯版本号一致性检查的 `pnpm release:check` 时,Node 18+ 即可(脚本只用原生 `node:fs` 等模块,无外部 npm 依赖);但 `build` / `sign` / `all` / `local` 会调用 `pnpm install`、`pnpm build:desktop`(Vite 8 + vue-tsc + Tauri)或 `@tauri-apps/cli`,须满足项目 `package.json` `engines` 的 **Node `^20.19.0 || >=22.12.0`**(CI 用 Node 22)。涉及安装或构建的命令还依赖 pnpm 11
 - pnpm 11+(项目根 `package.json` 的 `packageManager` 已锁版本,通过 `corepack pnpm` 调度)
 - **私钥在 `~/.tauri/` 下**(脚本会自动找到唯一的 `*.key` 文件);如果那里有多个,需要用 `--key` 指定
 - 可选:`gh` CLI 已登录(本脚本**不**上传,见下方"上传")
@@ -36,12 +36,14 @@
 ## 快速开始
 
 ```sh
-# 完整流程:check → build → sign → latest
+# 完整流程:check → build → sign → latest(会重新 install 和 build:desktop)
 pnpm release:all
 
-# 已经构建过,只想重签 + 重写 latest.json
-pnpm release:sign
-pnpm release:latest
+# 已经构建过,只想重签 + 重写 latest.json(跳过 install 与 build:desktop)
+pnpm release:local
+
+# 已经构建过,只想重签安装包但不重写 latest.json(同样跳过构建):
+node scripts/release/release.mjs sign --skip-build
 ```
 
 ## 子命令
@@ -49,11 +51,11 @@ pnpm release:latest
 | 命令 | 作用 |
 | --- | --- |
 | `pnpm release:check` | 校验 `tauri.conf.json` / `package.json` / `Cargo.toml` 三处版本号一致 |
-| `pnpm release:build` | 跑 `pnpm install --frozen-lockfile` + `pnpm build:desktop` 生成 NSIS 安装包 |
-| `pnpm release:sign`  | 用私钥签名,产出 `.sig`,并交叉验证 .sig 内的 pubkey 与 tauri.conf.json 一致 |
-| `pnpm release:latest`| 根据 .sig + tauri.conf.json 的 pubkey 写 `latest.json` |
-| `pnpm release:all`   | 默认入口,串行执行 check → build → sign → latest |
-| `pnpm release:local`  | 等价于 `release:all --skip-build`,只跑 sign + latest |
+| `pnpm release:build` | `check` → `build`:跑 `pnpm install --frozen-lockfile` + `pnpm build:desktop` 生成 NSIS 安装包(构建时经环境变量把私钥交给 Tauri 内联生成 updater 产物) |
+| `pnpm release:sign`  | 对应 `release.mjs sign`:串行执行 `check` → `build` → `sign`,**默认会先重新 install + `build:desktop` 完整构建**,再用私钥签名并确认 `.sig` 文件已生成(**不会重写 `latest.json`**)。若只想对已有安装包重签而不重建,用 `node scripts/release/release.mjs sign --skip-build`(或 `pnpm release:sign -- --skip-build`)。公钥交叉校验发生在签名前,比较的是私钥同名 `.key.pub` 与 `tauri.conf.json` 的 `pubkey`,**不解析 `.sig` 内的 pubkey** |
+| `pnpm release:latest`| 读取已有安装包与 `.sig` 文件内容 + `tauri.conf.json` 的版本号写 `latest.json`(URL 取 `github` remote 或 `--repo`,notes 取最近一条提交标题;本步不做 pubkey 校验) |
+| `pnpm release:all`   | 默认入口,串行执行 check → build(跳过则需已存在安装包) → sign → latest |
+| `pnpm release:local`  | 等价于 `node scripts/release/release.mjs all --skip-build`:`--skip-build` 让 `cmdBuild` 只检查目标 NSIS 安装包已存在(不存在则报错退出),随后执行重签 `sign` + 重写 `latest.json` |
 
 ## 产物位置
 

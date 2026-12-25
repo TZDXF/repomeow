@@ -11,9 +11,9 @@ description: 在此仓库（tzdxf/repomeow，Tauri 2 + Vue 3）发布新版本�
 
 ## 前置条件
 
-- Node 18+、pnpm 11+（仓库 `packageManager` 已锁版本）
+- Node `^20.19.0 || >=22.12.0`、pnpm 11（`package.json` `engines` 与 `packageManager` `pnpm@11.10.0`；本流程第 3 步 `pnpm build` 与 Vite 8 必须满足该 Node 范围。只有单独运行纯版本号检查的 `pnpm release:check` 时 Node 18+ 即可）
 - `gh` CLI 已登录 `TZDXF` 账号（用于查看历史发布、写入版本更新说明及验证；本机不再 `gh release create`）
-- 仓库 GitHub `update` Environment 已配置 `TAURI_SIGNING_PRIVATE_KEY`（CI 私钥；本机不需私钥）
+- 仓库 GitHub `update` Environment 已配置 `TAURI_SIGNING_PRIVATE_KEY`，以及 macOS 发布所需的 `APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` / `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`（含义与获取方式见 `scripts/release/README.md`；本机不需私钥）
 - `git push` 可达 `github.com/TZDXF/repomeow`（remotes `github` 或 `origin`，CI workflow 监听 `push: tags: v*`）
 
 ## 何时调用
@@ -79,7 +79,7 @@ pnpm lint      # --max-warnings=0，0 error 且 0 warning 才通过
 pnpm build     # 含 vue-tsc --noEmit 类型检查与首屏入口体积预算
 ```
 
-任何一条失败 → 中止，把输出原样贴回给用户。其余本地检查按 `AGENTS.md` 和实际差异执行；这两条不能替代独立验证或 CI 门禁。`quality.yml` 会在目标为 `dev` / `main` 的 PR 及两分支 push 上运行前端 lint、格式、单测、构建和 Rust clippy/测试；仅推送发布 tag 不会触发该工作流。
+任何一条失败 → 中止，把输出原样贴回给用户。其余本地检查按 `AGENTS.md` 和实际差异执行（Rust 严格 clippy 门禁为 `src-tauri/` 下 `cargo clippy --locked --all-targets -- -D warnings`）；这两条不能替代独立验证或 CI 门禁。`quality.yml` 会在目标为 `dev` / `main` 的 PR 及两分支 push 上运行：前端 job（`ubuntu-latest`）的 lint、格式、单测、构建，rust job（`windows-latest`）先跑严格 clippy 再跑 `cargo test --locked` 与 CLI 回归，以及独立的 `macos` job（`macos-15` runner：前端 lint/format/单测/构建 + 串行 `cargo test --locked` 带 7 个 `--skip`）；macOS 本地也可复跑同一严格 clippy，引用结果须注明目标平台。仅推送发布 tag 不会触发 `quality.yml`。
 
 ### 4. 编写版本更新说明
 
@@ -132,6 +132,7 @@ git push "$REMOTE_NAME" "refs/tags/v$VERSION"
 - 若 tag 已存在 → 中止并用 `git tag -l "v*"` 列出
 - **推送 tag 后 CI 会自动启动**：触发 `.github/workflows/release.yml` 的 `release` 矩阵——Windows(NSIS)/ macOS arm64+x64(dmg)/ Linux(deb+AppImage)四路并行，各自拉取、打包、签名、上传资产到同一个 draft Release
 - 本流程不调用 `pnpm release:all`、不调用 `gh release create`——这些事 CI 全做了
+- `release.yml` 另支持在 Actions 手动 `workflow_dispatch`：布尔输入 `macos_only` 默认 `false`（构建全部四目标）；设为 `true` 时通过步骤级 `if` 跳过非 macOS 平台的 Build and publish 步骤，只向既有 draft Release 重建并覆盖 macOS（arm64/x64）产物
 
 ### 7. 等待 CI 完成
 
@@ -140,13 +141,13 @@ gh run list --workflow=release.yml --limit 1
 gh run watch <run-id>   # 同步等待,exit 0 即成功
 ```
 
-CI 步骤概要（详见 `.github/workflows/release.yml`，四个平台 job 并行执行同一模板）：
+CI 步骤概要（详见 `.github/workflows/release.yml`，`windows-latest`、两个 `macos-15`、一个 `ubuntu-22.04` 矩阵 job 并行执行同一模板）：
 
 1. checkout + 装 pnpm 11.10.0 + 装 Node 22
 2. 设置 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""`（规避 Tauri 2.11.4 signer 静默 bug）
 3. 装 Rust stable + 对应 target + cache（按 target 区分缓存键）；Linux job 额外装 WebKitGTK 4.1 / libayatana-appindicator 等 Tauri 系统依赖
 4. `pnpm install --frozen-lockfile`（安装前端依赖,发布构建前不再需要额外下载二进制）
-5. `tauri-action@v0` 用 `secrets.TAURI_SIGNING_PRIVATE_KEY` 签名、按 job 顺序合并生成 `latest.json`、上传各平台产物、创建 **draft** Release。产物名：`RepoMeow_<ver>_x64-setup.exe`、`RepoMeow_<ver>_aarch64.dmg` / `RepoMeow_<ver>_x64.dmg`、`RepoMeow_<ver>_aarch64.app.tar.gz(.sig)` / `RepoMeow_<ver>_x64.app.tar.gz(.sig)`、`repomeow_<ver>_amd64.deb`、`RepoMeow_<ver>_amd64.AppImage(.sig)`
+5. `tauri-action@v0` 用 `secrets.TAURI_SIGNING_PRIVATE_KEY` 签名、按 job 顺序合并生成 `latest.json`、上传各平台产物、创建 **draft** Release。macOS 额外使用 Developer ID 证书签名并由 Tauri 公证 `.app`，再由 `notarize-macos.sh` 验证、公证 `.dmg` 并覆盖 draft 中的 DMG。产物名：`RepoMeow_<ver>_x64-setup.exe`、`RepoMeow_<ver>_aarch64.dmg` / `RepoMeow_<ver>_x64.dmg`、`RepoMeow_<ver>_aarch64.app.tar.gz(.sig)` / `RepoMeow_<ver>_x64.app.tar.gz(.sig)`、`repomeow_<ver>_amd64.deb`、`RepoMeow_<ver>_amd64.AppImage(.sig)`
 
 耗时主要在 Rust release 编译（Windows 约 1–3 分钟；macOS/Linux 冷缓存约 10–25 分钟，命中缓存后明显加快）。`fail-fast: false`，任一平台失败 `gh run watch` 退出非 0、其余平台继续，把失败 job 的日志贴回用户并建议查 `.github/workflows/release.yml` 排错。
 
@@ -208,6 +209,9 @@ curl -sL https://github.com/TZDXF/repomeow/releases/latest/download/latest.json 
 | CI 报 "A public key has been found, but no private key" | 仓库 `update` Environment 缺 `TAURI_SIGNING_PRIVATE_KEY` | 中止；让用户去 GitHub Settings → Environments → update 配置密钥 |
 | CI 报 "Signing without password." 但没 .sig | Tauri 2.11.4 signer 静默 bug | 已通过强制 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""` 规避；如再现，检查 `.github/workflows/release.yml` 第 37–40 步是否被改掉 |
 | CI 报 "Public key mismatch" | `tauri.conf.json` 里的 pubkey 与新 `TAURI_SIGNING_PRIVATE_KEY` 不匹配 | 中止；让用户确认密钥来源一致后再重发 tag（需先 `git tag -d vX.Y.Z && git push github :refs/tags/vX.Y.Z` 删旧 tag） |
+| macOS 在 Validate Apple signing credentials 失败 | `update` Environment 缺少 Apple 证书或公证 secret | 按 `scripts/release/README.md` 配齐 5 项；不得绕过校验发布未公证包 |
+| macOS 报 certificate does not match / 找不到签名身份 | `.p12` 不是 Developer ID Application、未含私钥，或证书已失效 | 重新导出有效 Developer ID 证书与私钥并更新 Base64 secret |
+| notarytool 返回 Invalid / Gatekeeper 评估失败 | 公证详情中有具体签名或恶意组件检查问题 | 用脚本输出的 submission id 查询 notarytool log，修复后重新构建；不要上传未通过产物 |
 | `gh run watch` 失败 / `assets` 缺文件 | CI 编译/上传失败 | 中止；贴 CI 日志给用户，按 `release.yml` 排错后重发 tag（先删旧 tag） |
 | draft 已存在但本机没 tag | 之前发过又删了本地 tag | 中止；`gh release view vX.Y.Z` 看状态，必要时 `gh release delete` |
 
@@ -218,16 +222,16 @@ curl -sL https://github.com/TZDXF/repomeow/releases/latest/download/latest.json 
 | 命令 | 用途 |
 |---|---|
 | `pnpm release:check` | 仅校验 `tauri.conf.json` / `package.json` / `Cargo.toml` 三处版本号一致——主流程仍用 |
-| `pnpm release:build` | 本机 `pnpm build:desktop` 跑出 NSIS installer |
-| `pnpm release:sign` | 用 `~/.tauri/*.key` 签 installer |
-| `pnpm release:latest` | 写 `latest.json` |
-| `pnpm release:all` | 上述四步串行 |
-| `pnpm release:local` | `all --skip-build`，对已有 artifacts 重签 / 重写 latest |
+| `pnpm release:build` | `check` → `build`：先 `check`，再 `pnpm install --frozen-lockfile` + `pnpm build:desktop` 跑出 NSIS installer（需满足 Node engines：^20.19.0 或 >=22.12.0） |
+| `pnpm release:sign` | 对应 `release.mjs sign`：依次跑 `check` → `build` → `sign`，**默认先重新 install + build 再签名**并确认 `.sig` 生成，不重写 `latest.json`；校验的是私钥同名 `.key.pub` 与 `tauri.conf.json` 的 `pubkey` 一致，不解析 `.sig` 内 pubkey。已有产物只想重签时加 `--skip-build`（`node scripts/release/release.mjs sign --skip-build` 或 `pnpm release:sign -- --skip-build`） |
+| `pnpm release:latest` | 按已有安装包与 `.sig` 文件内容写 `latest.json`（需 `.sig` 与安装包已存在） |
+| `pnpm release:all` | `check` → `build` → `sign` → `latest` 串行（`--skip-build` 可跳过重装与重编） |
+| `pnpm release:local` | 等价于 `node scripts/release/release.mjs all --skip-build`：`--skip-build` 只跳过 `pnpm install` 与 `pnpm build:desktop` 并检查已有 NSIS 安装包存在，随后对已有安装包重签并重写 `latest.json` |
 
 使用场景示例：
 
 - **CI runner 临时不可用** → 用 `pnpm release:all` 在本机出包，再用 `gh release upload vX.Y.Z <assets>` 上传到 draft Release
-- **签名不匹配排查** → 在本机用 `pnpm release:sign` 验证 `~/.tauri/*.key.pub` 与 `tauri.conf.json` 一致性
+- **签名不匹配排查 / 只重签已有包** → 在本机用 `node scripts/release/release.mjs sign --skip-build`（不触发重建；`pnpm release:local` 则同时重写 `latest.json`）验证 `~/.tauri/*.key.pub`（或 `--key <path>` 对应的 `<path>.pub`）与 `tauri.conf.json` 一致性，脚本只确认 `.sig` 生成而不解析 `.sig` 内容
 - **本地手测 updater** → 用 `pnpm release:latest` 生成测试用 `latest.json`
 
 详见 `scripts/release/README.md`。

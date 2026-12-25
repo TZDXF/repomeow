@@ -27,10 +27,10 @@
 | `pnpm format` / `pnpm format:check` | `oxfmt --write src/` 格式化 / 仅检查 |
 | `pnpm test:unit` | `vitest run`(node 环境,仅 `src/**/*.test.ts`,无 setup 文件) |
 | `pnpm cli:dev -- <args>` | 运行独立 console 目标 repomeow-cli(不开窗口) |
-| `pnpm test:cli --exe <程序>` / `pnpm test:cli:shells --exe <程序>` | Node 内置模块驱动的 CLI 回归 / PS 5.1+7 Actions 包装六组回归，无额外解释器依赖 |
+| `pnpm test:cli --exe <程序>` / `pnpm test:cli:shells --exe <程序>` | 跨平台 CLI 回归（PE console 与 `cmd.exe` 用例仅 Windows，非 Windows 也可传本机二进制跑）/ 固定调用 `powershell.exe` 与 `pwsh.exe` 的六组回归（Windows 专属），无额外解释器依赖 |
 | `pnpm release:*` | `scripts/release/release.mjs` 本地发布调试(check/build/sign/latest/all/local) |
 
-改动后建议验证:`pnpm lint` + `pnpm test:unit` + `pnpm build`;Rust 侧 `cargo check` / `cargo test`(在 `src-tauri/` 下)。Rust 侧另有 clippy 严格门禁:提交前在 `src-tauri/` 跑 `cargo clippy --locked --all-targets -- -D warnings`(`quality.yml` 的 Rust job 以同一命令卡 PR,0 warning 才通过;新 lint 需改代码或在单点 `#[allow]` 旁写明理由,不加全局 allow)。**该命令只在 Windows 目标成立**:`quality.yml` 的 clippy 步骤跑在 `windows-latest`;macOS 上 `#[cfg(windows)]` 分支被整体编译掉,现有 10 条 dead-code/unused 诊断必然失败(已知限制,见 `docs/build-and-test.md`「macOS 本地复跑」),macOS 以 `cargo test` + 前端门禁为准,不得据此判定 PR 红灯;引用 clippy 通过时须写明目标平台。GitHub Actions 有 `release.yml` 负责正式发布;`quality.yml` 另有独立的 **macos** job(前端 lint/format/单测/构建 + 串行 `cargo test`),macOS 本机复跑步骤、暂时跳过的用例与 `#[ignore]` 清单见 `docs/build-and-test.md`。
+改动后建议验证:`pnpm lint` + `pnpm test:unit` + `pnpm build`;Rust 侧 `cargo check` / `cargo test`(在 `src-tauri/` 下)。Rust 侧另有 clippy 严格门禁:提交前在 `src-tauri/` 跑 `cargo clippy --locked --all-targets -- -D warnings`(`quality.yml` 的 Rust job 以同一命令卡 PR,0 warning 才通过;新 lint 需改代码或在单点 `#[allow]` 旁写明理由,不加全局 allow)。`quality.yml` 的 clippy 门禁跑在 `windows-latest`（位于 `cargo test --locked` 之前）;**macOS 本地也可复跑同一严格 clippy 命令**（Windows 专用 import、变量、枚举 variants 与函数已按平台收窄 `cfg`，见 `docs/build-and-test.md`「macOS 本地复跑」）,macOS 的 `quality.yml` job（`macos-15` runner）则以串行 `cargo test --locked`（带 7 个 `--skip`）+ 前端门禁为 CI 门禁。引用 clippy 通过时须写明目标平台，不要凭平台臆断既有诊断数。GitHub Actions 有 `release.yml` 负责正式发布;`quality.yml` 另有独立的 **macos** job(前端 lint/format/单测/构建 + 串行 `cargo test`),macOS 本机复跑步骤、暂时跳过的用例与 `#[ignore]` 清单见 `docs/build-and-test.md`。
 
 ## 可选：Rust 构建缓存（Mr. Boxington / mbx）
 
@@ -73,7 +73,7 @@ src-tauri/src/
   bin/repomeow-cli.rs    console CLI 入口(含 Windows release);与 GUI 共用 cli/ 分发
   data_sync.rs          CLI 写锁/持久化域版本、GUI 监视与调度/缓存失效
   commands/             Tauri 命令域。目录模块:account / agent / ai / chat / files / git
-                        / hook(store/runner/actions/native,详见 docs/project-hooks.md)
+                        / hook(store/runner/actions/native,CLI 契约见 CLI.md 的 hook 节)
                         / java / notify / open / project / report / toolchain / wiki;
                         单文件:docker / editor_icon / hidden / cli / overview / pin
                         / prompt / scan / script / tag / usage / walk / window
@@ -83,10 +83,10 @@ src-tauri/src/
                         sdk.rs、harness_support.rs、wiki_outline.rs、prompts/
   cli/                  内置 CLI(clap 子命令,JSON 输出;按域拆 *_tool.rs,技能文本在仓库根 skills/)
   scheduler/            调度引擎:calendar / config / execution / runtime
-  service/              项目服务:跨 CLI/AI/GUI 共享的 PTY 长驻命令,独立隐藏 runner + 持久注册表/日志/历史
+  service/              项目服务:跨 CLI/AI/GUI 共享的 PTY 长驻命令,独立隐藏 runner + 持久注册表与命令历史元数据 + 每代 2 MiB 内存环形输出缓冲(PTY 输出不落盘,重启/停止清空,自然退出约 30 秒尾部窗口)
   terminal_ipc.rs       CLI 终端控制与桌面进程的一次性 single-instance 握手
   db/                   rusqlite(全局 Mutex 单连接) + migrations.rs
-  models.rs / error.rs  serde 结构;AppError 错误序列化为中文字符串传前端
+  models.rs / error.rs  serde 结构;`AppError` 序列化为 `{ code, message }` 对象传前端
   path_util.rs          clean_str / to_forward_slash / repo_relative_str 路径归一化
   time_util.rs          now_ts 等时间戳统一入口(勿散写 chrono::Utc::now())
   background_task.rs    后台任务进度事件守卫(background://task-progress)
@@ -99,7 +99,7 @@ scripts/                release/(发布流程)
 
 1. **新增 Rust 命令**:在 `commands/` 对应域实现(返回 `AppResult<T>`)后,必须在 `lib.rs` 的 `invoke_handler!` 注册;前端经 `cmd<T>("snake_case 名", { camelCase 参数 })` 调用(Tauri 自动映射参数名)。
 2. **插件**(`Cargo.toml` + `lib.rs`):`tauri` 启用 `protocol-asset` / `tray-icon` / `image-png`;插件注册顺序:single-instance(**必须最先**,二次启动聚焦已有窗口)→ opener / dialog / store / notification / updater / process / autostart(自启附 `--autostart` 参数)。single-instance 在 Windows 上按 `tauri.conf.json` 的 `identifier` 派生判重 mutex,WebView2 用户数据目录同样按 identifier 落在 `%LOCALAPPDATA%`;dev 经 `tauri.dev.conf.json`(`pnpm start` 的 `--config` 参数,仅 dev 生效)覆盖为 `com.repomeow.dev`,使 dev 与安装版可同时运行,发布构建不经过该文件、identifier 保持 `com.repomeow.desktop`。
-3. **数据库**:SQLite 位于 `~/.repomeow/projects.db`。迁移按 `PRAGMA user_version` 顺序应用、保证幂等;每个迁移文件顶部用 `-- App version: x.y.z` 与 `-- Status: in development|released` 标注。版本发布后不得修改已发布的迁移文件,结构变更新增 `00N_xxx.sql`;未发布的开发版本内可直接改当前版本定义。新增迁移时同步检查目录清单与加载逻辑，不在代理文档中硬编码易过期的当前范围。
+3. **数据库**:SQLite 默认位于 `~/.repomeow/projects.db`（随 `REPOMEOW_DATA_DIR` 覆盖）。迁移由 `src-tauri/src/db/migrations.rs::run` 读取 `PRAGMA user_version` 驱动并保证幂等，**并非每个 `NNN_*.sql` 都按编号一一对应 `execute_batch` 整段执行**：`002`/`004`–`008`/`010`/`023` 等走 `add_column_once` 按列补齐；`014` 的 SQL 文件只供测试构造历史库状态、不参与 `run()`；`013` 通知建表与 `014` 的 `options` 列补齐在版本门之外**每次启动无条件自愈**（`migrate_notify_schema`），失败仅记 stderr 日志、版本号照常推进；`015`/`016` 分别走 Rust `migrate_report_authors`/`migrate_project_notify` 按列补齐（`016_project_notify.sql` 头部注明「启动时不整段执行……改本文件时两处必须同步」）；`017` 只推进版本号；`018`/`019`/`020` 三个 SQL 文件共用同一个 `if version < 20` 块执行。文件头 `-- App version: x.y.z` 与 `-- Status: in development|released` 标注中，**`Status` 字段在发版时并未同步更新，不能作为能否修改的依据**（例如 `013`、`016`（已随 `v0.2.29` 发布）、`020`（`v0.2.39`）、`022`/`023`（`v0.2.42`）在发布 tag 中仍是 `Status: in development`）。**已随任一发布 tag 发布的迁移文件一律不可修改（含 SQL 内容与文件头注释）**，判断标准是发布 tag/提交包含关系（用 `git show <tag>:src-tauri/migrations/NNN_*.sql` 或 `git tag --contains` 核实），而不是 `Status` 或文件里的版本号；结构变更新增 `NNN_xxx.sql` 并同步 `migrations.rs` 的 `LATEST_VERSION` 常量与版本门/加载块。只有在从未进入任何发布 tag、且不存在需要兼容的既有开发库中间态时才可调整未发布迁移，且凡 SQL 与 Rust 迁移函数/`add_column_once` 双写或共用的文件必须同步修改对应 Rust 代码；新增以 notify 表为前置的迁移须按 `migrate_notify_schema` 注释约定先断言 `notify_schema_state(conn).is_ok()`。新增迁移同步核对目录与 `migrations.rs` 加载逻辑，不在代理文档硬编码当前编号范围。
 4. **应用数据目录 `.repomeow`**:GUI 经 `lib.rs::app_data_dir`、CLI 经 `cli/util.rs::repomeow_data_root` 解析，均支持 `REPOMEOW_DATA_DIR`；前端 settings 通过 `get_app_data_dir` 获取同一目录。设置走 `tauri-plugin-store` → `<数据根>/settings.json`；AI 提示词在 `prompts/*.md`、AI 配置在 `ai-config.json`、Wiki 在 `wiki/<basename>-<hash>/`。运行期可再生缓存通常在安装目录 `data/` 下，不属于隔离的业务数据；macOS 正式包为保持签名有效，缓存位于 `<数据根>/data/`。**该目录下的图标缓存不能经 asset 协议回给前端**（deny 清单屏蔽了数据目录，请求会 403），`get_editor_icons` 直接回 `data:image/png;base64,…`。`has_wiki`（归档/删除确认的联动清理开关）按「目录里除生成配置 `config.json` 之外还有内容」判定：只在空态打开过生成配置的项目不算已生成，不会凭空多出「同时清理 Wiki 文件夹」。
 5. **窗口与生命周期**:主窗口默认 `visible: false`,启动时统一 `show()`;带 `--autostart` 保持隐藏仅驻留托盘。托盘迷你弹窗(`TRAY_POPUP_LABEL`)永不真正关闭(失焦收起);主窗口关闭行为按设置项 `closeAction`(tray=最小化到托盘 / exit=退出进程)。**macOS 的 `RunEvent::Reopen` 必须接线**:点 Dock 图标走 AppKit 的 `applicationShouldHandleReopen`,Tauri 转成 `RunEvent::Reopen`(该变体 macOS 专属,Windows/Linux 无),`lib.rs::handle_run_event` 里调 `tray::handle_macos_reopen` 还原主窗口——它与托盘双击、菜单「显示主窗口」共用 `show_main_window`。判定不得用事件的 `has_visible_windows`(`TRAY_POPUP_LABEL` 是独立顶层窗口,它开着时该值为 true 而主窗口仍可能隐藏)。接线钉: `tray::tests::run_event_loop_wires_reopen_to_restore`。
 6. **后台任务**(`lib.rs` setup):`scheduler::run(handle)` 定时报告调度;`commands::git::monitor_loop(handle)` 统一 Git 检查循环并 emit `git://project-changed`;通知渠道(`commands::notify`)订阅报告生成、跟踪更新拉取到的代码更新、Wiki 自动更新完成与应用新版本四个事件(`git_update` / `wiki_update` / `app_update` / `report`,用户手动拉取/提交只推进 HEAD 基线不推送;`head_cache` 是进程内状态,首次观察时若持久化基线落后于当前 HEAD(如关闭期间用户自己 `git pull`)就静默对齐基线(前端启动查询那轮也会对齐,不靠「拉取那轮是否首次观察」抑制),否则关闭期间的手动拉取会被并进下一次跟踪更新通知;应用新版本的版本号去重只在真的投递成功时落库,避免用户后开订阅永远收不到当前版本,投递失败只记 `notify_log`,不影响主流程;项目级「更新通知」开关 `notify_git_update` / `notify_wiki_update`(新项目默认关闭,与 `auto_pull` / `wiki_auto_update` 相互独立)只决定该项目的变化要不要推送:代码更新走 `plan_git_update_notice` 降级为只推进基线,不推则同一区间不会留到重开通知时被一次性推出去,Wiki 走 `notify::project_wiki_notify_enabled`;资源库启动同步检查 `commands::ai::startup_sync_check`。Git 更新后的联动逻辑订阅该事件,勿新增独立轮询。用户切回窗口(失焦→聚焦)时,`App.vue` 的 `useWindowFocusSignal` 递增聚焦版本号(托盘迷你弹窗跳过),项目页的 `useGitFocusRefresh` 据此重查当前工作区:同一路径由 `src/lib/git-check-coordinator.ts` 的 `gitCheckCoordinator` 做 15s 复用与进行中请求复用(与后端 `STATUS_TTL` 对齐,`force` 同样受限,确需重扫的入口用 `refreshGitStatus(..., { recheck: true })`),因此大仓库不会被窗口切换反复扫描。这类"事件驱动的即时补充"与后台循环互补,仍需避免改成定时轮询。

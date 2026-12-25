@@ -10,12 +10,16 @@ Windows GUI 子系统无法让 shell 可靠等待。新增 `repomeow-cli` consol
 
 ## 写入与缓存清单
 
+> 注：本节源自基线 `a2ea6ed` 的设计记录，后续写命令与写域演进已在下方表内补充（如 `workspace`、`hook`、扩展后的 `pin` 等），GUI 刷新列保留主要失效面描述。**当前精确的「命令 → 写域」映射以 `src-tauri/src/cli/mod.rs::write_domains` 为准**：例如 `project` 写操作声明 `project/tag/script/pin/hidden/report/wiki` 七域，`tag` 非 `list` 声明 `tag,project`，`script` 非 `list` 声明 `script,pin`，`file save` 声明 `file,script,wiki`，`ai` 写操作声明 `ai`，`report` 生成与调度保存声明 `report,ai`。
+
 | CLI 路径 | 持久化 | GUI 刷新 |
 | --- | --- | --- |
 | project add/update/archive/unarchive/delete/set-* | projects.db；删除级联相关表 | 筛选列表、全量 ID 索引、归档列表、标签、详情、托盘、相关报告/Wiki |
 | tag create/update/delete/set-project | tags/project_tags | 标签 store、项目索引及筛选结果 |
 | script create/update/delete | custom_commands | 详情命令卡片、聚合 LRU、常用项 |
-| pin set / hidden set | pinned_commands/hidden_items | pin store、脚本和 Compose 卡片隐藏状态 |
+| pin set/update/reorder/reset（`pin` 除 `list` 外全部写域）/ hidden set | pinned_commands/hidden_items | `pin` 写声明 `pin` 域刷新 pin store 与卡片标记/排序/展示覆盖；`hidden set` 声明 `hidden` 域刷新脚本和 Compose 卡片隐藏状态 |
+| workspace set/delete（`workspace` 除 `list` 外写操作） | workbench_workspaces / workbench_workspace_projects | 声明 `workbench` 写域；刷新工作台分组与成员关系（GUI 侧回读对应缓存） |
+| hook save/delete/set-enabled | project_hooks（SQLite） | 声明 `script` 写域；桌面 Hook 配置页随之刷新（`hook run` 走桌面 IPC 执行，不发布持久化写版本） |
 | report generate/history-delete/schedules-save/system-schedule-save | 报告/提交明细、报告调度及 system_schedules | 历史列表、展开报告、日历标注、调度设置；唤醒 scheduler/git monitor |
 | ai config-save / 首次 config-get、models / test / usage-clear | ai-config.json、ai_usage_log | AI store、干净的设置草稿、模型选择器、用量统计 |
 | prompt set | prompts/*.md | 提示词设置；未编辑字段自动更新，编辑中字段保留并提示 |

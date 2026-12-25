@@ -42,10 +42,10 @@
 | 命令 | 实际行为 |
 | --- | --- |
 | `pnpm test:unit` | `vitest run`，node 环境、无 setup 文件，只收 `src/**/*.test.ts`（单测与被测源码同目录） |
-| `pnpm test:cli --exe <程序>` | `node scripts/test-cli.mjs`，Node 内置模块驱动的 CLI 回归，校验 console 子系统、UTF-8、流分离、退出码 0/1/2、增删改/归档、隔离数据目录与并发写入 |
-| `pnpm test:cli:shells --exe <程序>` | `node scripts/test-cli-shells.mjs`，按 Actions 包装方式跑 Windows PowerShell 5.1 + PowerShell 7 六组场景（正常完成 0、断言失败 1、清理失败 1），需同时安装两套 PowerShell |
+| `pnpm test:cli --exe <程序>` | `node scripts/test-cli.mjs`，跨平台 Node 内置模块 CLI 回归，校验 UTF-8、流分离、退出码 0/1/2、增删改/归档、隔离数据目录与并发写入；PE console 子系统校验与 `cmd.exe` PATH/重定向用例仅在 Windows 执行（Windows 断言 86 次调用，非 Windows 断言 83 次） |
+| `pnpm test:cli:shells --exe <程序>` | `node scripts/test-cli-shells.mjs`，固定调用 `powershell.exe` 与 `pwsh.exe` 按 Actions 包装方式跑六组场景（正常完成 0、断言失败 1、清理失败 1），Windows 专属 |
 
-两个 CLI 回归都需要已编译的二进制：本地先用 `cargo build --release --locked --bins --manifest-path src-tauri/Cargo.toml` 得到 `src-tauri/target/release/repomeow-cli.exe`。仅执行 `scripts/test-cli.ps1`（`powershell` / `pwsh` 两种宿主）不能覆盖 Actions 的退出码包装。
+两个 CLI 回归都需要先编译出二进制：本地用 `cargo build --release --locked --bins --manifest-path src-tauri/Cargo.toml` 得到 `src-tauri/target/release/repomeow-cli`（Windows 为 `repomeow-cli.exe`），再用 `--exe` 传对应路径。仅执行 `scripts/test-cli.ps1`（`powershell` / `pwsh` 两种宿主）不能覆盖 Actions 的退出码包装。
 
 Rust 侧在 `src-tauri/` 目录下执行 `cargo check` / `cargo test`。
 
@@ -77,15 +77,15 @@ pnpm notify:test --title "标题" --text "正文"
 
 ## 发布脚本
 
-`pnpm release:<子命令>` 调用 `scripts/release/release.mjs` 做本地发布流程调试，参数取 `check` / `build` / `sign` / `latest` / `all` / `local`（`local` 等于 `all --skip-build`）。这不是发布入口，正式发布由 tag 触发的 GitHub Actions 完成。
+`package.json` 提供 `pnpm release:check` / `release:build` / `release:sign` / `release:latest` / `release:all` / `release:local` 六个脚本，调用 `scripts/release/release.mjs` 做本地发布流程调试（前五个分别对应 `check`/`build`/`sign`/`latest`/`all` 子命令，`release:local` 等价于 `all --skip-build`，`local` 本身不是 `release.mjs` 子命令）。注意 `release:sign` 默认也会先执行 `build`（`pnpm install --frozen-lockfile` + `pnpm build:desktop`），只想对已有 NSIS 安装包重签并更新 `latest.json` 用 `pnpm release:local`，只想重签不重写 `latest.json` 用 `node scripts/release/release.mjs sign --skip-build`；签名前交叉校验的是 `.key.pub` 与 `tauri.conf.json` 的 `pubkey`，不解析 `.sig` 内容。这不是发布入口，正式发布由 `v*` tag 触发或手动 `workflow_dispatch` 的 GitHub Actions 完成。
 
 ## CI 入口
 
 `.github/workflows/quality.yml`（Quality）：`pull_request` 与 `push` 到 `main`、`dev` 触发，同组任务 `cancel-in-progress`。
 
 - **frontend**（ubuntu-latest，pnpm 11.10.0 + Node 22）：`pnpm install --frozen-lockfile` → `pnpm lint` → `pnpm format:check` → `pnpm test:unit` → `pnpm build`。
-- **rust**（windows-latest）：`src-tauri/` 下 `cargo test --locked` → `pnpm install --frozen-lockfile` + `pnpm build` → `cargo build --release --locked --bins` → `pnpm test:cli --exe` → `pnpm test:cli:shells --exe` → `scripts/test-cli.ps1` 分别经 Windows PowerShell 5.1 与 PowerShell 7 直调。
-- **macos**（macos-latest，pnpm 11.10.0 + Node 22）：与上两个 job 并行且互不影响，不改动它们的门禁，也不影响 `release.yml`。`sw_vers` / `uname -m` 先记录真实系统与架构 → `pnpm install --frozen-lockfile` → `pnpm lint` → `pnpm format:check` → `pnpm test:unit` → `pnpm build` → `src-tauri/` 下 `cargo test --locked -- --test-threads=1`（带一组 `--skip`，见下）。
+- **rust**（windows-latest）：`src-tauri/` 下 `cargo clippy --locked --all-targets -- -D warnings`（在测试前执行）→ `cargo test --locked` → `pnpm install --frozen-lockfile` + `pnpm build` → `cargo build --release --locked --bins` → `pnpm test:cli --exe` → `pnpm test:cli:shells --exe` → `scripts/test-cli.ps1` 分别经 Windows PowerShell 5.1 与 PowerShell 7 直调。
+- **macos**（macos-15，pnpm 11.10.0 + Node 22）：与上两个 job 并行且互不影响，不改动它们的门禁，也不影响 `release.yml`。`sw_vers` / `uname -m` 先记录真实系统与架构 → `pnpm install --frozen-lockfile` → `pnpm lint` → `pnpm format:check` → `pnpm test:unit` → `pnpm build` → `src-tauri/` 下 `cargo test --locked -- --test-threads=1`（带一组 `--skip`，见下）。
 
 macOS 侧的 `cargo test` 用 `--test-threads=1` 串行跑：`data_sync` / `wiki` 的文件锁用例以纳秒时间戳建临时目录，并行时偶发抢同一把锁。7 个用例暂时 `--skip`，原因都是断言本身写死 Windows 语义（Windows 路径字面量、`source == "brew"`、依赖 git 全局 `init.defaultBranch`），不是产品缺陷；逐个改成平台无关断言后应删除对应 `--skip`：
 
@@ -110,7 +110,7 @@ macOS 侧的 `cargo test` 用 `--test-threads=1` 串行跑：`data_sync` / `wiki
 | `commands::ai::resource_library::marketplace_remote::tests::live_find_skills_source_and_audits` | 全平台 | 需要公网访问 GitHub / skills.sh |
 | `commands::scan::tests::real_world_ruoyi_scan` | 全平台 | 需要真实若依项目目录 |
 
-`.github/workflows/release.yml`（Release）：`push` tag `v*` 或手动 `workflow_dispatch` 触发，单个 `release` job 按四目标矩阵并行（Windows NSIS、macOS arm64/x64 的 dmg + app、Ubuntu 22.04 的 deb + AppImage），统一由 `tauri-action` 写入同一个 draft Release。更新包签名私钥来自 `update` Environment 的 secrets；签名口令为空，workflow 会显式置为空字符串以避开 Tauri 2.11.4 signer 的静默失败。macOS 发布使用同一 Environment 的 Developer ID 证书与 Apple 凭据：Tauri 签名、公证并装订 `.app`，随后 `scripts/release/notarize-macos.sh` 验证签名与 Gatekeeper，再公证、装订 `.dmg` 并覆盖 draft 资产。Apple secrets 缺失或验证失败时 macOS job 直接失败。配置清单见 `scripts/release/README.md`，用户安装说明见 `README.md`。
+`.github/workflows/release.yml`（Release）：`push` tag `v*` 或手动 `workflow_dispatch` 触发（手动触发有布尔输入 `macos_only`，默认 `false` 构建全部四目标；设为 `true` 时通过步骤级 `if` 跳过非 macOS 平台的 Build and publish 步骤，只向既有 draft Release 重建并覆盖 macOS 产物），单个 `release` job 按四目标矩阵并行（`windows-latest` 的 Windows NSIS、`macos-15` runner 上的 macOS arm64/x64 的 dmg + app、`ubuntu-22.04` 的 deb + AppImage），统一由 `tauri-action` 写入同一个 draft Release。更新包签名私钥来自 `update` Environment 的 secrets；签名口令为空，workflow 会显式置为空字符串以避开 Tauri 2.11.4 signer 的静默失败。macOS 发布使用同一 Environment 的 Developer ID 证书与 Apple 凭据：Tauri 签名、公证并装订 `.app`，随后 `scripts/release/notarize-macos.sh` 验证签名与 Gatekeeper，再公证、装订 `.dmg` 并覆盖 draft 资产。Apple secrets 缺失或验证失败时 macOS job 直接失败。配置清单见 `scripts/release/README.md`，用户安装说明见 `README.md`。
 
 ## macOS 本地复跑（Mac mini 真机）
 
@@ -147,7 +147,8 @@ cargo test --locked -- --test-threads=1 \
 ```
 
 - clippy 严格门禁（`cargo clippy --locked --all-targets -- -D warnings`）可在 macOS 本地复跑；Windows 专用 import、变量、枚举 variants 与函数已按平台收窄 `cfg`，避免 Unix 目标编译掉调用方后产生未使用警告。
-- `pnpm test:cli` / `pnpm test:cli:shells` / `scripts/test-cli.ps1` 依赖 Windows PowerShell 与 `.exe` 产物，macOS 上不复跑。
+- `pnpm test:cli`（`scripts/test-cli.mjs`）本身支持非 Windows：传 `--exe src-tauri/target/release/repomeow-cli`（本机 Cargo 构建出的 Mach-O 二进制，脚本只做 `realpathSync` 不强制 `.exe` 后缀）即可在 macOS 复跑，仅跳过 Windows PE 子系统检查与 `cmd.exe` 用例（断言总调用数为 83 而非 86）。`quality.yml` macOS job 上方注释把 `scripts/test-cli*.mjs` 一概归为依赖 PowerShell 与 `.exe` 属于注释口径偏宽，以脚本代码为准。
+- 只有 `pnpm test:cli:shells`（硬编码 `powershell.exe` 与 `pwsh.exe` 两个带 `.exe` 后缀的宿主名）与 `scripts/test-cli.ps1` 的 Windows PowerShell 5.1 场景，以及 CI 传入的 `.exe` 产物路径，属于 Windows 专属门禁，macOS 上不复跑。
 
 ### 已知限制
 

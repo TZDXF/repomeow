@@ -15,7 +15,7 @@ repomeow-cli tag set-project -p <项目目录> --tag-ids 1,2
 repomeow-cli tag set-project -p <项目目录>
 ```
 
-颜色格式 `#RGB`/`#RRGGBB`/`#RRGGBBAA`,缺省 `#3b82f6`。删除标签会同时解除各项目绑定。
+颜色格式 `#RGB`/`#RRGGBB`/`#RRGGBBAA`,`tag create` 缺省颜色为 `#3b82f6`。注意 **`tag update` 会同时覆盖名称与颜色：省略 `--color`（或传空）会把颜色重置为默认 `#3b82f6`，不会保留原色**；只想改标签名时，先用 `tag list` 查出当前颜色并显式传入 `--color`。删除标签会同时解除各项目绑定。
 
 ## 自定义命令
 

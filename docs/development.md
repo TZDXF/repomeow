@@ -34,7 +34,7 @@ pnpm format         # oxfmt 格式化 src/
 pnpm format:check   # 仅检查格式(CI 用)
 pnpm test:unit      # Vitest 单元测试(src/**/*.test.ts)
 pnpm cli:dev -- project list     # 以 CLI 模式运行主程序(不开窗口)
-pnpm release:local  # 本地发布流程调试(另有 check/build/sign/latest/all 子命令)
+pnpm release:local  # 跳过构建，对已有 NSIS 安装包重签并重写 latest.json(另有 release:check/build/sign/latest/all)
 ```
 
 > 改动后验证：`pnpm lint` + `pnpm test:unit` + `pnpm build`；Rust 侧 `src-tauri/` 下 `cargo check` / `cargo test`。
@@ -81,7 +81,7 @@ skills/repomeow/        内置技能(SKILL.md 入口 + references/ 细分,随二
 
 ## 发布
 
-`.github/workflows/quality.yml` 在 PR 与 push 到 `main` / `dev` 时执行质量门禁；`.github/workflows/release.yml` 由 `v*` tag 触发，Windows（NSIS）、macOS（dmg，arm64 + x64）、Linux（deb / AppImage）四路并行构建并汇总到同一个 draft Release。macOS 包使用 Developer ID 签名并公证 `.app` 与 `.dmg`。
+`.github/workflows/quality.yml` 在 PR 与 push 到 `main` / `dev` 时执行质量门禁；`.github/workflows/release.yml` 由 `v*` tag 触发，也可在 Actions 手动 `workflow_dispatch`（布尔参数 `macos_only` 默认 `false` 跑全部四路；设为 `true` 只重建并上传 macOS 目标到既有 draft Release），Windows（NSIS，`windows-latest`）、macOS（dmg，arm64 + x64，`macos-15`）、Linux（deb / AppImage，`ubuntu-22.04`）四路并行构建并汇总到同一个 draft Release。macOS 包使用 Developer ID 签名并公证 `.app` 与 `.dmg`。
 
 ## 推荐 IDE 配置
 

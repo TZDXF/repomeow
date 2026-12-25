@@ -64,14 +64,15 @@ app.mount("#app");
 | `common` | 多处复用 | `common.add`, `common.saving`, `common.never`, `common.minutesAgo` |
 | `titleBar` | `TitleBar.vue` | `titleBar.minimize`, `titleBar.maximize` |
 | `projects.home` | `ProjectsHome.vue` | `projects.home.searchPlaceholder`, `projects.home.sortByName` |
-| `projects.table` / `projects.card` | `ProjectTable.vue` / `ProjectCard.vue` | `projects.table.name`, `projects.card.remoteAhead` |
+| `projects.summary` / `projects.status` | `ProjectGitSummary.vue`（卡片/紧凑项共用摘要）/ `ProjectCard.vue` / `ProjectCompact.vue` | `projects.summary.remoteAhead`, `projects.summary.tags`, `projects.status.pathMissing` |
 | `projects.add` | `AddProjectDialog.vue` | `projects.add.title`, `projects.add.added`（带 `{name}` 占位） |
 | `projects.actions` | `ProjectActionsMenu.vue` | `projects.actions.archiveConfirm`（带 `{name}`） |
 | `projects.detail` | `ProjectDetail.vue` | `projects.detail.editName`, `projects.detail.saved` |
 | `git` | `GitStatusBar.vue` | `git.ahead`, `git.remoteAhead` |
-| `openWith` | `OpenWithMenu.vue` | `openWith.vscodeUnavailable` |
-| `docker` | `DockerCompose.vue` | `docker.upAll`, `docker.started`（带 `{args}`） |
-| `readme` | `ReadmeDrawer.vue` | `readme.notFound` |
+| `openWith` | `src/lib/open-with.ts` / `OpenWithSettings.vue` / `OpenWithMenu.vue` | `openWith.openInVscode`, `openWith.custom.new` |
+| `docker` | `DockerCompose.vue` | `docker.up`, `docker.started`（带 `{name}`） |
+| `files` | `ProjectFiles.vue`（文件预览页含自动打开的 README 渲染） | `files.rendered`, `files.selectHint` |
+| `codePulse`（项目介绍内 README 预览） | `ProjectIntro.vue` | `codePulse.readmeTitle`, `codePulse.noReadme` |
 | `scripts.package` | `PackageScripts.vue` | `scripts.package.started`（带 `{name}`） |
 | `scripts.custom` | `CustomCommands.vue` | `scripts.custom.deleteConfirm`（带 `{name}`） |
 | `scripts.item` | `ScriptItem.vue` | `scripts.item.runTitle`（带 `{command}`） |
@@ -138,11 +139,11 @@ app.mount("#app");
 
 - `src/i18n/index.ts` —— i18n 实例、类型与切换工具（已落地）
 - `src/i18n/locales/zh-CN.ts` / `en-US.ts` —— 词条库（已落地）
-- `src/main.ts:8-12` —— 入口（`app.use(i18n)`）
-- `src/stores/settings.ts:42-65` —— `init()` / `setLanguage()` 调用 `setI18nLocale()`
+- `src/main.ts` —— 入口（`app.use(i18n)`）
+- `src/stores/settings.ts` —— `init()` / `setLanguage()` 调用 `setI18nLocale()`
 - `src/lib/format.ts` —— 唯一在 store-less 工具中调用 `i18n.global.t(...)` 的地方（`formatRelativeTime`）
 - `src/components/TitleBar.vue` —— 顶层模板 i18n 范式（`const { t } = useI18n()` + `:title="t('...')"`）
-- `src/router/index.ts:5-11` —— 路由表（页面 title 后续可挂 `meta.i18nKey`，当前未启用）
+- `src/router/index.ts` —— 路由表（页面 title 后续可挂 `meta.i18nKey`，当前未启用）
 - `src/stores/projects.ts` / `src/stores/tags.ts` —— 不含 toast 文案（store 内仅 JSDoc 注释）
 - `src/components/**` / `src/views/**` —— UI 文案主战场
 - `src/components/settings/LanguageSettings.vue` —— 语言切换入口（已消费 i18n 自身键）
@@ -153,4 +154,4 @@ app.mount("#app");
 pnpm build   # vue-tsc + vite build,任何类型/打包错误会立刻冒泡
 ```
 
-肉眼复核建议：启动后切到 `en-US`，对照关键流程——添加项目、归档/恢复、标签增删、自定义命令 CRUD、README 抽屉、Docker Compose 操作、终端运行 npm run / 自定义命令。
+肉眼复核建议：启动后切到 `en-US`，对照关键流程——添加项目、归档/恢复、标签增删、自定义命令 CRUD、文件预览页 README 渲染与项目介绍预览、Docker Compose 操作、内嵌终端运行 npm run / 自定义命令。

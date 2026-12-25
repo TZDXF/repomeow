@@ -1,6 +1,6 @@
 # RepoMeow CLI
 
-`repomeow-cli` 是随桌面安装包提供的独立 console 程序，复用现有命令逻辑，无需初始化 Tauri 或 WebView。普通命令不打开窗口；`terminal` 命令与 `hook run`（以及实际更新了页面的 `wiki update` 触发 Hook）会通过 IPC 启动或唤醒同目录的桌面程序；`service` 由独立隐藏 runner 无头运行，不依赖桌面窗口，日志与 id 持久化，可在桌面终端面板查看。原 `repomeow.exe` 保留 GUI 启动及旧 CLI 兼容入口，脚本和 AI 应使用 `repomeow-cli`。Git 与 Docker 请直接调用其 CLI。
+`repomeow-cli` 是随桌面安装包提供的独立 console 程序，复用现有命令逻辑，无需初始化 Tauri 或 WebView。普通命令不打开窗口；`terminal` 命令与 `hook run`（以及实际更新了页面的 `wiki update` 触发 Hook）会通过 IPC 启动或唤醒同目录的桌面程序；`service` 由独立隐藏 runner 无头运行，不依赖桌面窗口，id、注册表与命令历史元数据持久化，PTY 输出仅存每代 2 MiB 内存环形缓冲（重启/停止清空，自然退出后保留约 30 秒尾部，不落盘），可在桌面终端面板查看。原 `repomeow.exe` 保留 GUI 启动及旧 CLI 兼容入口，脚本和 AI 应使用 `repomeow-cli`。Git 与 Docker 请直接调用其 CLI。
 
 ## 输出约定
 
@@ -56,7 +56,7 @@ if (p.status !== 0) {
 const projects = JSON.parse(stdout).projects;
 ```
 
-完整写入/缓存清单、一致性规则和回归入口见 [同步设计记录](docs/TZD-85-console-sync.md)。
+基础同步机制、一致性规则和回归入口见 [同步设计记录](docs/TZD-85-console-sync.md)；现行精确的「命令 → 写域」映射以 `src-tauri/src/cli/mod.rs::write_domains` 为准（例如 `workspace` 非 `list` 写命令声明 `workbench` 写域，`hook save/delete/set-enabled` 声明 `script` 写域，`pin` 除 `list` 外的 `set`/`update`/`reorder`/`reset` 均声明 `pin` 写域，`tag` 非 `list` 声明 `["tag","project"]`，`script` 非 `list` 声明 `["script","pin"]`）。
 
 ## 命令
 
@@ -142,6 +142,8 @@ repomeow-cli tag set-project -p <项目目录> --tag-ids 1,2
 repomeow-cli tag set-project -p <项目目录> # 省略 --tag-ids 即清空绑定
 ```
 
+`tag update` 会同时覆盖名称与颜色：`--color` 省略（或留空）时后端回退为默认色 `#3b82f6`，**不会保留原颜色**（`update_tag_impl` 传 `color.unwrap_or("")`，`validate_color("")` 返回 `DEFAULT_COLOR`）。只想改标签名时，请先 `tag list` 查出当前颜色并显式传入 `--color`。颜色格式支持 `#RGB`/`#RRGGBB`/`#RRGGBBAA`。
+
 ### `script`
 
 ```powershell
@@ -167,7 +169,7 @@ repomeow-cli hook run --hook-id <hookId> [--stage <阶段>] [--work-dir <worktre
 ```
 
 通用规则:
-- 项目标识:`-p/--project-directory` 与 `--project-id` 二选一(同时传或都不传且无法从 `--id`/`--hook-id` 推断时返回 `project_not_found` 或 `invalid_arguments`)。`-p` 支持主工作区或 worktree 路径,会解析到所属主项目。`save --id` 更新时和 `run --hook-id` 时可省略项目参数(从 Hook 记录反查项目;若同时传了项目参数则必须与 Hook 所属项目一致)。
+- 项目标识:`-p/--project-directory` 与 `--project-id` 二选一(同时传返回 `invalid_arguments`)。`save`、`list`、`runs` 与不带 `--hook-id` 的 `run` 必须提供其中之一(都不传报 `invalid_arguments`;路径未登记、项目不存在或已归档报 `project_not_found`;`runs --batch-id <id>` 同样要求项目参数,在项目内按批次过滤)。`-p` 支持主工作区或 worktree 路径,会解析到所属主项目。`delete` 与 `set-enabled` 只需 `--id`(没有项目参数选项);只有 `run --hook-id <id>` 可省略项目参数(从 Hook 记录反查项目;若同时传了项目参数则必须与 Hook 所属项目一致,否则报 `invalid_arguments`)。
 - `stages` 返回 `{"stages":[{"name","blocking"},...],"kinds":[...]}`。阶段顺序固定:`code_update`(代码更新)、`branch_switch`(分支切换)、`commit`(提交)、`push`(推送)、`worktree_create`(Worktree 创建)、`wiki_update`(Wiki 更新)、`report_after`(报告生成后)为事后旁路型(`blocking=false`);`before_pull`、`before_push`、`before_report` 为前置拦截型(`blocking=true`,仅 RepoMeow 内对应主流程触发,失败会中止主流程)。
 - `kind` 支持 6 种(`target_key` 与 `--action-config` JSON 对应关系):
 
@@ -180,7 +182,7 @@ repomeow-cli hook run --hook-id <hookId> [--stage <阶段>] [--work-dir <worktre
 | `webhook` | 请求 URL | `{"method":"POST","headers":{"Content-Type":"application/json"}}` |
 | `aiPrompt` | 提示词文本 | `{"systemPrompt":"...","maxOutputTokens":2000}` |
 
-- `save` 仅创建 Hook（命令名保留兼容，不支持 `--id` 更新或编辑已有配置；需要改参数/过滤/策略时删除后重建，或使用 `set-enabled` 启停）。`--enabled` 使用显式布尔值（`true/false`，兼容 `1/0`、`yes/no`），默认 `true`。不提供超时、等待模式、失败策略、过滤、工作目录模式或外部推送开关参数：执行固定串行等待（保护超时 600 秒），任一失败立即停止后续项并发送操作系统桌面通知。配置合法性由 `validate_input` 校验，错误码如 `hook_stage_unknown` / `hook_kind_unknown` / `hook_invalid_config` / `hook_duplicate`。输出新建 `ProjectHook` JSON（snake_case 字段，不再包含策略/过滤/通知字段）。
+- `save` 仅创建 Hook（命令名保留兼容，不接受 `--id`，固定调用 `create_hook` 不支持更新或编辑已有配置；需要改参数时先 `delete` 再重新 `save`，启停用 `set-enabled`）。`--enabled` 使用显式布尔值（`true/false`，兼容 `1/0`、`yes/no`），默认 `true`。不提供超时、等待模式、失败策略、过滤、工作目录模式或外部推送开关参数：执行固定串行等待（保护超时 600 秒），任一失败立即停止后续项并发送操作系统桌面通知。配置合法性由 `validate_input` 校验，错误码如 `hook_stage_unknown` / `hook_kind_unknown` / `hook_invalid_config` / `hook_duplicate`。输出新建 `ProjectHook` JSON（snake_case 字段，不再包含策略/过滤/通知字段）。
 - `set-enabled` 返回 `{"id":...,"enabled":true|false}`;`delete` 返回 `{"deleted":true,"id":...}`。
 - `runs` 的 `--limit` 范围 `1..=500`(默认 50),返回 `{"runs":[...]}`(按 id 倒序;`status` 可能为 `queued`/`running`/`succeeded`/`failed`/`timeout`/`skipped`)。`--batch-id` 只返回该批次记录。
 - `run` 的 `--stage` 与 `--hook-id` 至少给一个;只给 `--hook-id` 时自动取该 Hook 的 `stage` 与所属项目,指定 `--hook-id` 运行时忽略 `enabled`（运行后若失败仍会停止本批后续项）。`--work-dir` 指定执行所在的 worktree 目录。执行结果状态与退出码:
