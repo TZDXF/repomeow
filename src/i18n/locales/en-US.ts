@@ -1093,6 +1093,8 @@ export default {
       current: "Current",
       createFirst: "No worktrees yet — click to create one",
       create: "New worktree",
+      empty: "No worktrees found",
+      copyPath: "Copy path",
       sourceLabel: "Branch source",
       sourceNew: "New branch",
       sourceExisting: "Existing branch",

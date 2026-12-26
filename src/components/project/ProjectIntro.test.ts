@@ -8,7 +8,8 @@ describe("项目介绍页布局结构", () => {
   it("Worktree 由详情页传入右侧栏插槽并位于代码心跳之上，原独立位置不再渲染", () => {
     const introTemplate = detailSource.slice(detailSource.indexOf("<ProjectIntro"));
     expect(introTemplate).toMatch(/<template v-if="project\.git\?\.is_repo" #worktree>/);
-    expect(introTemplate).toMatch(/<WorktreePanel[\s\S]*?class="mx-0! mt-0!"/);
+    expect(introTemplate).toMatch(/<WorktreePanel[\s\S]*?\bcompact\b/);
+    expect(introTemplate).not.toContain("mx-0!");
     expect(detailSource.match(/<WorktreePanel\b/g)).toHaveLength(1);
 
     const asideStart = introSource.indexOf("<aside"),
@@ -29,9 +30,14 @@ describe("项目介绍页布局结构", () => {
     expect(introSource).toMatch(/@pointerdown="startSidebarResize"/);
     expect(introSource).toMatch(/@keydown="resizeSidebarWithKeyboard"/);
     expect(introSource).toContain("handle.setPointerCapture(pointerId)");
+    expect(introSource).toContain('window.addEventListener("pointermove", onMove)');
     for (const event of ["pointerup", "pointercancel", "lostpointercapture"]) {
-      expect(introSource).toContain(`handle.removeEventListener("${event}", onEnd)`);
+      expect(introSource).toContain(`window.addEventListener("${event}", onEnd)`);
+      expect(introSource).toContain(`window.removeEventListener("${event}", onEnd)`);
     }
+    expect(introSource).toContain('window.removeEventListener("pointermove", onMove)');
+    expect(introSource).toContain('window.addEventListener("blur", onEnd)');
+    expect(introSource).toContain('window.removeEventListener("blur", onEnd)');
     expect(introSource).toContain("onUnmounted(() => stopSidebarResize?.())");
   });
 });

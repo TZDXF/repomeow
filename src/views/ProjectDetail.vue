@@ -773,7 +773,7 @@ async function saveDesc() {
                     :worktrees="worktrees"
                     :loading="worktreesLoading"
                     :active-path="activeWorktreePath"
-                    class="mx-0! mt-0!"
+                    compact
                     @refresh="reloadWorktrees"
                     @changed="onWorktreeChanged"
                   />

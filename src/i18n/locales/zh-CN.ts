@@ -1036,6 +1036,8 @@ export default {
       current: "当前",
       createFirst: "还没有 worktree,点击新建",
       create: "新建 worktree",
+      empty: "暂无 worktree 记录",
+      copyPath: "复制路径",
       sourceLabel: "分支来源",
       sourceNew: "新建分支",
       sourceExisting: "已有分支",

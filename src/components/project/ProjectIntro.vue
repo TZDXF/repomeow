@@ -159,20 +159,25 @@ function startSidebarResize(event: PointerEvent) {
         row.clientWidth,
       );
     },
-    onEnd = () => {
-      if (stopped) {
+    onEnd = (endEvent?: Event) => {
+      if (stopped || (endEvent && "pointerId" in endEvent && endEvent.pointerId !== pointerId)) {
         return;
       }
       stopped = true;
       resizingSidebar.value = false;
       document.body.style.cursor = previousCursor;
       document.body.style.userSelect = previousUserSelect;
-      handle.removeEventListener("pointermove", onMove);
-      handle.removeEventListener("pointerup", onEnd);
-      handle.removeEventListener("pointercancel", onEnd);
-      handle.removeEventListener("lostpointercapture", onEnd);
-      if (handle.hasPointerCapture(pointerId)) {
-        handle.releasePointerCapture(pointerId);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onEnd);
+      window.removeEventListener("pointercancel", onEnd);
+      window.removeEventListener("lostpointercapture", onEnd);
+      window.removeEventListener("blur", onEnd);
+      try {
+        if (handle.hasPointerCapture(pointerId)) {
+          handle.releasePointerCapture(pointerId);
+        }
+      } catch {
+        // 捕获已失效时无需主动释放
       }
       if (stopSidebarResize === onEnd) {
         stopSidebarResize = undefined;
@@ -180,10 +185,12 @@ function startSidebarResize(event: PointerEvent) {
     };
 
   stopSidebarResize = onEnd;
-  handle.addEventListener("pointermove", onMove);
-  handle.addEventListener("pointerup", onEnd);
-  handle.addEventListener("pointercancel", onEnd);
-  handle.addEventListener("lostpointercapture", onEnd);
+  // 监听挂到 window:setPointerCapture 抛错或提前失效时,指针移出手柄再松开/取消/窗口失焦也能收尾
+  window.addEventListener("pointermove", onMove);
+  window.addEventListener("pointerup", onEnd);
+  window.addEventListener("pointercancel", onEnd);
+  window.addEventListener("lostpointercapture", onEnd);
+  window.addEventListener("blur", onEnd);
 }
 
 function resizeSidebarWithKeyboard(event: KeyboardEvent) {
