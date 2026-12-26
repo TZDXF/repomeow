@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
 import { createRequire } from "node:module";
 import {
@@ -21,7 +22,7 @@ import type { Project } from "@/types";
 // node 环境无 jsdom:与 ComposePortList.test.ts 一样按客户端模式编译真实 SFC,
 // 交给自定义 renderer 挂载,直接点击真实 tab 按钮验证模板分支与挂载生命周期。
 const nodeRequire = createRequire(import.meta.url),
-  filename = new URL("./ProjectDetail.vue", import.meta.url).pathname,
+  filename = fileURLToPath(new URL("./ProjectDetail.vue", import.meta.url)),
   source = readFileSync(filename, "utf8");
 
 interface CommonJsModule {

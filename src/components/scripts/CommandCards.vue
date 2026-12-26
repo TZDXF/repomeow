@@ -19,7 +19,7 @@ import { Input } from "@/components/ui/input";
 import { useTerminalStore } from "@/stores/terminal";
 import { useProjectAssetsStore } from "@/stores/project-assets";
 import { onProjectPageReactivated } from "@/composables/useProjectPageState";
-import { onCliDataChanged } from "@/lib/cli-sync";
+import { onCliDataChanged, PROJECT_ASSET_CHANGED_DOMAINS } from "@/lib/cli-sync";
 import ComposePortList from "@/components/project/ComposePortList.vue";
 import { composePortsForPin } from "@/lib/docker-ports";
 import { cardSessionId, cardIcon, orderCards, composeCommand } from "@/lib/command-cards";
@@ -117,8 +117,9 @@ onProjectPageReactivated(() => {
     return assetsStore.refresh(props.project);
   }
 });
-// CLI 修改 compose 文件会使 assetsStore 缓存失效(App.vue 先注册先执行),同步重扫以保持端口最新
-onCliDataChanged(["hidden", "file"], () => {
+// 与 App.vue 的 assetsStore 失效域严格对齐(App.vue 先注册先执行),同步重扫以保持端口最新;
+// script 域(Hook/自定义命令)不影响磁盘扫描资产,既不触发目录重扫也不会清空缓存。
+onCliDataChanged(PROJECT_ASSET_CHANGED_DOMAINS, () => {
   if (hasComposeCards.value) {
     return assetsStore.refresh(props.project);
   }

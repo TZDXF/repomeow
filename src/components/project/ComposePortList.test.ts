@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import { createRenderer, defineComponent, h, type App } from "vue";
@@ -24,7 +25,7 @@ interface CommonJsModule {
 const nodeRequire = createRequire(import.meta.url);
 
 function loadComponent() {
-  const filename = new URL("./ComposePortList.vue", import.meta.url).pathname,
+  const filename = fileURLToPath(new URL("./ComposePortList.vue", import.meta.url)),
     source = readFileSync(filename, "utf8"),
     { descriptor } = parse(source, { filename }),
     script = compileScript(descriptor, { id: "compose-port-list-test" }),

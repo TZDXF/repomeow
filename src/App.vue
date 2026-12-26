@@ -11,7 +11,12 @@ import WorkspaceRouterView from "@/components/common/WorkspaceRouterView.vue";
 import TitleBar from "@/components/TitleBar.vue";
 import BatchProgressFloat from "@/components/report/BatchProgressFloat.vue";
 import { cmd, onListen } from "@/lib/tauri";
-import { applyCliRevisions, onCliDataChanged, type CliRevisions } from "@/lib/cli-sync";
+import {
+  applyCliRevisions,
+  onCliDataChanged,
+  PROJECT_ASSET_CHANGED_DOMAINS,
+  type CliRevisions,
+} from "@/lib/cli-sync";
 import { scheduleHourly } from "@/lib/hourly-scheduler";
 import { useStreamMarkdownWheelZoom } from "@/composables/useStreamMarkdownWheelZoom";
 import { useUiZoom } from "@/composables/useUiZoom";
@@ -69,6 +74,8 @@ const overviewStore = useProjectOverviewStore(),
   assetsStore = useProjectAssetsStore();
 onCliDataChanged(["hidden", "script", "file"], () => {
   overviewStore.invalidate();
+});
+onCliDataChanged(PROJECT_ASSET_CHANGED_DOMAINS, () => {
   assetsStore.invalidate();
 });
 onCliDataChanged(["workbench"], () => bench.reload());
