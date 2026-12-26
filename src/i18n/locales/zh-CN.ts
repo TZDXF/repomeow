@@ -2279,6 +2279,7 @@ export default {
         hint: "检测本机常用开发 CLI;安装/更新/卸载与版本切换命令将在系统终端新窗口执行",
         rescan: "重新检测",
         rescanning: "检测中...",
+        pendingScan: "待检测",
         scanFailed: "检测失败,可点击「重新检测」重试",
         groups: {
           java: "Java",

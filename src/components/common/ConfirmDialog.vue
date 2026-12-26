@@ -19,8 +19,10 @@ withDefaults(
     confirmText?: string;
     /** 危险操作:确认按钮使用 destructive 样式 */
     destructive?: boolean;
+    /** 临时禁用确认(例如后台重新检测期间) */
+    confirmDisabled?: boolean;
   }>(),
-  { confirmText: undefined, destructive: false },
+  { confirmText: undefined, destructive: false, confirmDisabled: false },
 );
 
 const open = defineModel<boolean>("open", { required: true }),
@@ -42,7 +44,11 @@ function onConfirm() {
       <slot></slot>
       <DialogFooter>
         <Button variant="outline" @click="open = false">{{ t("common.cancel") }}</Button>
-        <Button :variant="destructive ? 'destructive' : 'default'" @click="onConfirm">
+        <Button
+          :variant="destructive ? 'destructive' : 'default'"
+          :disabled="confirmDisabled"
+          @click="onConfirm"
+        >
           {{ confirmText ?? t("common.confirm") }}
         </Button>
       </DialogFooter>

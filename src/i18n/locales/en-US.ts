@@ -2383,6 +2383,7 @@ export default {
         hint: "Detects common dev CLIs on this machine; install/update/uninstall and version switching run in a new terminal window",
         rescan: "Rescan",
         rescanning: "Scanning...",
+        pendingScan: "Pending scan",
         scanFailed: 'Detection failed; click "Rescan" to retry',
         groups: {
           java: "Java",
