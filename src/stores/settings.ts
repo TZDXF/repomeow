@@ -85,7 +85,7 @@ export const useSettingsStore = defineStore("settings", () => {
      * (projects 表 wiki_auto_update)
      */
     wikiAutoUpdate = ref(false),
-    // 控制所有资源相关 Agent 列表的显隐与顺序,不影响 ACP 或已落盘配置。
+    // 仅控制资源列表/标签中 Agent 的显隐与排序,不限制在 Agent 页查看和管理其资源,不影响 ACP 或已落盘配置。
     hiddenResourceAgents = ref<string[]>([]),
     resourceAgentOrder = ref<string[]>([]),
     /** 关闭主窗口行为(默认最小化到托盘) */

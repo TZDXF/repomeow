@@ -23,7 +23,7 @@ export function sortResourceAgents<T extends { id: string }>(
     .map(({ target }) => target);
 }
 
-/** 所有资源相关 Agent 列表的统一显隐与排序入口;隐藏不区分是否已部署。 */
+/** 资源列表/标签的展示过滤与排序入口;仅控制界面显隐(隐藏不区分是否已部署),不影响 Agent 资源查询与查看。 */
 export function visibleSortedResourceAgents<T extends { id: string }>(
   targets: readonly T[],
   hiddenAgents: readonly string[],

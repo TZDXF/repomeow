@@ -2900,10 +2900,9 @@ export default {
       },
       agents: {
         description:
-          "左侧拖拽排序并控制 Agent 显隐,右侧管理所选 Agent 的 Skills 与 MCP。关闭不会删除任何已配置资源,也不影响 Wiki 的 ACP Agent。",
+          "左侧拖拽排序并控制 Agent 在资源列表与标签中的显隐,右侧始终可查看和管理所选 Agent 的 Skills 与 MCP。关闭显隐不会删除任何已配置资源,也不影响 Wiki 的 ACP Agent。",
         dragHint: "拖拽手柄调整顺序,排序会同步到资源卡片、添加弹窗和项目资源列表。",
         dragHandle: "拖动排序 {name}",
-        disabled: "此 Agent 已关闭,重新开启后可查看和管理其资源。",
         unsupported: "此 Agent 暂未接入用户级 Skills 与 MCP 资源管理。",
         resourceCount: "Skills {skills} · MCP {mcp}",
         empty: "尚未添加资源",

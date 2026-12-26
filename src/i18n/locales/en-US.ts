@@ -3048,11 +3048,10 @@ export default {
       },
       agents: {
         description:
-          "Drag to reorder agents and control visibility on the left; manage the selected agent's Skills and MCP servers on the right. Turning an agent off never removes resources or changes Wiki ACP agents.",
+          "Drag to reorder agents and control their visibility in resource lists and badges on the left; the selected agent's Skills and MCP servers remain viewable and manageable on the right. Hiding an agent never removes resources or changes Wiki ACP agents.",
         dragHint:
           "Drag the handles to reorder agents. The order also applies to resource cards, add dialogs, and project resource lists.",
         dragHandle: "Reorder {name}",
-        disabled: "This agent is turned off. Turn it on to view and manage its resources.",
         unsupported:
           "This agent does not yet support user-level Skills and MCP resource management.",
         resourceCount: "Skills {skills} · MCP {mcp}",

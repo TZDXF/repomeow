@@ -78,9 +78,6 @@ const { t } = useI18n(),
   selectedAgent = computed(
     () => targets.value.find((target) => target.id === selectedAgentId.value) ?? null,
   ),
-  selectedEnabled = computed(
-    () => selectedAgent.value && !settings.hiddenResourceAgents.includes(selectedAgent.value.id),
-  ),
   loading = computed(
     () =>
       (skills.loading.value || mcp.loading.value) && !skills.snapshot.value && !mcp.snapshot.value,
@@ -292,13 +289,7 @@ async function toggleVisible(id: string, visible: boolean) {
             </Button>
           </header>
 
-          <p v-if="!selectedEnabled" class="py-10 text-center text-xs text-muted-foreground">
-            {{ t("settings.resources.agents.disabled") }}
-          </p>
-          <p
-            v-else-if="!selectedAgent.global"
-            class="py-10 text-center text-xs text-muted-foreground"
-          >
+          <p v-if="!selectedAgent.global" class="py-10 text-center text-xs text-muted-foreground">
             {{ t("settings.resources.agents.unsupported") }}
           </p>
           <template v-else>
