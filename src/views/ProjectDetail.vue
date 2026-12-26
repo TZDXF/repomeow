@@ -761,20 +761,23 @@ async function saveDesc() {
             </template>
             <AiAssetsView v-else-if="detailView === 'ai'" :project="worktreeProject ?? project" />
             <template v-else-if="detailView === 'intro'">
-              <WorktreePanel
-                v-if="project.git?.is_repo"
-                :key="project.path"
-                :project="project"
-                :worktrees="worktrees"
-                :loading="worktreesLoading"
-                :active-path="activeWorktreePath"
-                @refresh="reloadWorktrees"
-                @changed="onWorktreeChanged"
-              />
               <ProjectIntro
                 :key="(worktreeProject ?? project).path"
                 :project="worktreeProject ?? project"
-              />
+              >
+                <template v-if="project.git?.is_repo" #worktree>
+                  <WorktreePanel
+                    :key="project.path"
+                    :project="project"
+                    :worktrees="worktrees"
+                    :loading="worktreesLoading"
+                    :active-path="activeWorktreePath"
+                    class="mx-0! mt-0!"
+                    @refresh="reloadWorktrees"
+                    @changed="onWorktreeChanged"
+                  />
+                </template>
+              </ProjectIntro>
             </template>
           </ScrollArea>
           <!-- Hook 配置属于项目主工作区:后端校验/解析/触发都按 projects.path;
