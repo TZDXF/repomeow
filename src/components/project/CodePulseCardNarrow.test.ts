@@ -14,10 +14,10 @@ import {
 import {
   CODE_PULSE_COMPACT_ACTION_BUTTON_PX,
   CODE_PULSE_COMPACT_RIGHT_INSET_PX,
+  CODE_PULSE_TOOLBAR_COMPACT_BREAKPOINT_PX,
+  TITLEBAR_EDGE_INSET_PX,
   codePulseCompactToolbarFit,
   isCodePulseCompactToolbar,
-  macosCodePulseLeadInsetPx,
-  MACOS_TRAFFIC_LIGHT_RIGHT_EDGE_PT,
 } from "@/lib/titlebar";
 import type { Project } from "@/types";
 
@@ -125,8 +125,8 @@ function loadComponent(): Component {
       "@/lib/platform": { isMacOS: () => env.macOS },
       "@/lib/titlebar": {
         CODE_PULSE_COMPACT_RIGHT_INSET_PX,
+        TITLEBAR_EDGE_INSET_PX,
         isCodePulseCompactToolbar,
-        macosCodePulseLeadInsetPx,
       },
       "@/lib/tauri": { cmd: async () => undefined },
       "@/stores/settings": { useSettingsStore: () => ({ uiZoomPercent: env.zoomPercent }) },
@@ -292,11 +292,17 @@ describe("CodePulseCard 极窄悬浮窗工具栏可达性", () => {
     const view = {
       root,
       unmount: () => app.unmount(),
+      shell: () => {
+        const found = findAll(root, (node) => classOf(node).includes("code-pulse-shell"));
+        expect(found).toHaveLength(1);
+        return found[0]!;
+      },
       toolbar: () => {
         const found = findAll(root, (node) => classOf(node).includes("code-pulse-toolbar"));
         expect(found).toHaveLength(1);
         return found[0]!;
       },
+      handles: () => findAll(root, (node) => classOf(node).includes("code-pulse-drag-handle")),
       setWidth: async (width: number) => {
         env.cssWidth = width;
         view.toolbar().clientWidth = width;
@@ -322,32 +328,29 @@ describe("CodePulseCard 极窄悬浮窗工具栏可达性", () => {
     Card = loadComponent();
   });
 
-  it("280pt 窗宽 + 200% 缩放（约 138 CSS px 内容宽）下模式循环切换与置顶/关闭均渲染且可点击", async () => {
+  it("280pt 窗宽 + 200% 缩放（约 138 CSS px 内容宽）下无 84px 左留白且紧凑控件单行可达", async () => {
     const view = mountCard();
     try {
       await nextTick();
       const toolbar = view.toolbar(),
-        fit = codePulseCompactToolbarFit(
-          toolbar.clientWidth,
-          macosCodePulseLeadInsetPx(env.zoomPercent),
-        );
+        fit = codePulseCompactToolbarFit(toolbar.clientWidth, TITLEBAR_EDGE_INSET_PX);
 
-      // 保留 macOS 左安全距 84px，开启 flex-wrap 让两组控件分行，右内边距收紧为 4px
-      expect(styleOf(toolbar).paddingLeft).toBe("84px");
+      // 无边框无交通灯：macOS 在 200% 缩放下左内边距同样只有 12px，右内边距收紧为 4px
+      expect(styleOf(toolbar).paddingLeft).toBe("12px");
       expect(styleOf(toolbar).paddingRight).toBe("4px");
       expect(classOf(toolbar)).toContain("flex-wrap");
 
-      // 纯几何预算：左安全距为起点时，模式组与右侧按钮组均落在内容盒内且不压交通灯
+      // 纯几何预算：去掉 84px 左安全距后，138 CSS px 下模式图标与右侧按钮组即可单行放下
       expect(fit.fits).toBe(true);
-      expect(fit.leadInsetPx).toBeGreaterThanOrEqual(
-        MACOS_TRAFFIC_LIGHT_RIGHT_EDGE_PT / (env.zoomPercent / 100),
-      );
+      expect(fit.leadInsetPx).toBe(12);
+      expect(fit.modeWidthPx + fit.actionsWidthPx).toBeLessThanOrEqual(fit.availableContentPx);
       const rowContentRight = toolbar.clientWidth - fit.rightInsetPx,
         modeLeft = fit.leadInsetPx,
         actionsLeft = rowContentRight - fit.actionsWidthPx;
-      expect(modeLeft + fit.modeWidthPx).toBeLessThanOrEqual(rowContentRight);
-      expect(actionsLeft).toBeGreaterThanOrEqual(fit.leadInsetPx);
-      expect(actionsLeft + fit.actionsWidthPx).toBeLessThanOrEqual(toolbar.clientWidth);
+      expect(modeLeft + fit.modeWidthPx).toBeLessThan(actionsLeft);
+
+      // 极窄紧凑宽度下不渲染小白条，避免与工具栏按钮挤在一起
+      expect(view.handles()).toHaveLength(0);
 
       // 紧凑模式按钮：带 tooltip / aria-label，点击在 merged ↔ split 间循环切换
       const compactButtons = findAll(
@@ -398,6 +401,7 @@ describe("CodePulseCard 极窄悬浮窗工具栏可达性", () => {
           node.props["data-size"] === undefined,
       );
       expect(fullModeButtons).toHaveLength(2);
+      expect(styleOf(view.toolbar()).paddingLeft).toBe("12px");
       expect(styleOf(view.toolbar()).paddingRight).toBe("12px");
       expect(classOf(view.toolbar())).toContain("h-9");
       expect(classOf(view.toolbar())).not.toContain("flex-wrap");
@@ -406,27 +410,83 @@ describe("CodePulseCard 极窄悬浮窗工具栏可达性", () => {
     }
   });
 
-  it("Windows/Linux 无交通灯时 138 CSS px 下内边距为 12px，紧凑控件仍单行容纳", () => {
-    env.macOS = false;
-    const view = mountCard();
-    try {
-      const toolbar = view.toolbar(),
-        fit = codePulseCompactToolbarFit(toolbar.clientWidth, 12);
-      expect(styleOf(toolbar).paddingLeft).toBe("12px");
-      expect(fit.fits).toBe(true);
-      expect(fit.modeWidthPx + fit.actionsWidthPx).toBeLessThanOrEqual(fit.availableContentPx);
-    } finally {
-      view.unmount();
+  it("Windows/Linux 与 macOS 在 138 CSS px 下左内边距均为 12px，紧凑控件单行容纳", () => {
+    for (const macOS of [false, true]) {
+      env.macOS = macOS;
+      const view = mountCard();
+      try {
+        const toolbar = view.toolbar(),
+          fit = codePulseCompactToolbarFit(toolbar.clientWidth, TITLEBAR_EDGE_INSET_PX);
+        expect(styleOf(toolbar).paddingLeft).toBe("12px");
+        expect(styleOf(toolbar).paddingRight).toBe("4px");
+        expect(fit.fits).toBe(true);
+        expect(fit.modeWidthPx + fit.actionsWidthPx).toBeLessThanOrEqual(fit.availableContentPx);
+      } finally {
+        view.unmount();
+      }
     }
   });
 
-  it("macOS 极窄宽度预算覆盖 136–299 CSS px 区间，且 84px 左安全距不被突破", () => {
-    for (const width of [136, 137, 138, 140, 160, 200, 280, 299]) {
-      const lead = macosCodePulseLeadInsetPx(200),
+  it("紧凑宽度预算(12px 左内边距)覆盖 136px 至紧凑阈值前，均单行可容纳", () => {
+    for (const width of [136, 137, 138, 140, 160, 200, 280, 300, 359]) {
+      const lead = TITLEBAR_EDGE_INSET_PX,
         fit = codePulseCompactToolbarFit(width, lead);
-      expect(lead).toBe(84);
+      expect(isCodePulseCompactToolbar(width)).toBe(true);
+      expect(lead).toBe(12);
       expect(fit.fits).toBe(true);
-      expect(fit.availableContentPx).toBe(width - 84 - 4);
+      expect(fit.availableContentPx).toBe(width - 12 - CODE_PULSE_COMPACT_RIGHT_INSET_PX);
+      expect(fit.modeWidthPx + fit.actionsWidthPx).toBeLessThanOrEqual(fit.availableContentPx);
+    }
+  });
+
+  it("正常宽度下小白条默认透明、group-hover/focus-within 可见且居中，不碰左右按钮", async () => {
+    for (const macOS of [true, false]) {
+      env.macOS = macOS;
+      env.zoomPercent = 200;
+      env.cssWidth = 520;
+      const view = mountCard();
+      try {
+        await nextTick();
+        expect(classOf(view.shell()).split(/\s+/)).toContain("group");
+        expect(isCodePulseCompactToolbar(CODE_PULSE_TOOLBAR_COMPACT_BREAKPOINT_PX)).toBe(false);
+        expect(isCodePulseCompactToolbar(CODE_PULSE_TOOLBAR_COMPACT_BREAKPOINT_PX - 1)).toBe(true);
+
+        await view.setWidth(520);
+        const handles = view.handles();
+        expect(handles).toHaveLength(1);
+        const classes = classOf(handles[0]!).split(/\s+/);
+        for (const cls of [
+          "code-pulse-drag-handle",
+          "left-1/2",
+          "-translate-x-1/2",
+          "pointer-events-none",
+          "opacity-0",
+          "transition-opacity",
+          "duration-150",
+          "group-hover:opacity-100",
+          "group-focus-within:opacity-100",
+        ]) {
+          expect(classes).toContain(cls);
+        }
+        expect(classes).not.toContain("group-hover:opacity-0");
+        expect(handles[0]!.props["aria-hidden"]).toBe("true");
+
+        // 非紧凑最小宽度(360 CSS px)下：32px 小白条居中后仍不与左模式组/右按钮预算相交
+        const minNonCompactWidth = CODE_PULSE_TOOLBAR_COMPACT_BREAKPOINT_PX,
+          handleWidthPx = 32,
+          handleLeft = minNonCompactWidth / 2 - handleWidthPx / 2,
+          handleRight = handleLeft + handleWidthPx,
+          estimatedTextModeGroupRight = TITLEBAR_EDGE_INSET_PX + 136,
+          rightActionsLeft = minNonCompactWidth - 12 - 58;
+        expect(handleLeft).toBeGreaterThan(estimatedTextModeGroupRight);
+        expect(handleRight).toBeLessThan(rightActionsLeft);
+
+        // 缩窄到紧凑区间后小白条隐藏，不会挤占极窄工具栏
+        await view.setWidth(minNonCompactWidth - 1);
+        expect(view.handles()).toHaveLength(0);
+      } finally {
+        view.unmount();
+      }
     }
   });
 });

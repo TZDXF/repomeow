@@ -7,10 +7,8 @@ import {
   MACOS_TRAFFIC_LIGHT_SIZE_PT,
   MACOS_TRAFFIC_LIGHT_SPACING_PT,
   MACOS_TRAFFIC_LIGHT_START_X_PT,
-  MACOS_CODE_PULSE_TRAFFIC_LIGHT_GAP_PT,
   TITLEBAR_EDGE_INSET_PX,
   TITLEBAR_HEIGHT_CSS_PX,
-  macosCodePulseLeadInsetPx,
   macosLeadInsetPx,
   macosTitlebarHeightPt,
   macosTrafficLightCenterFromTopPt,
@@ -81,17 +79,6 @@ describe("标题栏布局决策", () => {
       // CSS px × 倍率 = 屏幕 pt:内边距渲染后必须盖住 16..76pt 的按钮区域
       const insetPt = layout.leadInsetPx * (zoomPercent / 100);
       expect(insetPt).toBeGreaterThanOrEqual(MACOS_TRAFFIC_LIGHT_RIGHT_EDGE_PT);
-    }
-  });
-
-  it("代码心跳浮窗 macOS 模式组在所有倍率下都避开交通灯(右边缘 + 8pt 间隙)", () => {
-    const minInsetPt = MACOS_TRAFFIC_LIGHT_RIGHT_EDGE_PT + MACOS_CODE_PULSE_TRAFFIC_LIGHT_GAP_PT;
-    expect(minInsetPt).toBe(84);
-    expect(macosCodePulseLeadInsetPx(100)).toBe(84);
-    expect(macosCodePulseLeadInsetPx(50)).toBe(168);
-    for (const zoomPercent of ZOOM_LEVELS) {
-      const renderedInsetPt = macosCodePulseLeadInsetPx(zoomPercent) * (zoomPercent / 100);
-      expect(renderedInsetPt).toBeGreaterThanOrEqual(minInsetPt);
     }
   });
 

@@ -6,13 +6,11 @@ use tauri::AppHandle;
 use crate::error::AppResult;
 use crate::tray;
 
-/// macOS 原生交通灯的初始位置(逻辑 pt),主窗口配置与代码心跳独立浮窗共用。
+/// macOS 原生交通灯的默认横向起点(逻辑 pt),与主窗口配置 `trafficLightPosition.x` 一致。
 /// `useUiZoom` 启动与窗口尺寸变化时会经 `sync_macos_traffic_lights` 按 36pt 顶栏居中重挂,
-/// 动态创建的浮窗不在 `app.windows` 配置里,`config_start_x` 也回落到同一个横向起点。
+/// 配置未声明 `traffic_light_position` 时 `config_start_x` 回落到同一个横向起点。
 #[cfg(target_os = "macos")]
 pub(crate) const MACOS_TRAFFIC_LIGHT_START_X_PT: f64 = 16.0;
-#[cfg(target_os = "macos")]
-pub(crate) const MACOS_TRAFFIC_LIGHT_INITIAL_Y_PT: f64 = 20.0;
 
 /// 显示主窗口并聚焦;带 project_id 时前端跳转到该项目详情页。
 #[tauri::command]

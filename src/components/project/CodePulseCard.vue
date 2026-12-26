@@ -26,14 +26,12 @@ import {
   toCandlestickValues,
 } from "@/lib/code-pulse";
 import { formatTimeWithSeconds } from "@/lib/format";
-import { isMacOS } from "@/lib/platform";
 import {
   CODE_PULSE_COMPACT_RIGHT_INSET_PX,
+  TITLEBAR_EDGE_INSET_PX,
   isCodePulseCompactToolbar,
-  macosCodePulseLeadInsetPx,
 } from "@/lib/titlebar";
 import { cmd } from "@/lib/tauri";
-import { useSettingsStore } from "@/stores/settings";
 import type {
   CodePulseMarker,
   CodePulseMarkerKind,
@@ -56,8 +54,6 @@ const props = withDefaults(
   ),
   { t } = useI18n(),
   { themeStamp } = useChartTheme(),
-  settings = useSettingsStore(),
-  macOS = isMacOS(),
   UP_COLOR = "#10b981",
   DOWN_COLOR = "#f43f5e",
   LINE_COLOR = "#6366f1",
@@ -557,7 +553,7 @@ onBeforeUnmount(() => {
   <section
     :class="
       standalone
-        ? 'code-pulse-shell relative flex h-full flex-col overflow-hidden border border-border/80 bg-background select-none'
+        ? 'code-pulse-shell group relative flex h-full flex-col overflow-hidden border border-border/80 bg-background select-none'
         : compact
           ? 'overflow-hidden rounded-xl border bg-card text-card-foreground shadow-sm'
           : 'overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-sm'
@@ -575,8 +571,8 @@ onBeforeUnmount(() => {
         class="code-pulse-toolbar pointer-events-none flex items-center justify-between bg-gradient-to-b from-background/95 via-background/85 to-background/70 opacity-0 backdrop-blur-md transition-opacity duration-150"
         :class="compactToolbar ? 'min-h-9 flex-wrap gap-x-2 gap-y-0.5 py-1' : 'h-9 gap-2'"
         :style="{
-          paddingLeft: `${macOS ? macosCodePulseLeadInsetPx(settings.uiZoomPercent) : 12}px`,
-          paddingRight: `${compactToolbar ? CODE_PULSE_COMPACT_RIGHT_INSET_PX : 12}px`,
+          paddingLeft: `${TITLEBAR_EDGE_INSET_PX}px`,
+          paddingRight: `${compactToolbar ? CODE_PULSE_COMPACT_RIGHT_INSET_PX : TITLEBAR_EDGE_INSET_PX}px`,
         }"
       >
         <div
@@ -650,7 +646,8 @@ onBeforeUnmount(() => {
         </div>
       </header>
       <span
-        class="code-pulse-drag-handle pointer-events-none absolute left-1/2 top-1/2 h-1 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full bg-muted-foreground/40"
+        v-if="!compactToolbar"
+        class="code-pulse-drag-handle pointer-events-none absolute left-1/2 top-1/2 h-1 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full bg-muted-foreground/40 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100"
         aria-hidden="true"
       />
     </div>

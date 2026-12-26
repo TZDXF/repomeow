@@ -83,22 +83,12 @@ export function macosLeadInsetPx(zoomPercent: number): number {
 }
 
 /**
- * 代码心跳独立浮窗在 macOS 悬浮工具栏左侧的安全内边距(CSS px):
- * 交通灯右边缘 76pt 之外再留 8pt 呼吸间隙,即 100% 时 84px;低倍率缩放按倍率反算,
- * 保证 50% 等档位下屏幕上的实际留白仍 ≥ 84pt,模式切换组不会压到交通灯。
- */
-export const MACOS_CODE_PULSE_TRAFFIC_LIGHT_GAP_PT = 8;
-export function macosCodePulseLeadInsetPx(zoomPercent: number): number {
-  const minInsetPt = MACOS_TRAFFIC_LIGHT_RIGHT_EDGE_PT + MACOS_CODE_PULSE_TRAFFIC_LIGHT_GAP_PT;
-  return Math.max(minInsetPt, Math.ceil(minInsetPt / safeFactor(zoomPercent)));
-}
-
-/**
  * 代码心跳浮窗悬浮工具栏切换到紧凑形态的容器宽度阈值(CSS px)。
- * 非紧凑形态下 macOS 双按钮文字模式组约 120px + 右侧置顶/关闭约 58px，加上 84px 左安全距
- * 后需要 ~270px 才不拥挤，留到 300px 阈值保证常见窗口宽度也不换行。
+ * 浮窗全平台无边框(无交通灯),工具栏左内边距统一为 12px({@link TITLEBAR_EDGE_INSET_PX});
+ * 非紧凑双按钮文字模式组 + 居中拖拽小白条(w-8,32px) + 右侧置顶/关闭按钮需要约 360px 才不互相挤压,
+ * 更窄时切到单图标模式组(28px),文字模式下小白条居中显示也有充足净空。
  */
-export const CODE_PULSE_TOOLBAR_COMPACT_BREAKPOINT_PX = 300;
+export const CODE_PULSE_TOOLBAR_COMPACT_BREAKPOINT_PX = 360;
 
 /** 紧凑工具栏右侧内边距（对应 pr-1 的 4px，与内联 paddingLeft 搭配）。 */
 export const CODE_PULSE_COMPACT_RIGHT_INSET_PX = 4;
@@ -123,9 +113,9 @@ export interface CodePulseCompactToolbarFit {
 
 /**
  * 核算紧凑工具栏在指定容器宽度下的单行/分行几何预算：
- * 外层 .code-pulse-toolbar 在窄宽度开启 flex-wrap，模式组与右侧按钮组各自作为 flex item，
- * 放不下时右侧按钮组（ml-auto）换到下一行并贴右对齐，所有行均从 leadInsetPx 之后开始，
- * 因此既不压交通灯安全区，也不溢出窗口右边缘。
+ * 外层 .code-pulse-toolbar 开启 flex-wrap，模式组与右侧按钮组各自作为 flex item，
+ * 放不下时右侧按钮组（ml-auto）换到下一行并贴右对齐，所有行均从 leadInsetPx(12px) 之后开始，
+ * 因此既不溢出窗口左右边缘，也不会与小白条(紧凑窄宽下不渲染)抢位置。
  */
 export function codePulseCompactToolbarFit(
   containerWidthPx: number,

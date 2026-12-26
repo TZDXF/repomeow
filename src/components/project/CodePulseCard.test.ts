@@ -40,7 +40,7 @@ describe("CodePulseCard standalone overlay", () => {
 
   it("只在顶部触发区 hover、focus-within 或触屏交互时显示悬浮栏", () => {
     expect(cardSource).toContain(
-      "'code-pulse-shell relative flex h-full flex-col overflow-hidden border border-border/80 bg-background select-none'",
+      "'code-pulse-shell group relative flex h-full flex-col overflow-hidden border border-border/80 bg-background select-none'",
     );
     expect(toolbar).toContain("pointer-events-none");
     expect(toolbar).toContain("opacity-0");
@@ -67,31 +67,38 @@ describe("CodePulseCard standalone overlay", () => {
     expect(toolbar).toContain('@click="getCurrentWindow().close()"');
   });
 
-  it("小白条相对弹窗内容宽度绝对居中，不受左右按钮宽度差影响", () => {
+  it("小白条默认透明、窗口 hover/focus-within 时显示且相对弹窗水平居中", () => {
     const handle = topbar.slice(topbar.lastIndexOf("<span"));
+    expect(handle).toContain('v-if="!compactToolbar"');
     expect(handle).toContain("left-1/2");
     expect(handle).toContain("-translate-x-1/2");
     expect(handle).toContain("top-1/2");
     expect(handle).toContain("-translate-y-1/2");
     expect(handle).toContain("pointer-events-none");
+    expect(handle).toContain("opacity-0");
+    expect(handle).toContain("transition-opacity");
+    expect(handle).toContain("duration-150");
+    expect(handle).toContain("group-hover:opacity-100");
+    expect(handle).toContain("group-focus-within:opacity-100");
+    expect(handle).not.toContain("group-hover:opacity-0");
     expect(handle).toContain('aria-hidden="true"');
     expect(handle).toContain("code-pulse-drag-handle");
     expect(topbar).not.toContain("flex-1");
     expect(topbar.indexOf(handle)).toBeGreaterThan(topbar.indexOf("</header>"));
 
-    // 悬浮栏浮现时小白条隐藏,避免盖在居中的模式组/按钮上;水平居中类名不变
-    const handleHideRule = `${
-      styleCss.match(/\.code-pulse-topbar:hover \.code-pulse-drag-handle,[\s\S]*?\{[^}]*\}/)?.[0]
-    }`;
-    expect(handleHideRule).toContain("opacity: 0");
-    expect(handleHideRule).toContain('[data-pointer="touch"] .code-pulse-drag-handle');
+    // 不再有「顶部 hover 时隐藏小白条」的旧 CSS 覆盖 Tailwind group-hover
+    expect(styleCss).not.toContain(".code-pulse-topbar:hover .code-pulse-drag-handle");
+    expect(styleCss).not.toMatch(/\.code-pulse-drag-handle\s*\{/);
   });
 
-  it("macOS 悬浮工具栏按缩放倍率让出交通灯安全区,原生圆角半径与系统窗口对齐", () => {
-    expect(cardSource).toContain("isMacOS()");
-    expect(toolbar).toContain("macosCodePulseLeadInsetPx(settings.uiZoomPercent)");
+  it("悬浮工具栏全平台无交通灯安全留白,左右内边距统一 12px 且保留 macOS 圆角适配", () => {
+    expect(cardSource).not.toContain("macosCodePulseLeadInsetPx");
+    expect(cardSource).not.toContain("isMacOS()");
+    expect(toolbar).not.toContain("macosCodePulseLeadInsetPx");
     expect(toolbar).toContain("paddingLeft:");
-    // 右侧关闭/置顶按钮不受左侧交通灯影响,继续保持右侧布局
+    expect(toolbar).toContain("TITLEBAR_EDGE_INSET_PX");
+    expect(toolbar).toContain("CODE_PULSE_COMPACT_RIGHT_INSET_PX");
+    // 右侧关闭/置顶按钮继续保持右侧布局
     expect(toolbar).toContain("justify-between");
     expect(toolbar).toContain('@click="getCurrentWindow().close()"');
     expect(styleCss).toMatch(

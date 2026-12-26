@@ -151,23 +151,37 @@ describe("代码心跳独立浮窗的平台窗口装饰", () => {
     fileURLToPath(new URL("../src-tauri/src/commands/code_pulse.rs", import.meta.url)),
     "utf8",
   );
-  const builderBlock = source.slice(
-    source.indexOf("pub async fn open_code_pulse_window"),
-    source.indexOf("configure_code_pulse_window_corners(&window);"),
-  );
+  const builderStart = source.indexOf("pub async fn open_code_pulse_window"),
+    cornersCall = source.indexOf("configure_code_pulse_window_corners(&window);"),
+    builderBlock = source.slice(builderStart, cornersCall);
 
-  it("macOS 分支使用 Overlay + hiddenTitle + 原生交通灯,非 macOS 分支维持无边框", () => {
-    const macBlock = builderBlock.slice(
-      builderBlock.indexOf('#[cfg(target_os = "macos")]'),
-      builderBlock.indexOf('#[cfg(not(target_os = "macos"))]'),
+  it("全平台统一无边框 decorations(false) + maximizable(false),无 macOS Overlay/交通灯分支", () => {
+    expect(builderStart).toBeGreaterThanOrEqual(0);
+    expect(cornersCall).toBeGreaterThan(builderStart);
+
+    // 装饰与缩放开关必须在公共 builder 链上,不允许再有平台 cfg 分支开启原生装饰或交通灯
+    expect(builderBlock).toContain(".decorations(false)");
+    expect(builderBlock).toContain(".maximizable(false)");
+    expect(builderBlock).not.toContain('cfg(target_os = "macos")');
+    expect(builderBlock).not.toContain(".decorations(true)");
+    expect(builderBlock).not.toContain("TitleBarStyle::Overlay");
+    expect(builderBlock).not.toContain("title_bar_style(");
+    expect(builderBlock).not.toContain("hidden_title(");
+    expect(builderBlock).not.toContain("traffic_light_position(");
+    expect(builderBlock).not.toContain("MACOS_TRAFFIC_LIGHT_");
+    expect(builderBlock).not.toContain(".maximizable(true)");
+  });
+
+  it("保留透明置顶、尺寸约束、圆角适配与窗口销毁清理", () => {
+    expect(builderBlock).toContain(".transparent(true)");
+    expect(builderBlock).toContain(".always_on_top(true)");
+    expect(builderBlock).toContain(".resizable(true)");
+    expect(builderBlock).toContain(".minimizable(true)");
+    expect(builderBlock).toContain(".inner_size(520.0, 340.0)");
+    expect(builderBlock).toContain(".min_inner_size(280.0, 180.0)");
+    expect(source.slice(cornersCall)).toContain("configure_code_pulse_window_corners(&window);");
+    expect(source.slice(cornersCall)).toContain(
+      "remove_window_subscribers(project_id, &close_label)",
     );
-    const nonMacBlock = builderBlock.slice(
-      builderBlock.indexOf('#[cfg(not(target_os = "macos"))]'),
-    );
-    expect(macBlock).toContain(".decorations(true)");
-    expect(macBlock).toContain(".title_bar_style(tauri::TitleBarStyle::Overlay)");
-    expect(macBlock).toContain(".hidden_title(true)");
-    expect(macBlock).toContain(".traffic_light_position(");
-    expect(nonMacBlock).toContain(".decorations(false)");
   });
 });
