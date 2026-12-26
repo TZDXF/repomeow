@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use crate::commands::open;
 use crate::time_util::now_ts;
 
+use super::super::assets::deployment_io::{atomic_write, read_tree, safe_path, SkillTree};
 use super::errors::{codes, RlError, RlResult};
 use super::frontmatter as fm;
 use super::git;
@@ -368,6 +369,57 @@ pub(super) fn skill_create(
     group_ids: Vec<String>,
     body: Option<String>,
 ) -> RlResult<Skill> {
+    create_with_files(
+        lib,
+        name,
+        description,
+        group_ids,
+        body.as_deref(),
+        &SkillTree::new(),
+        |_| Ok(()),
+    )
+}
+
+/// 项目与全局认领共用。即使同名也先检查全部附件和库副本，不能把旧版留下的残缺副本当作成功。
+pub(in crate::commands::ai) fn import_skill(
+    lib: &Library,
+    name: &str,
+    description: Option<String>,
+    body: &str,
+    tree: &SkillTree,
+    register: impl FnOnce(&Skill) -> RlResult<()>,
+) -> RlResult<(Skill, bool)> {
+    lib.ensure()?;
+    let data: SkillLibrary = lib.read_plain_json(FILE_SKILLS)?;
+    if let Some(skill) = data.skills.into_iter().find(|s| s.name == name.trim()) {
+        let body_path = lib.body_path(&skill.directory)?;
+        let dir = body_path.parent().expect("skill body has parent");
+        for rel in tree.keys() {
+            safe_path(dir, rel)?;
+        }
+        let existing = read_tree(dir)?;
+        if let Some(missing) = tree.keys().find(|rel| !existing.contains_key(*rel)) {
+            return Err(RlError::coded(
+                codes::GLOBAL_IMPORT_CONFLICT,
+                format!("{name}/{missing}"),
+            ));
+        }
+        register(&skill)?;
+        return Ok((skill, true));
+    }
+    create_with_files(lib, name, description, vec![], Some(body), tree, register)
+        .map(|skill| (skill, false))
+}
+
+fn create_with_files(
+    lib: &Library,
+    name: &str,
+    description: Option<String>,
+    group_ids: Vec<String>,
+    body: Option<&str>,
+    tree: &SkillTree,
+    register: impl FnOnce(&Skill) -> RlResult<()>,
+) -> RlResult<Skill> {
     lib.ensure()?;
     let name = name.trim();
     if name.is_empty() {
@@ -401,20 +453,29 @@ pub(super) fn skill_create(
     };
     // SKILL.md frontmatter 为 name/description 事实源:
     // 无正文时生成最小 frontmatter;有正文但无 frontmatter 时前置;自带则原样保留
-    match body {
-        Some(body) if !fm::starts_with_frontmatter(&body) => {
-            let content = format!("{}{}", fm::build(&skill.name, &skill.description), body);
-            lib.write_body(&skill.directory, &content)?;
-        }
-        Some(body) => lib.write_body(&skill.directory, &body)?,
-        None => {
-            let content = fm::build(&skill.name, &skill.description);
-            lib.write_body(&skill.directory, &content)?;
-        }
-    }
+    let body = body.unwrap_or_default();
+    let content;
+    let body = if fm::starts_with_frontmatter(body) {
+        body
+    } else {
+        content = format!("{}{}", fm::build(&skill.name, &skill.description), body);
+        &content
+    };
+    let index = safe_path(lib.root(), FILE_SKILLS)?;
+    let original = fs::read(&index)?;
+    lib.publish_skill(&skill.directory, body, tree)?;
     data.skills.push(skill.clone());
-    lib.write_plain_json(FILE_SKILLS, &data)?;
-    git::auto_commit(lib, &format!("新增技能:{name}"))?;
+    if let Err(error) = lib.write_plain_json(FILE_SKILLS, &data) {
+        lib.remove_skill_dir(&skill.directory)?;
+        return Err(error);
+    }
+    if let Err(error) =
+        register(&skill).and_then(|()| git::auto_commit(lib, &format!("新增技能:{name}")))
+    {
+        atomic_write(&index, &original)?;
+        lib.remove_skill_dir(&skill.directory)?;
+        return Err(error);
+    }
     Ok(skill)
 }
 
@@ -473,6 +534,7 @@ pub(super) fn skill_import_marketplace(
         .iter()
         .map(|file| (file.path.clone(), file.contents.clone()))
         .collect();
+    lib.vacant_skill_dir(&skill.directory)?;
     lib.write_skill_files(&skill.directory, &files)?;
     lib.write_skill_bytes(&skill.directory, &download.binary_files)?;
     data.skills.push(skill.clone());

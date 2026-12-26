@@ -158,6 +158,10 @@ export default {
       "Invalid import source: pick a valid folder or zip archive",
     resource_library_skill_import_empty:
       "No skill folders with SKILL.md were found in the import source",
+    resource_library_global_link_read_only:
+      "Linked configurations are read-only. Stop managing the resource to keep the original configuration.",
+    resource_library_global_overwrite_required:
+      "Confirm whether to overwrite configurations for other agents.",
     resource_library_global_import_conflict: "Cannot add to management: {context}",
     resource_library_global_import_stale:
       "Resources changed in another view. Refresh and try again",
@@ -2877,7 +2881,7 @@ export default {
         delete: "Delete",
         deleted: "Skill deleted.",
         deleteConfirm:
-          'Delete skill "{name}"? Its folder and global agent configurations will be removed; project deployments are kept.',
+          'Delete skill "{name}"? Its folder and the global deployments below will be removed. Linked resources will be detached. Project deployments will be kept.',
         groups: {
           title: "Skill groups",
           description:
@@ -2992,7 +2996,7 @@ export default {
         empty: 'No MCP servers yet. Click "New server" to add one.',
         deleted: "MCP server deleted.",
         deleteConfirm:
-          'Delete MCP server "{name}"? Its global agent configurations will also be disabled; project deployments are kept.',
+          'Delete MCP server "{name}"? The global configurations below will be removed. Linked resources will be detached. Project deployments will be kept.',
         transports: {
           stdio: "stdio",
           http: "HTTP",
@@ -3063,8 +3067,13 @@ export default {
         resourceCount: "Skills {skills} · MCP {mcp}",
         empty: "No resources added",
         removeLocal:
-          "Remove “{name}” from {agent}? This permanently deletes the local skill directory or MCP entry, including local changes. For linked skills, only the link is removed.",
+          "Remove “{name}” from {agent}? This permanently deletes the local skill directory or MCP entry, including local changes.",
         linked: "Symbolic link or reparse point",
+        readOnly: "Read-only link",
+        detach: "Stop managing",
+        detachHint:
+          "Keep the link and external configuration. The resource will still appear in the local list.",
+        detached: "Stopped managing {name} for {agent}. The original configuration was kept.",
         remove: "Remove from this agent",
         addToManagement: "Add to Management",
         addToManagementHint:
@@ -3098,8 +3107,13 @@ export default {
         failed: "Failed to sync {name} to {agent}: {error}",
         repairTitle: "Overwrite global configuration",
         repairDescription:
-          "{name} was changed locally in {agent} or has an update. Continue to overwrite only this resource with the current library version. Other agents are unaffected.",
+          "{name} was changed locally in {agent} or has an update. Continue to overwrite only this resource with the current library version. You’ll be asked separately before overwriting other agents’ configurations.",
         repairConfirm: "Overwrite from library",
+        overwriteTitle: "Overwrite other agents’ configurations too?",
+        overwriteDescription:
+          "These agents have versions of {name} that differ from the library. You can apply the change to {agent} only, or also replace the configurations below with the library version.",
+        currentOnly: "Current agent only",
+        overwriteOthers: "Overwrite listed configurations",
         removeFailed:
           "Cannot delete {name}: resolve locally modified global configurations first. {error}",
       },

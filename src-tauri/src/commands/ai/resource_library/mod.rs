@@ -56,25 +56,11 @@ fn spawn_err(e: tokio::task::JoinError) -> RlError {
     RlError::App(AppError::coded(ErrorCode::GitTaskFailed, e.to_string()))
 }
 
-/// 供项目 AI 资产域「一键导入」复用:在库内创建技能(仅 SKILL.md 正文,
-/// 其余文件由调用方写入 skills/<directory>/)。
-pub(crate) fn import_skill(
-    lib: &Library,
-    name: &str,
-    description: Option<String>,
-    body: String,
-) -> RlResult<models::Skill> {
-    ops::skill_create(lib, name, description, vec![], Some(body))
-}
+pub(super) use ops::import_skill;
 
 /// 供项目 AI 资产域「一键导入」复用:在库内创建 MCP 服务器。
 pub(crate) fn import_mcp(lib: &Library, def: &McpServerInput) -> RlResult<models::McpServer> {
     ops::mcp_create(lib, def)
-}
-
-/// 供全局 Agent 本机资源「添加到管理」在补齐技能附加文件后提交库快照。
-pub(crate) fn commit_library_changes(lib: &Library, message: &str) -> RlResult<()> {
-    git::auto_commit(lib, message).map(|_| ())
 }
 
 async fn blocking<T, F>(f: F) -> RlResult<T>

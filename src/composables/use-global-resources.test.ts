@@ -124,13 +124,14 @@ describe("useGlobalResources batch add", () => {
       kind: "mcp",
       resourceId: local.resourceId,
       agentIds: [],
+      targetAgentId: "claude",
       expectedRevision: "rev-1",
       forceAgentId: "claude",
     });
     expect(mocks.toastSuccess).toHaveBeenCalledWith("settings.resources.global.disabled");
   });
 
-  it("普通 toggle 不开启保留语义，保持全量期望集合行为", async () => {
+  it("普通 toggle 只传操作目标，不把其他 Agent 混入写入列表", async () => {
     mocks.list.mockResolvedValue(snapshot([deployment("r1", "claude")]));
     const global = useGlobalResources("mcp");
     await global.load();
@@ -140,7 +141,104 @@ describe("useGlobalResources batch add", () => {
     expect(mocks.assign).toHaveBeenCalledWith({
       kind: "mcp",
       resourceId: "r1",
-      agentIds: ["claude", "codex"],
+      agentIds: ["codex"],
+      targetAgentId: "codex",
+      expectedRevision: "rev-1",
+    });
+  });
+
+  it.each([false, true, null])("覆盖提示只授权列出的 Agent，关闭时取消操作 %s", async (choice) => {
+    const peer = { ...deployment("r1", "codex"), status: "update" as const };
+    mocks.list.mockResolvedValue(snapshot([deployment("r1", "claude"), peer]));
+    mocks.assign.mockResolvedValueOnce({
+      applied: 0,
+      failures: [
+        { ...peer, code: "resource_library_global_overwrite_required", message: "opaque" },
+      ],
+    });
+    const global = useGlobalResources("mcp");
+    await global.load();
+    const action = global.toggle("r1", "Docs", claude);
+    await Promise.resolve();
+    expect(mocks.assign).toHaveBeenCalledOnce();
+    const request = {
+      kind: "mcp",
+      resourceId: "r1",
+      agentIds: [],
+      targetAgentId: "claude",
+      expectedRevision: "rev-1",
+    };
+    expect(mocks.assign).toHaveBeenCalledWith(request);
+    expect(global.pendingOverwrite.value?.peers).toEqual([
+      { id: "codex", name: "Codex", path: peer.path },
+    ]);
+    global.pendingOverwrite.value!.decide(choice);
+    await action;
+    if (choice === null) {
+      expect(mocks.assign).toHaveBeenCalledOnce();
+      expect(mocks.toastSuccess).not.toHaveBeenCalled();
+    } else {
+      expect(mocks.assign).toHaveBeenNthCalledWith(2, {
+        ...request,
+        overwriteAgentIds: choice ? ["codex"] : [],
+      });
+    }
+    expect(global.pendingOverwrite.value).toBeNull();
+    expect(global.busy.value).toBeNull();
+  });
+
+  it("只读认领仅解除管理，即使传入修复意图也不请求覆盖", async () => {
+    const linked = { ...deployment("r1", "claude"), linked: true, status: "update" as const };
+    mocks.list.mockResolvedValue(snapshot([linked]));
+    const global = useGlobalResources("mcp");
+    await global.load();
+    await global.toggle("r1", "Docs", claude, true);
+    expect(mocks.assign).toHaveBeenCalledWith({
+      kind: "mcp",
+      resourceId: "r1",
+      targetAgentId: "claude",
+      agentIds: [],
+      expectedRevision: "rev-1",
+    });
+    expect(mocks.toastSuccess).toHaveBeenCalledWith("settings.resources.agents.detached");
+  });
+
+  it("修复只强制写当前 Agent，确认期间保留原 revision", async () => {
+    const peer = { ...deployment("r1", "codex"), status: "update" as const };
+    mocks.list.mockResolvedValue(snapshot([deployment("r1", "claude"), peer]));
+    mocks.assign.mockResolvedValueOnce({
+      applied: 0,
+      failures: [{ ...peer, code: "resource_library_global_overwrite_required", message: "" }],
+    });
+    const global = useGlobalResources("mcp");
+    await global.load();
+    const action = global.toggle("r1", "Docs", claude, true);
+    await Promise.resolve();
+    mocks.list.mockResolvedValue(snapshot([], "rev-2"));
+    await global.load();
+    global.pendingOverwrite.value!.decide(false);
+    await action;
+    expect(mocks.assign).toHaveBeenNthCalledWith(2, {
+      kind: "mcp",
+      resourceId: "r1",
+      targetAgentId: "claude",
+      forceAgentId: "claude",
+      agentIds: ["claude"],
+      overwriteAgentIds: [],
+      expectedRevision: "rev-1",
+    });
+  });
+
+  it("全局删除显式列出移除范围，不同步任何 Agent", async () => {
+    mocks.list.mockResolvedValue(snapshot([deployment("r1", "claude"), deployment("r2", "codex")]));
+    const global = useGlobalResources("mcp");
+    await global.load();
+    await global.remove("r1", "Docs");
+    expect(mocks.assign).toHaveBeenCalledWith({
+      kind: "mcp",
+      resourceId: "r1",
+      agentIds: [],
+      removeAgentIds: ["claude"],
       expectedRevision: "rev-1",
     });
   });

@@ -141,6 +141,8 @@ export default {
       "更新检查请求过于频繁（GitHub 匿名限额 60 次/小时），请稍后再试",
     resource_library_import_source_invalid: "导入来源无效:请选择有效的文件夹或 zip 压缩包",
     resource_library_skill_import_empty: "导入来源中没有找到包含 SKILL.md 的技能目录",
+    resource_library_global_link_read_only: "链接配置为只读，无法覆盖。可以解除管理并保留原配置。",
+    resource_library_global_overwrite_required: "请先确认是否覆盖其他智能体的配置。",
     resource_library_global_import_conflict: "无法添加到管理:{context}",
     resource_library_global_import_stale: "资源状态已变化，请刷新后重试",
     resource_library_archive_invalid: "压缩包不是有效的 zip 文件或已损坏",
@@ -2734,7 +2736,7 @@ export default {
         delete: "删除",
         deleted: "技能已删除",
         deleteConfirm:
-          "确定删除技能「{name}」吗?技能目录与全局智能体配置将一并删除;项目内已部署的配置保留。",
+          "确定删除技能「{name}」吗?将删除库内目录和下列全局部署。链接只解除管理，项目内的配置保留。",
         groups: {
           title: "技能分组",
           description: "创建、重命名、删除分组并调整顺序,可选填描述;技能可归属多个分组",
@@ -2844,7 +2846,7 @@ export default {
         empty: "还没有 MCP 服务器,点击「新建服务器」添加",
         deleted: "MCP 服务器已删除",
         deleteConfirm:
-          "确定删除 MCP 服务器「{name}」吗?对应的全局智能体配置也会一并停用;项目内已部署的配置保留。",
+          "确定删除 MCP 服务器「{name}」吗?将移除下列全局配置。链接只解除管理，项目内的配置保留。",
         transports: {
           stdio: "stdio",
           http: "HTTP",
@@ -2912,8 +2914,12 @@ export default {
         resourceCount: "Skills {skills} · MCP {mcp}",
         empty: "尚未添加资源",
         removeLocal:
-          "确定从 {agent} 移除「{name}」？将删除本机的技能目录或 MCP 配置项，包括本地修改。技能目录为链接时仅移除链接。此操作无法撤销。",
+          "确定从 {agent} 移除「{name}」？将删除本机的技能目录或 MCP 配置项，包括本地修改。此操作无法撤销。",
         linked: "符号链接或重解析点",
+        readOnly: "只读链接",
+        detach: "解除管理",
+        detachHint: "保留链接和外部配置，解除后仍可在本机资源中查看。",
+        detached: "已解除对 {agent} 中「{name}」的管理，原配置已保留。",
         remove: "从此智能体移除",
         addToManagement: "添加到管理",
         addToManagementHint:
@@ -2944,8 +2950,13 @@ export default {
         failed: "同步「{name}」到 {agent} 失败:{error}",
         repairTitle: "覆盖全局配置",
         repairDescription:
-          "「{name}」在 {agent} 中存在手动修改或版本更新。继续将以资源库当前版本覆盖对应内容,该操作不会影响其他智能体。",
+          "「{name}」在 {agent} 中存在手动修改或版本更新。继续将以资源库当前版本覆盖对应内容,如需同步其他智能体，将另行确认。",
         repairConfirm: "以资源库为准覆盖",
+        overwriteTitle: "是否同时覆盖其他智能体的配置？",
+        overwriteDescription:
+          "以下智能体中的「{name}」与资源库内容不同。仅处理 {agent} 会保留这些配置。选择覆盖会用资源库版本替换下列配置。",
+        currentOnly: "仅处理当前智能体",
+        overwriteOthers: "覆盖所列智能体配置",
         removeFailed: "无法删除「{name}」:请先处理有手工修改的全局配置。{error}",
       },
       backup: {

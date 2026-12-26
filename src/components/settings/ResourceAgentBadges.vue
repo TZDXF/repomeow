@@ -46,7 +46,7 @@ const props = defineProps<{
           ? 'border-primary/30 bg-primary/5 text-primary'
           : 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400'
       "
-      :title="`${agent.name} · ${t(`projectAi.states.${deployment.status}`)}`"
+      :title="`${agent.name} · ${deployment.linked ? t('settings.resources.agents.readOnly') : t(`projectAi.states.${deployment.status}`)}`"
     >
       <Icon v-if="agentBrandIcon(agent.id)" :icon="agentBrandIcon(agent.id)!" class="size-3" />
       <Bot v-else class="size-3" />

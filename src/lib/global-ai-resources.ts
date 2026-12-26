@@ -25,7 +25,14 @@ export interface GlobalResourceSnapshot {
 }
 export interface GlobalAssignResult {
   applied: number;
-  failures: { agentId: string; code: string; message: string }[];
+  failures: {
+    agentId: string;
+    resourceId: string;
+    name: string;
+    path: string;
+    code: string;
+    message: string;
+  }[];
 }
 export interface GlobalImportOutcome {
   resourceId: string;
@@ -39,7 +46,13 @@ export const assignGlobalResource = (input: {
   resourceId: string;
   agentIds: string[];
   expectedRevision: string;
+  /** 单项操作只允许 agentIds 为 [targetAgentId]（写入）或 []（移除）。 */
+  targetAgentId?: string;
   forceAgentId?: string;
+  /** 省略时先检查跨 Agent 冲突，[] 明确保留其他部署。 */
+  overwriteAgentIds?: string[];
+  /** 删除库条目时用户明确确认撤销的全部 Agent。 */
+  removeAgentIds?: string[];
   /** 仅新增未部署的 Agent，跳过并保留所有已有部署（不更新也不移除）。 */
   preserveExisting?: boolean;
 }) => cmd<GlobalAssignResult>("global_ai_assign", input);

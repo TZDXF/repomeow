@@ -1,4 +1,4 @@
-import { onBeforeUnmount, ref } from "vue";
+import { onBeforeUnmount, ref, shallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import type { ProjectResourceKind } from "@/lib/project-ai-resources";
@@ -19,10 +19,34 @@ function errorText(error: unknown): string {
 export function useGlobalResources(kind: ProjectResourceKind) {
   const { t } = useI18n(),
     snapshot = ref<GlobalResourceSnapshot | null>(null),
+    pendingOverwrite = shallowRef<{
+      resourceName: string;
+      agentName: string;
+      peers: { id: string; name: string; path: string }[];
+      decide: (overwrite: boolean | null) => void;
+    } | null>(null),
     loading = ref(false),
     busy = ref<string | null>(null);
   let sequence = 0;
-  onBeforeUnmount(() => sequence++);
+  let disposed = false;
+  onBeforeUnmount(() => {
+    disposed = true;
+    sequence++;
+    pendingOverwrite.value?.decide(null);
+  });
+  function agentName(id: string) {
+    return snapshot.value?.targets.find((target) => target.id === id)?.name ?? id;
+  }
+  function removalSummary(resourceId?: string) {
+    const deployments =
+      snapshot.value?.deployments.filter((d) => d.resourceId === resourceId) ?? [];
+    return deployments.map((d) => {
+      const label = d.linked
+        ? t("settings.resources.agents.detach")
+        : t("settings.resources.agents.remove");
+      return `${agentName(d.agentId)} · ${label}`;
+    });
+  }
   async function load() {
     const seq = ++sequence;
     loading.value = true;
@@ -53,34 +77,63 @@ export function useGlobalResources(kind: ProjectResourceKind) {
     const key = `${resourceId}:${agent.id}`;
     busy.value = key;
     try {
-      const current = snapshot.value.deployments.filter(
-        (item) => item.resourceId === resourceId && item.agentId !== agent.id,
-      );
       const existing = snapshot.value.deployments.find(
         (item) => item.resourceId === resourceId && item.agentId === agent.id,
       );
-      const repair = force && !existing?.local;
-      const result = await assignGlobalResource({
+      const repair = force && !existing?.local && !existing?.linked;
+      const request = {
         kind,
         resourceId,
-        agentIds: [
-          ...current.map((item) => item.agentId),
-          ...(!existing || repair ? [agent.id] : []),
-        ],
+        targetAgentId: agent.id,
+        agentIds: !existing || repair ? [agent.id] : [],
         expectedRevision: snapshot.value.revision,
-        ...(force ? { forceAgentId: agent.id } : {}),
-      });
+        ...(force && !existing?.linked ? { forceAgentId: agent.id } : {}),
+      };
+      let result = await assignGlobalResource(request);
+      if (disposed) {
+        return;
+      }
+      const peers = result.failures
+        .filter(
+          (failure) =>
+            failure.code === "resource_library_global_overwrite_required" &&
+            failure.resourceId === resourceId &&
+            failure.agentId !== agent.id,
+        )
+        .map((failure) => ({
+          id: failure.agentId,
+          name: agentName(failure.agentId),
+          path: failure.path,
+        }));
+      if (peers.length && peers.length === result.failures.length && !result.applied) {
+        const choice = await new Promise<boolean | null>((decide) => {
+          pendingOverwrite.value = { resourceName, agentName: agent.name, peers, decide };
+        });
+        pendingOverwrite.value = null;
+        if (choice === null || disposed) {
+          return;
+        }
+        result = await assignGlobalResource({
+          ...request,
+          overwriteAgentIds: choice ? peers.map((item) => item.id) : [],
+        });
+      }
       if (result.failures.length) {
         toast.error(
           t("settings.resources.global.failed", {
             name: resourceName,
-            agent: agent.name,
-            error: result.failures[0].message,
+            agent: agentName(result.failures[0].agentId),
+            error:
+              result.failures[0].code === "resource_library_global_link_read_only"
+                ? t("errors.resource_library_global_link_read_only")
+                : result.failures[0].message,
           }),
         );
       } else {
         let messageKey = "settings.resources.global.enabled";
-        if (repair && existing) {
+        if (existing?.linked) {
+          messageKey = "settings.resources.agents.detached";
+        } else if (repair && existing) {
           messageKey = "settings.resources.global.synchronized";
         } else if (existing) {
           messageKey = "settings.resources.global.disabled";
@@ -91,7 +144,9 @@ export function useGlobalResources(kind: ProjectResourceKind) {
       toast.error(errorText(error));
     } finally {
       busy.value = null;
-      await load();
+      if (!disposed) {
+        await load();
+      }
     }
   }
   /** 将 Agent 本地已存在的资源导入资源库并认领为托管配置;原文件/配置由后端保留。 */
@@ -240,6 +295,9 @@ export function useGlobalResources(kind: ProjectResourceKind) {
         kind,
         resourceId,
         agentIds: [],
+        removeAgentIds: snapshot.value.deployments
+          .filter((item) => item.resourceId === resourceId)
+          .map((item) => item.agentId),
         expectedRevision: snapshot.value.revision,
       });
       if (result.failures.length) {
@@ -260,5 +318,17 @@ export function useGlobalResources(kind: ProjectResourceKind) {
       await load();
     }
   }
-  return { snapshot, loading, busy, load, importLocal, add, addToAgent, toggle, remove };
+  return {
+    snapshot,
+    loading,
+    busy,
+    pendingOverwrite,
+    removalSummary,
+    load,
+    importLocal,
+    add,
+    addToAgent,
+    toggle,
+    remove,
+  };
 }

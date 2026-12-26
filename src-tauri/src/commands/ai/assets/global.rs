@@ -142,6 +142,12 @@ struct GlobalDeployment {
     name: String,
     path: String,
     fingerprint: String,
+    /// 认领的技能保留原目录。旧清单没有此字段，另按名称和文件系统身份保护。
+    #[serde(default)]
+    pinned: Option<bool>,
+    /// 即使认领后链接被替换或失效，也不能把外部配置当普通部署写回。
+    #[serde(default)]
+    read_only: bool,
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -157,6 +163,14 @@ pub struct GlobalDeploymentStatus {
     linked: bool,
 }
 impl GlobalDeployment {
+    fn keeps_path(&self, name: &str) -> bool {
+        self.kind == "skills" && self.pinned.unwrap_or(self.name == name)
+    }
+
+    fn linked(&self, root: &Path) -> bool {
+        self.read_only || path_has_link(root, &self.path)
+    }
+
     fn local(&self) -> bool {
         self.resource_id.starts_with("local:")
     }
@@ -177,6 +191,9 @@ pub struct GlobalResourceSnapshot {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GlobalResourceFailure {
+    resource_id: String,
+    name: String,
+    path: String,
     agent_id: String,
     code: String,
     message: String,
@@ -308,6 +325,9 @@ fn source_deployment(
 }
 /// 路径任意分量(技能目录本身或 skills 父目录)是否为符号链接。
 fn path_has_link(root: &Path, relative: &str) -> bool {
+    if fs::symlink_metadata(root).is_ok_and(|meta| super::deployment_io::is_link(&meta)) {
+        return true;
+    }
     let mut current = root.to_path_buf();
     for component in Path::new(relative).components() {
         let std::path::Component::Normal(part) = component else {
@@ -362,7 +382,7 @@ fn current_hash(root: &Path, entry: &GlobalDeployment) -> RlResult<Option<String
             return Ok(None);
         }
         let tree = read_tree(&path)?;
-        if entry.local() && !tree.contains_key("SKILL.md") {
+        if !tree.contains_key("SKILL.md") {
             return Err(problem("SKILL.md missing"));
         }
         Ok(Some(tree_hash(&tree)))
@@ -373,6 +393,25 @@ fn current_hash(root: &Path, entry: &GlobalDeployment) -> RlResult<Option<String
             .map(json_hash))
     }
 }
+fn same_skill_dir(root: &Path, old: &str, new: &str) -> RlResult<bool> {
+    let old = safe_path(root, old)?;
+    let new = safe_path(root, new)?;
+    if !old.try_exists()? || !new.try_exists()? {
+        return Ok(false);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let a = fs::metadata(old)?;
+        let b = fs::metadata(new)?;
+        Ok((a.dev(), a.ino()) == (b.dev(), b.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(fs::canonicalize(old)? == fs::canonicalize(new)?)
+    }
+}
+
 fn status(library: &Library, root: &Path, entry: &GlobalDeployment) -> String {
     match current_hash(root, entry) {
         Err(_) => "conflict",
@@ -387,7 +426,12 @@ fn status(library: &Library, root: &Path, entry: &GlobalDeployment) -> String {
         ) {
             Ok(None) => "sourceMissing",
             Ok(Some((name, path, hash)))
-                if name == entry.name && path == entry.path && hash == entry.fingerprint =>
+                if name == entry.name
+                    && (entry.keeps_path(&name)
+                        || path == entry.path
+                        || (entry.kind == "skills"
+                            && same_skill_dir(root, &entry.path, &path).unwrap_or(false)))
+                    && hash == entry.fingerprint =>
             {
                 "configured"
             }
@@ -404,13 +448,14 @@ fn snapshot(library: &Library, root: &Path, kind: &str) -> RlResult<GlobalResour
     let path = state_path(library);
     let mut state = read_state(&path, root)?;
     let before = state.deployments.len();
-    enlist_existing(root, &mut state, kind);
+    let linked_locals = enlist_existing(root, &mut state, kind);
     if state.deployments.len() != before {
         save_state(&path, &state)?;
     }
     let deployments = state
         .deployments
         .iter()
+        .chain(&linked_locals)
         .filter(|entry| entry.kind == kind)
         .map(|entry| GlobalDeploymentStatus {
             kind: entry.kind.clone(),
@@ -421,8 +466,7 @@ fn snapshot(library: &Library, root: &Path, kind: &str) -> RlResult<GlobalResour
             fingerprint: entry.fingerprint.clone(),
             status: status(library, root, entry),
             local: entry.local(),
-            linked: fs::symlink_metadata(root.join(&entry.path))
-                .is_ok_and(|meta| super::deployment_io::is_link(&meta)),
+            linked: entry.linked(root),
         })
         .collect();
     let targets = TARGETS
@@ -447,7 +491,9 @@ fn snapshot(library: &Library, root: &Path, kind: &str) -> RlResult<GlobalResour
 }
 
 /// 以 Agent、路径和 MCP 键确定归属。本机资源只登记指纹，避免将配置或密钥同步到资源库。
-fn enlist_existing(root: &Path, state: &mut GlobalState, kind: &str) {
+fn enlist_existing(root: &Path, state: &mut GlobalState, kind: &str) -> Vec<GlobalDeployment> {
+    // 链接仅在快照中展示为可认领的本机资源，解除管理后刷新也不重新写入清单。
+    let mut linked_locals = Vec::new();
     for target in TARGETS {
         let mut enlist = |name: String, path: String| {
             if (kind == "mcp" && name.is_empty())
@@ -473,12 +519,18 @@ fn enlist_existing(root: &Path, state: &mut GlobalState, kind: &str) {
                 name,
                 path,
                 fingerprint: String::new(),
+                pinned: Some(false),
+                read_only: false,
             };
             // 无法安全读取的配置也登记，状态显示冲突，禁止写入。
             if let Ok(Some(hash)) = current_hash(root, &entry) {
                 entry.fingerprint = hash;
             }
-            state.deployments.push(entry);
+            if entry.linked(root) {
+                linked_locals.push(entry);
+            } else {
+                state.deployments.push(entry);
+            }
         };
         if kind == "skills" {
             for skill in super::scan_skill_dirs(root, &[target.skill_path]) {
@@ -490,6 +542,7 @@ fn enlist_existing(root: &Path, state: &mut GlobalState, kind: &str) {
             }
         }
     }
+    linked_locals
 }
 
 #[tauri::command]
@@ -554,12 +607,18 @@ fn import_local(
         return Err(import_problem(kind));
     }
     let target = target(agent)?;
-    let index = state
-        .deployments
-        .iter()
-        .position(|e| e.kind == kind && e.agent_id == agent && e.resource_id == id)
-        .ok_or_else(|| import_problem(format!("{agent}: local record {id} not found")))?;
-    let local = state.deployments[index].clone();
+    let matches =
+        |e: &GlobalDeployment| e.kind == kind && e.agent_id == agent && e.resource_id == id;
+    let index = state.deployments.iter().position(matches);
+    let local = if let Some(i) = index {
+        state.deployments[i].clone()
+    } else {
+        // 未认领链接不持久化。仅接受重新扫描仍属于该 Agent 的同一项。
+        enlist_existing(root, &mut state.clone(), kind)
+            .into_iter()
+            .find(matches)
+            .ok_or_else(|| import_problem(format!("{agent}: local record {id} not found")))?
+    };
     if !local.local() || (kind == "mcp" && target.mcp.is_none()) {
         return Err(import_problem(format!(
             "{} [{}] is already managed",
@@ -600,49 +659,48 @@ fn import_local(
         let collision_id = existing.as_ref().map(|s| s.id.as_str());
         ensure_no_peer_collision(state, kind, agent, id, collision_id, &local)?;
 
-        let (skill, existed) = if let Some(skill) = existing {
-            (skill, true)
-        } else {
-            let skill = crate::commands::ai::resource_library::import_skill(
-                library,
-                &name,
-                description,
-                body.to_string(),
-            )
-            .map_err(|e| import_problem(format!("{}: {}", name, error_reason(&e))))?;
-            let dest = safe_path(library.root(), &format!("{DIR_SKILLS}/{}", skill.directory))?;
-            let mut extra_written = false;
-            for (rel, file) in &tree {
-                if rel == "SKILL.md" {
-                    continue;
-                }
-                let dest_file = safe_path(&dest, rel)?;
-                atomic_write(&dest_file, &file.bytes)?;
-                fs::set_permissions(&dest_file, file.permissions.clone())?;
-                extra_written = true;
-            }
-            if extra_written {
-                crate::commands::ai::resource_library::commit_library_changes(
-                    library,
-                    &format!("导入技能附加文件:{}", skill.name),
-                )?;
-            }
-            (skill, false)
-        };
-        let fingerprint = tree_hash(&tree);
-        commit_adopted_local(
-            path,
-            state,
-            index,
-            GlobalDeployment {
-                kind: kind.into(),
-                agent_id: agent.into(),
-                resource_id: skill.id.clone(),
-                name: skill.name,
-                path: local.path,
-                fingerprint,
+        let mut next = None;
+        let result = crate::commands::ai::resource_library::import_skill(
+            library,
+            &name,
+            description,
+            body,
+            &tree,
+            |skill| {
+                let adopted = adopted_state(
+                    state,
+                    index,
+                    GlobalDeployment {
+                        kind: kind.into(),
+                        agent_id: agent.into(),
+                        resource_id: skill.id.clone(),
+                        name: skill.name.clone(),
+                        pinned: Some(true),
+                        read_only: local.linked(root),
+                        path: local.path,
+                        fingerprint: tree_hash(&tree),
+                    },
+                );
+                save_state(path, &adopted)?;
+                next = Some(adopted);
+                Ok(())
             },
-        )?;
+        );
+        let (skill, existed) = match result {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // 清单写完后若快照提交失败，库侧已回滚，此处同步恢复原登记。
+                if next.is_some() {
+                    save_state(path, state)?;
+                }
+                return Err(import_problem(format!(
+                    "{}: {}",
+                    name,
+                    error_reason(&error)
+                )));
+            }
+        };
+        *state = next.expect("successful skill import saved its deployment");
         return Ok(GlobalImportOutcome {
             resource_id: skill.id,
             existed,
@@ -699,19 +757,22 @@ fn import_local(
     };
     // MCP 的 current_hash 按配置键名定位,必须保留本地实际键名(local.name)。
     let fingerprint = json_hash(&value);
-    commit_adopted_local(
-        path,
+    let next = adopted_state(
         state,
         index,
         GlobalDeployment {
             kind: kind.into(),
             agent_id: agent.into(),
             resource_id: server.id.clone(),
+            pinned: Some(false),
+            read_only: local.linked(root),
             name: local.name,
             path: local.path,
             fingerprint,
         },
-    )?;
+    );
+    save_state(path, &next)?;
+    *state = next;
     Ok(GlobalImportOutcome {
         resource_id: server.id,
         existed,
@@ -742,17 +803,18 @@ fn ensure_no_peer_collision(
     Ok(())
 }
 
-fn commit_adopted_local(
-    path: &Path,
-    state: &mut GlobalState,
-    index: usize,
+fn adopted_state(
+    state: &GlobalState,
+    index: Option<usize>,
     entry: GlobalDeployment,
-) -> RlResult<()> {
+) -> GlobalState {
     let mut next = state.clone();
-    next.deployments[index] = entry;
-    save_state(path, &next)?;
-    *state = next;
-    Ok(())
+    if let Some(index) = index {
+        next.deployments[index] = entry;
+    } else {
+        next.deployments.push(entry);
+    }
+    next
 }
 
 #[tauri::command]
@@ -824,6 +886,18 @@ fn apply_one(
         .iter()
         .find(|e| e.kind == kind && e.agent_id == agent && e.resource_id == id)
         .cloned();
+    // 包括父目录中的重解析点。解除管理无需解析目标，也不会 unlink 共享目录中的叶链接。
+    if existing.as_ref().is_some_and(|old| old.linked(root)) {
+        if selected {
+            return Err(RlError::coded(codes::GLOBAL_LINK_READ_ONLY, agent));
+        }
+        let mut next = state.clone();
+        next.deployments
+            .retain(|e| !(e.kind == kind && e.agent_id == agent && e.resource_id == id));
+        save_state(path, &next)?;
+        *state = next;
+        return Ok(true);
+    }
     let (name, resource_path, desired) = if selected {
         let missing = || {
             missing_source(
@@ -848,12 +922,21 @@ fn apply_one(
         kind: kind.to_string(),
         agent_id: agent.to_string(),
         resource_id: id.to_string(),
+        pinned: Some(existing.as_ref().is_some_and(|old| old.keeps_path(&name))),
         name,
         path: resource_path,
+        read_only: false,
         fingerprint: String::new(),
     };
     // 读取旧位置判断本地修改与并发变更；目标位置单独校验，避免迁移时覆盖外部配置。
     let old_location = existing.clone().unwrap_or_else(|| entry.clone());
+    if kind == "skills"
+        && old_location.path != entry.path
+        && (old_location.keeps_path(&entry.name)
+            || same_skill_dir(root, &old_location.path, &entry.path)?)
+    {
+        entry.path.clone_from(&old_location.path);
+    }
     let placement_changed = if kind == "skills" {
         old_location.path != entry.path
     } else {
@@ -882,11 +965,13 @@ fn apply_one(
     } else {
         current.clone()
     };
-    if !force
-        && (current
-            .as_ref()
-            .is_some_and(|hash| existing.as_ref().is_none_or(|old| old.fingerprint != *hash))
-            || (placement_changed && destination_current.is_some()))
+    // force 只能覆盖本次明确选中的已有对象，不能认领新位置或覆盖其他配置键。
+    if (placement_changed && destination_current.is_some())
+        || current.as_ref().is_some_and(|hash| {
+            existing
+                .as_ref()
+                .is_none_or(|old| !force && old.fingerprint != *hash)
+        })
     {
         return Err(problem("unmanaged or locally modified global resource"));
     }
@@ -912,18 +997,7 @@ fn apply_one(
         if placement_changed && current_hash(root, &entry)? != destination_current {
             return Err(problem("global configuration changed during apply"));
         }
-        if !selected
-            && kind == "skills"
-            && fs::symlink_metadata(root.join(&old_location.path))
-                .is_ok_and(|meta| super::deployment_io::is_link(&meta))
-        {
-            // 只解除技能目录链接，绝不递归删除链接目标。
-            let link = root.join(&old_location.path);
-            #[cfg(windows)]
-            fs::remove_dir(link)?;
-            #[cfg(not(windows))]
-            fs::remove_file(link)?;
-        } else if kind == "skills" {
+        if kind == "skills" {
             let tree = if selected {
                 let data: SkillLibrary = library.read_plain_json(FILE_SKILLS)?;
                 let skill = data
@@ -939,17 +1013,14 @@ fn apply_one(
                 None
             };
             if placement_changed {
-                // 先写入新目录再移除旧目录；失败时恢复目标位置原内容并保留旧目录。
-                let destination = safe_path(root, &entry.path)?;
-                let previous_destination = if destination.exists() {
-                    Some(read_tree(&destination)?)
-                } else {
-                    None
-                };
+                // 已确认新位置为空；回滚时只清理本次创建的目录。
+                if safe_path(root, &entry.path)?.try_exists()? {
+                    return Err(problem("global skill destination occupied"));
+                }
                 replace_tree(root, &entry.path, tree.as_ref())?;
                 if current.is_some() {
                     if let Err(error) = replace_tree(root, &old_location.path, None) {
-                        replace_tree(root, &entry.path, previous_destination.as_ref())?;
+                        replace_tree(root, &entry.path, None)?;
                         return Err(error);
                     }
                 }
@@ -1028,13 +1099,36 @@ fn missing_source(code: &'static str, message: &str) -> super::super::resource_l
     super::super::resource_library::RlError::coded(code, message)
 }
 
+#[derive(Default)]
 struct GlobalAssignOptions<'a> {
     kind: &'a str,
     resource_id: &'a str,
     agent_ids: &'a [String],
     force_agent_id: Option<&'a str>,
-    /// 仅添加尚未部署的 Agent，跳过所有已有部署（不更新也不移除）。
     preserve_existing: bool,
+    target_agent_id: Option<&'a str>,
+    /// 未提供时先返回冲突；空数组表示仅处理当前 Agent。
+    overwrite_agent_ids: Option<&'a [String]>,
+    /// 删除库资源时显式列出已确认撤销的全部部署，不复用同步逻辑。
+    remove_agent_ids: Option<&'a [String]>,
+}
+
+fn deployment_failure(entry: &GlobalDeployment, error: RlError) -> GlobalResourceFailure {
+    GlobalResourceFailure {
+        agent_id: entry.agent_id.clone(),
+        resource_id: entry.resource_id.clone(),
+        name: entry.name.clone(),
+        path: entry.path.clone(),
+        code: error.code().into(),
+        message: error.message(),
+    }
+}
+
+fn overwrite_required(entry: &GlobalDeployment) -> GlobalResourceFailure {
+    deployment_failure(
+        entry,
+        RlError::coded(codes::GLOBAL_OVERWRITE_REQUIRED, &entry.path),
+    )
 }
 
 fn assign_global(
@@ -1044,48 +1138,133 @@ fn assign_global(
     state: &mut GlobalState,
     options: GlobalAssignOptions<'_>,
 ) -> RlResult<GlobalAssignResult> {
-    let wanted: std::collections::HashSet<&str> =
-        options.agent_ids.iter().map(String::as_str).collect();
-    let mut result = GlobalAssignResult::default();
-    for target in TARGETS
+    let existing: Vec<_> = state
+        .deployments
         .iter()
-        .filter(|target| options.kind == "skills" || target.mcp.is_some())
-    {
-        let existing = state.deployments.iter().any(|e| {
-            e.kind == options.kind
-                && e.agent_id == target.id
-                && e.resource_id == options.resource_id
-        });
-        let selected = wanted.contains(target.id);
-        if options.preserve_existing {
-            if !selected || existing {
-                continue;
-            }
-        } else if !selected && !existing {
-            continue;
+        .filter(|e| e.kind == options.kind && e.resource_id == options.resource_id)
+        .collect();
+    let mut result = GlobalAssignResult::default();
+    let mut plan = Vec::new();
+    let invalid = || problem("invalid global assignment scope");
+    if let Some(agent) = options.target_agent_id {
+        target(agent)?;
+        if options.preserve_existing
+            || options.remove_agent_ids.is_some()
+            || options.force_agent_id.is_some_and(|id| id != agent)
+            || options.agent_ids.iter().any(|id| id != agent)
+        {
+            return Err(invalid());
         }
+        let selected = !options.agent_ids.is_empty();
+        plan.push((agent, selected));
+        // 只读部署只允许解除管理。手工修改过的其他 Agent 仍须单独修复，不能借用当前 Agent 的 force。
+        let detach = !selected
+            && existing
+                .iter()
+                .any(|e| e.agent_id == agent && e.linked(root));
+        let peers: Vec<_> = existing
+            .iter()
+            .copied()
+            .filter(|e| {
+                !detach
+                    && e.agent_id != agent
+                    && !e.linked(root)
+                    && status(library, root, e) == "update"
+            })
+            .collect();
+        if let Some(authorized) = options.overwrite_agent_ids {
+            if authorized
+                .iter()
+                .any(|id| !peers.iter().any(|e| e.agent_id == *id))
+            {
+                return Err(invalid());
+            }
+            for peer in peers {
+                if authorized.contains(&peer.agent_id) {
+                    plan.push((target(&peer.agent_id)?.id, true));
+                }
+            }
+        } else if !peers.is_empty() {
+            result.failures = peers.into_iter().map(overwrite_required).collect();
+            return Ok(result);
+        }
+    } else if let Some(remove) = options.remove_agent_ids {
+        if options.preserve_existing
+            || options.force_agent_id.is_some()
+            || !options.agent_ids.is_empty()
+            || options.overwrite_agent_ids.is_some()
+            || remove.len() != existing.len()
+            || existing.iter().any(|e| !remove.contains(&e.agent_id))
+        {
+            return Err(invalid());
+        }
+        // 批量删除先核验全部可写条目，避免遇到本地修改时其他部署已被撤销。
+        for entry in existing {
+            if !entry.linked(root) {
+                let check = current_hash(root, entry).and_then(|current| {
+                    if current.is_some_and(|hash| hash != entry.fingerprint) {
+                        return Err(problem(&entry.path));
+                    }
+                    Ok(())
+                });
+                if let Err(error) = check {
+                    result.failures.push(deployment_failure(entry, error));
+                }
+            }
+            plan.push((target(&entry.agent_id)?.id, false));
+        }
+        if !result.failures.is_empty() {
+            return Ok(result);
+        }
+    } else {
+        // 旧版全量期望集合无法区分保留、覆盖与删除。已有部署时整次拒绝，避免部分写入。
+        if !options.preserve_existing && !existing.is_empty() {
+            result.failures = existing.into_iter().map(overwrite_required).collect();
+            return Ok(result);
+        }
+        if options.force_agent_id.is_some() || options.overwrite_agent_ids.is_some() {
+            return Err(invalid());
+        }
+        for agent in options.agent_ids {
+            let id = target(agent)?.id;
+            if !existing.iter().any(|e| e.agent_id == id) && !plan.contains(&(id, true)) {
+                plan.push((id, true));
+            }
+        }
+    }
+    for (agent, selected) in plan {
         match apply_one(
             library,
             root,
             path,
             state,
             options.kind,
-            target.id,
+            agent,
             options.resource_id,
             selected,
-            options.force_agent_id == Some(target.id),
+            options.force_agent_id == Some(agent),
         ) {
             Ok(changed) => result.applied += usize::from(changed),
-            Err(e) => result.failures.push(GlobalResourceFailure {
-                agent_id: target.id.to_string(),
-                code: e.code().to_string(),
-                message: e.message(),
-            }),
+            Err(e) => {
+                result.failures.push(GlobalResourceFailure {
+                    agent_id: agent.to_string(),
+                    resource_id: options.resource_id.to_string(),
+                    name: String::new(),
+                    path: String::new(),
+                    code: e.code().to_string(),
+                    message: e.message(),
+                });
+                if options.target_agent_id == Some(agent) {
+                    break;
+                }
+            }
         }
     }
     Ok(result)
 }
 
+// 保留既有 Tauri 命令的扁平参数，并显式隔离单目标、跨 Agent 授权与移除范围。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn global_ai_assign(
     app: AppHandle,
@@ -1095,6 +1274,9 @@ pub async fn global_ai_assign(
     expected_revision: String,
     force_agent_id: Option<String>,
     preserve_existing: Option<bool>,
+    target_agent_id: Option<String>,
+    overwrite_agent_ids: Option<Vec<String>>,
+    remove_agent_ids: Option<Vec<String>>,
 ) -> RlResult<GlobalAssignResult> {
     tokio::task::spawn_blocking(move || {
         let _guard = lock_op();
@@ -1119,6 +1301,9 @@ pub async fn global_ai_assign(
                 agent_ids: &agent_ids,
                 force_agent_id: force_agent_id.as_deref(),
                 preserve_existing: preserve_existing.unwrap_or(false),
+                target_agent_id: target_agent_id.as_deref(),
+                overwrite_agent_ids: overwrite_agent_ids.as_deref(),
+                remove_agent_ids: remove_agent_ids.as_deref(),
             },
         )
     })
@@ -1127,11 +1312,14 @@ pub async fn global_ai_assign(
 }
 
 #[cfg(test)]
+mod safety_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::commands::ai::resource_library::store::FILE_MCP;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    fn test_dir() -> PathBuf {
+    pub(super) fn test_dir() -> PathBuf {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
             "repomeow-global-{}-{}",
@@ -1176,6 +1364,8 @@ mod tests {
                 name: "skill".into(),
                 path: ".claude/skills/skill".into(),
                 fingerprint: String::new(),
+                pinned: Some(false),
+                read_only: false,
             }],
         };
         save_state(&path, &state).unwrap();
@@ -1334,7 +1524,8 @@ mod tests {
             .is_symlink());
         let path = state_path(&library);
         let mut state = read_state(&path, &home).unwrap();
-        apply_one(
+        assert!(state.deployments.is_empty());
+        assert!(apply_one(
             &library,
             &home,
             &path,
@@ -1345,8 +1536,11 @@ mod tests {
             false,
             false,
         )
-        .unwrap();
-        assert!(!home.join(".codex/skills/linked").exists());
+        .is_err());
+        assert_eq!(
+            fs::read_link(home.join(".codex/skills/linked")).unwrap(),
+            external
+        );
         assert!(external.join("SKILL.md").exists());
     }
 
@@ -1620,7 +1814,7 @@ mod tests {
                 resource_id: "mcp-1",
                 agent_ids: &initial,
                 force_agent_id: None,
-                preserve_existing: false,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1645,6 +1839,7 @@ mod tests {
                 agent_ids: &additions,
                 force_agent_id: None,
                 preserve_existing: true,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1674,7 +1869,7 @@ mod tests {
             claude_old
         );
 
-        // 未列入 agent_ids 的既有部署同样保留；普通全量指派仍可按需同步。
+        // 未列入 agent_ids 的既有部署同样保留；单项同步必须显式指定目标。
         let gemini_only = vec!["gemini".to_string()];
         assign_global(
             &library,
@@ -1687,6 +1882,7 @@ mod tests {
                 agent_ids: &gemini_only,
                 force_agent_id: None,
                 preserve_existing: true,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1698,11 +1894,6 @@ mod tests {
             .unwrap();
         assert_eq!(status(&library, &home, claude_entry), "update");
 
-        let sync_all = vec![
-            "claude".to_string(),
-            "codex".to_string(),
-            "gemini".to_string(),
-        ];
         let synced = assign_global(
             &library,
             &home,
@@ -1711,9 +1902,10 @@ mod tests {
             GlobalAssignOptions {
                 kind: "mcp",
                 resource_id: "mcp-1",
-                agent_ids: &sync_all,
+                agent_ids: &initial,
+                target_agent_id: Some("claude"),
                 force_agent_id: None,
-                preserve_existing: false,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -2079,7 +2271,7 @@ mod tests {
         assert_eq!(after.deployments[0].status, "configured");
         assert!(read_state(&path, &home).is_ok());
 
-        // 之后从 Agent 移除时只解除链接,外部源目录仍保留。
+        // 之后从 Agent 解除管理时保留链接和外部源目录。
         let mut state = read_state(&path, &home).unwrap();
         apply_one(
             &library,
@@ -2093,7 +2285,10 @@ mod tests {
             false,
         )
         .unwrap();
-        assert!(fs::symlink_metadata(home.join(".codex/skills/linked-skill")).is_err());
+        assert_eq!(
+            fs::read_link(home.join(".codex/skills/linked-skill")).unwrap(),
+            external
+        );
         assert!(external.join("SKILL.md").is_file());
         assert!(state.deployments.is_empty());
     }

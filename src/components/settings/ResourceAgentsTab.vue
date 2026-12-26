@@ -17,6 +17,14 @@ import {
 import { VueDraggable } from "vue-draggable-plus";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import Dialog from "@/components/common/ProjectDialog.vue";
+import {
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import ScrollArea from "@/components/common/ScrollArea.vue";
@@ -42,6 +50,7 @@ const { t } = useI18n(),
   settings = useSettingsStore(),
   skills = useGlobalResources("skills"),
   mcp = useGlobalResources("mcp"),
+  pendingOverwrite = computed(() => skills.pendingOverwrite.value ?? mcp.pendingOverwrite.value),
   projectTargets = ref<ProjectAiTarget[]>([]),
   saving = ref(false),
   selectedAgentId = ref(""),
@@ -118,7 +127,9 @@ function resourceCount(agentId: string, kind: ProjectResourceKind) {
 }
 function needsRepair(deployment: GlobalResourceDeployment) {
   return (
-    !deployment.local && !["configured", "missing", "sourceMissing"].includes(deployment.status)
+    !deployment.local &&
+    !deployment.linked &&
+    !["configured", "missing", "sourceMissing"].includes(deployment.status)
   );
 }
 function requestChange(agent: GlobalResourceTarget, deployment: GlobalResourceDeployment) {
@@ -352,7 +363,11 @@ async function toggleVisible(id: string, visible: boolean) {
                           : 'border-amber-500/40 text-amber-600 dark:text-amber-400'
                       "
                     >
-                      {{ t(`projectAi.states.${deployment.status}`) }}
+                      {{
+                        deployment.linked
+                          ? t("settings.resources.agents.readOnly")
+                          : t(`projectAi.states.${deployment.status}`)
+                      }}
                     </Badge>
                     <Button
                       v-if="canImportLocalResource(deployment)"
@@ -374,6 +389,18 @@ async function toggleVisible(id: string, visible: boolean) {
                       {{ t("settings.resources.agents.addToManagement") }}
                     </Button>
                     <Button
+                      v-if="deployment.linked && !deployment.local"
+                      variant="outline"
+                      size="sm"
+                      class="h-6 shrink-0 px-2 text-[10px]"
+                      :disabled="manager(kind).busy.value !== null"
+                      :title="t('settings.resources.agents.detachHint')"
+                      @click="requestChange(selectedAgent.global!, deployment)"
+                    >
+                      {{ t("settings.resources.agents.detach") }}
+                    </Button>
+                    <Button
+                      v-else-if="!deployment.linked"
                       variant="ghost"
                       size="icon"
                       class="size-6 shrink-0"
@@ -439,6 +466,35 @@ async function toggleVisible(id: string, visible: boolean) {
       :saving="adding"
       @save="addResources"
     />
+    <Dialog :open="!!pendingOverwrite" @update:open="!$event && pendingOverwrite?.decide(null)">
+      <DialogContent v-if="pendingOverwrite" class="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{{ t("settings.resources.global.overwriteTitle") }}</DialogTitle>
+          <DialogDescription>
+            {{
+              t("settings.resources.global.overwriteDescription", {
+                name: pendingOverwrite.resourceName,
+                agent: pendingOverwrite.agentName,
+              })
+            }}
+          </DialogDescription>
+        </DialogHeader>
+        <ul class="max-h-48 space-y-2 overflow-auto text-sm">
+          <li v-for="peer in pendingOverwrite.peers" :key="peer.id">
+            {{ peer.name }}
+            <code class="block break-all text-xs text-muted-foreground">~/{{ peer.path }}</code>
+          </li>
+        </ul>
+        <DialogFooter>
+          <Button @click="pendingOverwrite.decide(false)">
+            {{ t("settings.resources.global.currentOnly") }}
+          </Button>
+          <Button variant="destructive" @click="pendingOverwrite.decide(true)">
+            {{ t("settings.resources.global.overwriteOthers") }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <ConfirmDialog
       :open="!!pendingChange"
       :title="

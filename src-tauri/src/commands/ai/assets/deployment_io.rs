@@ -11,7 +11,7 @@ pub(super) fn problem(message: impl Into<String>) -> RlError {
     RlError::coded("project_ai_conflict", message)
 }
 
-pub(super) fn is_link(meta: &fs::Metadata) -> bool {
+pub(in crate::commands::ai) fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -23,9 +23,15 @@ pub(super) fn is_link(meta: &fs::Metadata) -> bool {
     }
 }
 
-pub(super) fn safe_path(root: &Path, relative: &str) -> RlResult<PathBuf> {
+pub(in crate::commands::ai) fn safe_path(root: &Path, relative: &str) -> RlResult<PathBuf> {
     if relative.is_empty() {
         return Err(problem("empty path"));
+    }
+    match fs::symlink_metadata(root) {
+        Ok(meta) if is_link(&meta) => return Err(problem(format!("link: {}", root.display()))),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
     }
     let mut target = root.to_path_buf();
     for component in Path::new(relative).components() {
@@ -73,13 +79,13 @@ pub(super) fn json_hash(value: &Value) -> String {
     hash(canonical(value).to_string().as_bytes())
 }
 
-pub(super) struct SkillFile {
+pub(in crate::commands::ai) struct SkillFile {
     pub bytes: Vec<u8>,
     pub permissions: fs::Permissions,
 }
-pub(super) type SkillTree = BTreeMap<String, SkillFile>;
+pub(in crate::commands::ai) type SkillTree = BTreeMap<String, SkillFile>;
 
-pub(super) fn read_tree(root: &Path) -> RlResult<SkillTree> {
+pub(in crate::commands::ai) fn read_tree(root: &Path) -> RlResult<SkillTree> {
     fn walk(
         root: &Path,
         dir: &Path,
@@ -104,10 +110,14 @@ pub(super) fn read_tree(root: &Path) -> RlResult<SkillTree> {
                 if *size > 64 * 1024 * 1024 || out.len() >= 10_000 {
                     return Err(problem("skill exceeds 64 MiB / 10000 files"));
                 }
-                let rel = crate::path_util::to_forward_slash(
-                    path.strip_prefix(root)
-                        .map_err(|e| problem(e.to_string()))?,
-                );
+                let original = path
+                    .strip_prefix(root)
+                    .map_err(|e| problem(e.to_string()))?;
+                let rel = crate::path_util::to_forward_slash(original);
+                // 拒绝归一化后不可逆的名字，避免反斜杠、非法 UTF-8 等导致附件合并或换位。
+                if Path::new(&rel) != original || out.contains_key(&rel) {
+                    return Err(problem(format!("invalid skill path: {}", path.display())));
+                }
                 out.insert(
                     rel,
                     SkillFile {
@@ -140,7 +150,7 @@ pub(super) fn tree_hash(tree: &SkillTree) -> String {
     hash(&bytes)
 }
 
-pub(super) fn atomic_write(path: &Path, bytes: &[u8]) -> RlResult<()> {
+pub(in crate::commands::ai) fn atomic_write(path: &Path, bytes: &[u8]) -> RlResult<()> {
     let parent = path.parent().ok_or_else(|| problem("missing parent"))?;
     fs::create_dir_all(parent)?;
     let tmp = parent.join(format!(

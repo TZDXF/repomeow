@@ -327,28 +327,14 @@ pub(super) fn import_skill(
     let name = name
         .filter(|n| !n.trim().is_empty())
         .ok_or_else(|| problem(source))?;
-    let data: SkillLibrary = library.read_plain_json(FILE_SKILLS)?;
-    let (skill, existed) = if let Some(existing) = data.skills.iter().find(|s| s.name == name) {
-        (existing.clone(), true)
-    } else {
-        let skill = crate::commands::ai::resource_library::import_skill(
-            library,
-            &name,
-            description,
-            body.to_string(),
-        )?;
-        // skill_create 只落 SKILL.md,其余文件按原样补齐(保留权限位)。
-        let dest = safe_path(library.root(), &format!("{DIR_SKILLS}/{}", skill.directory))?;
-        for (rel, file) in &tree {
-            if rel == "SKILL.md" {
-                continue;
-            }
-            let target = safe_path(&dest, rel)?;
-            atomic_write(&target, &file.bytes)?;
-            fs::set_permissions(&target, file.permissions.clone())?;
-        }
-        (skill, false)
-    };
+    let (skill, existed) = crate::commands::ai::resource_library::import_skill(
+        library,
+        &name,
+        description,
+        body,
+        &tree,
+        |_| Ok(()),
+    )?;
     migrate_local(
         &manifest_file(library, root),
         root,
