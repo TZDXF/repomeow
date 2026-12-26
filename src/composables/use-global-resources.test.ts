@@ -44,6 +44,8 @@ function deployment(resourceId: string, agentId: string) {
     path: ".claude.json",
     fingerprint: `fp-${resourceId}-${agentId}`,
     status: "configured" as const,
+    local: false,
+    linked: false,
   };
 }
 
@@ -51,7 +53,7 @@ function snapshot(
   deployments: GlobalResourceSnapshot["deployments"],
   revision = "rev-1",
 ): GlobalResourceSnapshot {
-  return { revision, targets: [claude, codex], deployments, discovered: [] };
+  return { revision, targets: [claude, codex], deployments };
 }
 
 describe("useGlobalResources batch add", () => {
@@ -100,6 +102,28 @@ describe("useGlobalResources batch add", () => {
       expectedRevision: "rev-1",
       preserveExisting: true,
     });
+  });
+
+  it("确认移除已修改的本机资源时不请求从库重新部署", async () => {
+    const local = {
+      ...deployment("local:demo", "claude"),
+      local: true,
+      status: "modified" as const,
+    };
+    mocks.list.mockResolvedValue(snapshot([local]));
+    const global = useGlobalResources("mcp");
+    await global.load();
+
+    await global.toggle(local.resourceId, local.name, claude, true);
+
+    expect(mocks.assign).toHaveBeenCalledWith({
+      kind: "mcp",
+      resourceId: local.resourceId,
+      agentIds: [],
+      expectedRevision: "rev-1",
+      forceAgentId: "claude",
+    });
+    expect(mocks.toastSuccess).toHaveBeenCalledWith("settings.resources.global.disabled");
   });
 
   it("普通 toggle 不开启保留语义，保持全量期望集合行为", async () => {

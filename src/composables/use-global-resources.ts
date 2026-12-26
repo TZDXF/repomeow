@@ -50,13 +50,17 @@ export function useGlobalResources(kind: ProjectResourceKind) {
       const current = snapshot.value.deployments.filter(
         (item) => item.resourceId === resourceId && item.agentId !== agent.id,
       );
-      const exists = snapshot.value.deployments.some(
+      const existing = snapshot.value.deployments.find(
         (item) => item.resourceId === resourceId && item.agentId === agent.id,
       );
+      const repair = force && !existing?.local;
       const result = await assignGlobalResource({
         kind,
         resourceId,
-        agentIds: [...current.map((item) => item.agentId), ...(!exists || force ? [agent.id] : [])],
+        agentIds: [
+          ...current.map((item) => item.agentId),
+          ...(!existing || repair ? [agent.id] : []),
+        ],
         expectedRevision: snapshot.value.revision,
         ...(force ? { forceAgentId: agent.id } : {}),
       });
@@ -70,9 +74,9 @@ export function useGlobalResources(kind: ProjectResourceKind) {
         );
       } else {
         let messageKey = "settings.resources.global.enabled";
-        if (force && exists) {
+        if (repair && existing) {
           messageKey = "settings.resources.global.synchronized";
-        } else if (exists) {
+        } else if (existing) {
           messageKey = "settings.resources.global.disabled";
         }
         toast.success(t(messageKey, { name: resourceName, agent: agent.name }));
@@ -173,7 +177,7 @@ export function useGlobalResources(kind: ProjectResourceKind) {
           failedResource ||= resource.name;
           firstError ||= String(error);
         }
-        // 每次写入都会推进共享部署清单 revision,下一项必须使用最新快照。
+        // 每次写入都会推进该类资源的部署清单 revision,下一项必须使用最新快照。
         await load();
       }
       if (applied) {
