@@ -1,5 +1,5 @@
 //! 项目 AI 资产只读扫描 + 资源库按 Agent 部署。
-//! 指令文件可编辑;Skills/MCP 只允许经 deployment 接受资源库 ID 写入。
+//! 指令文件可编辑;Skills/MCP 经 deployment 接受资源库 ID 或本地来源认领记录写入。
 //! 不扫描工具安装状态,不提供自定义创建或 cc-switch 直写接口。
 
 use std::fs;

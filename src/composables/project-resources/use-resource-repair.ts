@@ -2,6 +2,7 @@ import { computed, ref, watch, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import {
+  assignLocalProjectResource,
   assignProjectResource,
   repairProjectResource,
   type ProjectAiTarget,
@@ -66,16 +67,41 @@ export function useResourceRepair(options: ResourceRepairOptions) {
     repairing.value = repairBusyKey(record, "update");
     try {
       const current = new Set(options.records(resource.id).map((d) => d.agentId)),
-        result = await assignProjectResource({
-          path: options.projectPath(),
-          kind: options.kind(),
-          resourceId: resource.id,
-          agentIds: [...current],
-          expectedRevision: options.data.value.revision,
-        });
+        result =
+          resource.localSource || resource.id.startsWith("local:")
+            ? await assignLocalProjectResource({
+                path: options.projectPath(),
+                kind: options.kind(),
+                source:
+                  resource.localSource?.sourcePath ??
+                  (resource.id.startsWith("local:skills:")
+                    ? resource.id.slice("local:skills:".length)
+                    : record.path),
+                name:
+                  options.kind() === "mcp"
+                    ? (resource.localSource?.name ?? record.name)
+                    : undefined,
+                agentIds: [...current],
+                expectedRevision: options.data.value.revision,
+              })
+            : await assignProjectResource({
+                path: options.projectPath(),
+                kind: options.kind(),
+                resourceId: resource.id,
+                agentIds: [...current],
+                expectedRevision: options.data.value.revision,
+              });
       if (result.failures.length) {
         toast.error(
           t("projectAi.partial", { count: result.applied, failed: result.failures.length }),
+          {
+            description: `${result.failures
+              .map(
+                (f) =>
+                  `${options.targets().find((t) => t.id === f.agentId)?.name ?? f.agentId}: ${f.message || f.code}`,
+              )
+              .join("\n")}\n${t("projectAi.conflictHint")}`,
+          },
         );
       } else {
         toast.success(t("projectAi.applied", { count: result.applied }));

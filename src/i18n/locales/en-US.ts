@@ -391,8 +391,16 @@ export default {
     selectGroup: "Select current results in this group",
     unsupported:
       "This agent does not support the definition, or its source is unavailable. Existing resources can still be unchecked.",
-    partial: "Applied {count} changes; {failed} failed. See details below.",
+    partial: "Applied {count}, {failed} failed",
     applied: "Applied {count} configuration changes",
+    actionFailed: "Action not completed: configuration conflict or unavailable source",
+    localManaged: "Local",
+    localManagedHint:
+      "Managed directly from local source without adding to the resource library; original files and config are kept",
+    localChipHint: "Click to toggle managed deployment; original local files and config are kept",
+    removeLocalHint:
+      'Undeploy all managed agents for "{name}" and remove it from the list. Original local source files and config are kept.',
+    deleteSource: "Delete local source files/config (different from undeploying)",
     conflictHint:
       "Conflicting resources were not overwritten or removed. Back up and manually resolve the indicated paths, then refresh and retry.",
     manageLibrary: "Resource management",
@@ -418,10 +426,13 @@ export default {
     removed: "Removed “{name}”",
     import: "Import",
     importHint: "Import into the resource library and adopt as managed configuration",
+    importOptionalHint:
+      "Optional: add to the resource library for unified maintenance; you can also manage directly without importing",
     imported: "Imported “{name}” and adopted as managed configuration",
     sectionHint:
       "Click Add to include library resources, then click agent tags on each row to configure them. Use category tags to filter the list.",
-    projectEmpty: "No resources added yet. Click Add above to choose from the library.",
+    projectEmpty:
+      "No resources added yet. Choose from the library via Add, or manage local resources detected below directly.",
     noAgents: "All targets are hidden. Enable them in Resource management → Agent tools.",
     preview: "Preview project configuration (read-only)",
     repair: "Repair",

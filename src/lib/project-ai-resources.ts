@@ -9,6 +9,16 @@ export interface ProjectAiTarget {
   /** 空字符串表示尚未接入项目级 MCP 部署。 */
   mcpPath: string;
 }
+/** 直接管理的本地来源描述(不进资源库,持久化在项目部署清单的 locals 中)。 */
+export interface LocalSourceInfo {
+  /** skills: 主来源技能目录;mcp: 来源配置文件路径。 */
+  sourcePath: string;
+  /** 全部已知本地来源目录;mcp 为来源配置文件路径单元素。 */
+  sourceDirs: string[];
+  originAgent: string;
+  /** skills 为 SKILL.md 名称;mcp 为服务器键名。 */
+  name: string;
+}
 export interface ResourceChoice {
   id: string;
   name: string;
@@ -19,6 +29,8 @@ export interface ResourceChoice {
   source?: string;
   /** 本地来源技能的全部来源目录(含主来源,按 Agent 目标顺序);非本地技能无此字段。 */
   sourceDirs?: string[];
+  /** 存在时表示该条目直接来自本地来源(未入库的 local: 资源);库资源无此字段。 */
+  localSource?: LocalSourceInfo;
 }
 export interface ResourceGroup {
   id: string;
@@ -81,6 +93,20 @@ export interface ResourceAssignInput {
 }
 export const assignProjectResource = (input: ResourceAssignInput) =>
   cmd<ResourceAssignResult>("project_ai_assign", { ...input });
+export interface ResourceLocalAssignInput {
+  path: string;
+  kind: ProjectResourceKind;
+  /** skills: 本地技能目录;mcp: 本地配置文件路径。 */
+  source: string;
+  /** mcp 专用:服务器名。 */
+  name?: string;
+  /** 期望保留/建立的托管部署 Agent 完整集合;空数组表示解除全部托管部署(保留原始来源)。 */
+  agentIds: string[];
+  expectedRevision: string;
+}
+/** 直接从本地来源分配/解除 Agent 部署:不导入资源库、不写库索引、不触发库 git 提交。 */
+export const assignLocalProjectResource = (input: ResourceLocalAssignInput) =>
+  cmd<ResourceAssignResult>("project_ai_assign_local", { ...input });
 export interface ResourceRemoveInput {
   path: string;
   kind: ProjectResourceKind;

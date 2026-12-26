@@ -269,3 +269,54 @@ describe("repairableRecordsOf / repairBusyKey", () => {
     expect(repairBusyKey(record, "detach")).toBe("a:claude:detach");
   });
 });
+
+describe("直接管理的本地来源不重复落入非托管列表", () => {
+  const targets = [
+    target({ id: "zcode", skillPath: ".zcode/skills", mcpPath: ".zcode/config.json" }),
+    target({ id: "claude", skillPath: ".claude/skills", mcpPath: ".mcp.json" }),
+  ];
+  it("localSource 的来源目录与 MCP 配置项被排除在非托管列表之外,未管理的其他项仍保留", () => {
+    const assets: ProjectAiAssets = {
+      files: [],
+      skills: [skill(".zcode/skills/demo", "demo"), skill(".claude/skills/other", "other")],
+      mcp: [
+        {
+          path: ".zcode/config.json",
+          dialect: "claude",
+          agents: ["zcode"],
+          servers: [
+            { name: "ctx", config: { command: "node" } },
+            { name: "keep-unmanaged", config: { command: "node" } },
+          ],
+        },
+      ],
+    };
+    const resources: ResourceChoice[] = [
+      choice({
+        id: "local:skills:.zcode/skills/demo",
+        name: "demo",
+        sourceDirs: [".zcode/skills/demo"],
+        localSource: {
+          sourcePath: ".zcode/skills/demo",
+          sourceDirs: [".zcode/skills/demo"],
+          originAgent: "zcode",
+          name: "demo",
+        },
+      }),
+      choice({
+        id: "local:mcp:.zcode/config.json#ctx",
+        name: "ctx",
+        localSource: {
+          sourcePath: ".zcode/config.json",
+          sourceDirs: [".zcode/config.json"],
+          originAgent: "zcode",
+          name: "ctx",
+        },
+      }),
+    ];
+    const skillItems = buildUnmanagedItems("skills", assets, [], targets, resources);
+    expect(skillItems.map((i) => i.name)).toEqual(["other"]);
+    const mcpItems = buildUnmanagedItems("mcp", assets, [], targets, resources);
+    expect(mcpItems.map((i) => i.name)).toEqual(["keep-unmanaged"]);
+  });
+});
