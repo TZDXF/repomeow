@@ -5,6 +5,7 @@ import { emit } from "@tauri-apps/api/event";
 import { load, type Store } from "@tauri-apps/plugin-store";
 import { join } from "@tauri-apps/api/path";
 import { cmd } from "@/lib/tauri";
+import { syncAppMenuLanguage } from "@/lib/app-menu";
 import { setI18nLocale, type SupportedLocale } from "@/i18n";
 import { isOpenWithId, normalizeOpenWithOrder } from "@/lib/open-with";
 import { DEFAULT_UI_ZOOM_PERCENT, clampUiZoomPercent, parseUiZoomPercent } from "@/lib/zoom";
@@ -572,6 +573,7 @@ export const useSettingsStore = defineStore("settings", () => {
     language.value = value;
     setI18nLocale(value);
     await persist("language", value);
+    await syncAppMenuLanguage(value);
   }
 
   /** 打开方式变更广播:带全量快照(自定义项 + 排序 + 默认项),接收方无需再读持久层 */

@@ -9,6 +9,7 @@ mod db;
 mod desktop_bench;
 mod env_refresh;
 mod error;
+mod menu;
 mod models;
 mod path_util;
 mod scheduler;
@@ -119,7 +120,7 @@ pub fn run() {
         let existing = std::env::var(ARGS_KEY).unwrap_or_default();
         std::env::set_var(ARGS_KEY, merge_webview2_browser_args(&existing));
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // 单实例:必须最先注册,第二次启动时聚焦已有窗口并退出新进程
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             terminal_ipc::handle_desktop_args(app, &args);
@@ -141,7 +142,9 @@ pub fn run() {
             tauri_plugin_autostart::Builder::new()
                 .args(["--autostart"])
                 .build(),
-        )
+        );
+    let builder = menu::configure_builder(builder);
+    builder
         .setup(|app| {
             // macOS 从 Finder/Dock 启动时只有最小 PATH。登录 Shell 的 PATH 探测是
             // 阻塞的(上限 5s),而 docker / git 会在 async 任务里首次用到它;
@@ -238,6 +241,7 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            menu::set_app_menu_language,
             data_sync::get_app_data_dir,
             data_sync::cli_data_revisions,
             commands::project::add_project,
