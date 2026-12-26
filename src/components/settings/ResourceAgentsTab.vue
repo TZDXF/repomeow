@@ -28,7 +28,7 @@ import {
   type ProjectResourceKind,
 } from "@/lib/project-ai-resources";
 import { agentBrandIcon } from "@/lib/agent-icons";
-import { sortResourceAgents } from "@/lib/resource-agents";
+import { canImportLocalResource, sortResourceAgents } from "@/lib/resource-agents";
 import type { GlobalResourceDeployment, GlobalResourceTarget } from "@/lib/global-ai-resources";
 import { useGlobalResources } from "@/composables/use-global-resources";
 
@@ -136,6 +136,9 @@ async function applyToggle(
   force = false,
 ) {
   await manager(kind).toggle(resourceId, resourceName, agent, force);
+}
+async function importLocalResource(deployment: GlobalResourceDeployment) {
+  await manager(deployment.kind).importLocal(deployment);
 }
 async function confirmChange() {
   const pending = pendingChange.value;
@@ -351,6 +354,25 @@ async function toggleVisible(id: string, visible: boolean) {
                     >
                       {{ t(`projectAi.states.${deployment.status}`) }}
                     </Badge>
+                    <Button
+                      v-if="canImportLocalResource(deployment)"
+                      variant="outline"
+                      size="sm"
+                      class="h-6 shrink-0 gap-1 px-2 text-[10px]"
+                      :disabled="manager(kind).busy.value !== null"
+                      :title="t('settings.resources.agents.addToManagementHint')"
+                      @click="importLocalResource(deployment)"
+                    >
+                      <LoaderCircle
+                        v-if="
+                          manager(kind).busy.value ===
+                          `${deployment.resourceId}:${deployment.agentId}`
+                        "
+                        class="size-3 animate-spin"
+                      />
+                      <Plus v-else class="size-3" />
+                      {{ t("settings.resources.agents.addToManagement") }}
+                    </Button>
                     <Button
                       variant="ghost"
                       size="icon"

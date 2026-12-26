@@ -463,6 +463,7 @@ pub fn run() {
             commands::ai::project_ai_targets,
             commands::ai::global_ai_resources,
             commands::ai::global_ai_assign,
+            commands::ai::global_ai_import,
             commands::ai::project_ai_resources,
             commands::ai::project_ai_add,
             commands::ai::project_ai_assign,

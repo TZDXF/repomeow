@@ -1,6 +1,10 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { sortResourceAgents, visibleSortedResourceAgents } from "@/lib/resource-agents";
+import {
+  canImportLocalResource,
+  sortResourceAgents,
+  visibleSortedResourceAgents,
+} from "@/lib/resource-agents";
 
 // 显隐开关只控制资源列表/标签的显隐,不得再拦截右侧所选 Agent 的资源查看与管理。
 // node 环境不挂载 WebView,按仓库既有约定对 SFC 模板/脚本边界做源码钉住,并覆盖纯展示过滤函数。
@@ -53,5 +57,27 @@ describe("资源管理 Agent 显隐开关边界", () => {
     ]);
     // 关闭显隐(hiddenAgents 含 claude):列表/标签过滤 claude
     expect(visibleSortedResourceAgents(agents, ["claude"], []).map((a) => a.id)).toEqual(["codex"]);
+  });
+});
+
+describe("Agent 工具页本机资源「添加到管理」", () => {
+  it("仅本机未挂库(local)记录满足展示条件,已纳管记录不展示", () => {
+    expect(canImportLocalResource({ local: true })).toBe(true);
+    expect(canImportLocalResource({ local: false })).toBe(false);
+  });
+
+  it("按钮绑定禁用态、加载反馈与纳管处理函数,复用 useGlobalResources.importLocal", () => {
+    const buttonStart = source.indexOf('v-if="canImportLocalResource(deployment)"');
+    expect(buttonStart).toBeGreaterThan(-1);
+    const buttonBlock = source.slice(buttonStart, source.indexOf("</Button>", buttonStart));
+
+    expect(buttonBlock).toContain(':disabled="manager(kind).busy.value !== null"');
+    expect(buttonBlock).toContain("deployment.resourceId");
+    expect(buttonBlock).toContain("deployment.agentId");
+    expect(buttonBlock).toContain("settings.resources.agents.addToManagement");
+    expect(buttonBlock).toContain('@click="importLocalResource(deployment)"');
+    expect(source).toMatch(
+      /async function importLocalResource\(deployment: GlobalResourceDeployment\)\s*\{\s*await manager\(deployment\.kind\)\.importLocal\(deployment\);/,
+    );
   });
 });

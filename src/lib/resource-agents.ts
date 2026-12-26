@@ -35,3 +35,8 @@ export function visibleSortedResourceAgents<T extends { id: string }>(
     order,
   );
 }
+
+/** 只有 Agent 本地已有、尚未挂到资源库条目的记录才展示「添加到管理」。 */
+export function canImportLocalResource(resource: { local: boolean }): boolean {
+  return resource.local;
+}

@@ -2910,6 +2910,10 @@ export default {
           "确定从 {agent} 移除「{name}」？将删除本机的技能目录或 MCP 配置项，包括本地修改。技能目录为链接时仅移除链接。此操作无法撤销。",
         linked: "符号链接或重解析点",
         remove: "从此智能体移除",
+        addToManagement: "添加到管理",
+        addToManagementHint:
+          "导入到资源库并认领为托管配置;同名库条目直接复用,保留 Agent 现有文件与配置。",
+        addedToManagement: "已将「{name}」添加到资源管理",
         addTitle: "添加{kind}到 {agent}",
         addDescription: "从资源库选择要添加的资源,已存在的资源不会重复显示。",
         search: "搜索资源名称或描述…",

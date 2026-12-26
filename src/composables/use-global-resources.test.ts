@@ -4,6 +4,7 @@ import type { GlobalResourceSnapshot, GlobalResourceTarget } from "@/lib/global-
 
 const mocks = vi.hoisted(() => ({
   assign: vi.fn(),
+  importResource: vi.fn(),
   list: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
@@ -11,6 +12,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/lib/global-ai-resources", () => ({
   assignGlobalResource: mocks.assign,
+  importGlobalResource: mocks.importResource,
   listGlobalResources: mocks.list,
 }));
 vi.mock("vue-sonner", () => ({
@@ -59,10 +61,12 @@ function snapshot(
 describe("useGlobalResources batch add", () => {
   beforeEach(() => {
     mocks.assign.mockReset();
+    mocks.importResource.mockReset();
     mocks.list.mockReset();
     mocks.toastError.mockReset();
     mocks.toastSuccess.mockReset();
     mocks.assign.mockResolvedValue({ applied: 1, failures: [] });
+    mocks.importResource.mockResolvedValue({ resourceId: "lib-1", existed: false });
   });
 
   it("add 只传未部署的 Agent 并开启保留语义", async () => {
@@ -139,5 +143,72 @@ describe("useGlobalResources batch add", () => {
       agentIds: ["claude", "codex"],
       expectedRevision: "rev-1",
     });
+  });
+
+  it("importLocal 将本地资源导入资源库后刷新快照并提示成功", async () => {
+    const local = { ...deployment("local:abc", "claude"), local: true, name: "context" };
+    const managed = { ...local, resourceId: "lib-1", local: false };
+    mocks.list
+      .mockResolvedValueOnce(snapshot([local], "rev-1"))
+      .mockResolvedValueOnce(snapshot([managed], "rev-2"));
+    const global = useGlobalResources("mcp");
+    await global.load();
+
+    const result = await global.importLocal(local);
+
+    expect(result).toBe(true);
+    expect(mocks.importResource).toHaveBeenCalledOnce();
+    expect(mocks.importResource).toHaveBeenCalledWith({
+      kind: "mcp",
+      resourceId: "local:abc",
+      agentId: "claude",
+      expectedRevision: "rev-1",
+    });
+    expect(mocks.toastSuccess).toHaveBeenCalledWith("settings.resources.agents.addedToManagement");
+    expect(mocks.toastError).not.toHaveBeenCalled();
+    expect(global.snapshot.value?.deployments[0]?.local).toBe(false);
+    expect(global.busy.value).toBeNull();
+  });
+
+  it("importLocal 进行中或非本地记录不会重复调用后端", async () => {
+    const local = { ...deployment("local:abc", "claude"), local: true };
+    mocks.list.mockResolvedValue(snapshot([local]));
+    let finish!: (value: { resourceId: string; existed: boolean }) => void;
+    mocks.importResource.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const global = useGlobalResources("mcp");
+    await global.load();
+
+    const first = global.importLocal(local);
+    expect(global.busy.value).toBe("local:abc:claude");
+    expect(await global.importLocal(local)).toBe(false);
+    expect(await global.importLocal(deployment("managed-id", "claude"))).toBe(false);
+    expect(mocks.importResource).toHaveBeenCalledOnce();
+
+    finish({ resourceId: "lib-1", existed: false });
+    expect(await first).toBe(true);
+    expect(mocks.importResource).toHaveBeenCalledOnce();
+    expect(global.busy.value).toBeNull();
+  });
+
+  it("importLocal 失败时提示错误、保留原状态并刷新列表", async () => {
+    const local = { ...deployment("local:abc", "claude"), local: true };
+    mocks.list.mockResolvedValue(snapshot([local]));
+    mocks.importResource.mockRejectedValueOnce(new Error("import failed"));
+    const global = useGlobalResources("mcp");
+    await global.load();
+
+    const result = await global.importLocal(local);
+
+    expect(result).toBe(false);
+    expect(mocks.toastError).toHaveBeenCalledWith("Error: import failed");
+    expect(mocks.toastSuccess).not.toHaveBeenCalled();
+    expect(global.snapshot.value?.deployments[0]?.local).toBe(true);
+    expect(global.busy.value).toBeNull();
+    expect(mocks.list).toHaveBeenCalledTimes(2);
   });
 });

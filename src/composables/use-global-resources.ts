@@ -4,7 +4,9 @@ import { toast } from "vue-sonner";
 import type { ProjectResourceKind } from "@/lib/project-ai-resources";
 import {
   assignGlobalResource,
+  importGlobalResource,
   listGlobalResources,
+  type GlobalResourceDeployment,
   type GlobalResourceSnapshot,
   type GlobalResourceTarget,
 } from "@/lib/global-ai-resources";
@@ -83,6 +85,29 @@ export function useGlobalResources(kind: ProjectResourceKind) {
       }
     } catch (error) {
       toast.error(String(error));
+    } finally {
+      busy.value = null;
+      await load();
+    }
+  }
+  /** 将 Agent 本地已存在的资源导入资源库并认领为托管配置;原文件/配置由后端保留。 */
+  async function importLocal(resource: GlobalResourceDeployment): Promise<boolean> {
+    if (!snapshot.value || busy.value || !resource.local || resource.kind !== kind) {
+      return false;
+    }
+    busy.value = `${resource.resourceId}:${resource.agentId}`;
+    try {
+      await importGlobalResource({
+        kind,
+        resourceId: resource.resourceId,
+        agentId: resource.agentId,
+        expectedRevision: snapshot.value.revision,
+      });
+      toast.success(t("settings.resources.agents.addedToManagement", { name: resource.name }));
+      return true;
+    } catch (error) {
+      toast.error(String(error));
+      return false;
     } finally {
       busy.value = null;
       await load();
@@ -231,5 +256,5 @@ export function useGlobalResources(kind: ProjectResourceKind) {
       await load();
     }
   }
-  return { snapshot, loading, busy, load, add, addToAgent, toggle, remove };
+  return { snapshot, loading, busy, load, importLocal, add, addToAgent, toggle, remove };
 }

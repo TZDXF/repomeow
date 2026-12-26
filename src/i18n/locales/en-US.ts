@@ -3060,6 +3060,10 @@ export default {
           "Remove “{name}” from {agent}? This permanently deletes the local skill directory or MCP entry, including local changes. For linked skills, only the link is removed.",
         linked: "Symbolic link or reparse point",
         remove: "Remove from this agent",
+        addToManagement: "Add to Management",
+        addToManagementHint:
+          "Import into the resource library and manage this configuration. Reuses same-name library items and keeps the agent's existing files and settings.",
+        addedToManagement: 'Added "{name}" to resource management',
         addTitle: "Add {kind} to {agent}",
         addDescription:
           "Choose resources from the library. Resources already added to this agent are hidden.",

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onActivated, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import { Pencil, Plus, Trash2 } from "@lucide/vue";
@@ -55,7 +55,8 @@ async function load() {
   }
 }
 
-onMounted(() => {
+// 与 Skills / Agent 工具页一致,切回标签时同步资源库与全局部署状态。
+onActivated(() => {
   void load();
   void global.load();
 });

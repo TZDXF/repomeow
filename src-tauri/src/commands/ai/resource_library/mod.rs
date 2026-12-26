@@ -72,6 +72,11 @@ pub(crate) fn import_mcp(lib: &Library, def: &McpServerInput) -> RlResult<models
     ops::mcp_create(lib, def)
 }
 
+/// 供全局 Agent 本机资源「添加到管理」在补齐技能附加文件后提交库快照。
+pub(crate) fn commit_library_changes(lib: &Library, message: &str) -> RlResult<()> {
+    git::auto_commit(lib, message).map(|_| ())
+}
+
 async fn blocking<T, F>(f: F) -> RlResult<T>
 where
     T: Send + 'static,
