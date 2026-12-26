@@ -21,6 +21,9 @@ use crate::models::{GitWorktree, Project};
 use crate::time_util::now_ms;
 
 pub const CODE_PULSE_EVENT: &str = "code-pulse://snapshot";
+
+/// 悬浮窗已存在而被再次打开/聚焦时，定向发给该悬浮窗 label 以恢复监听的事件。
+pub const CODE_PULSE_OPEN_EVENT: &str = "code-pulse://open-window";
 const MAX_CANDLES: usize = 240;
 const MAX_MARKERS: usize = 160;
 const MAX_REFLOG_SCAN: usize = 500;
@@ -1278,11 +1281,17 @@ pub async fn open_code_pulse_window(app: AppHandle, project_id: i64) -> AppResul
     let project = project_for(&app, project_id)?;
     let label = format!("code-pulse-{project_id}");
     if let Some(window) = app.get_webview_window(&label) {
-        window
+        let focus_result = window
             .show()
             .and_then(|_| window.unminimize())
-            .and_then(|_| window.set_focus())
-            .map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?;
+            .and_then(|_| window.set_focus());
+        // 已存在的悬浮窗不会重新挂载前端：显式通知它恢复监听，不依赖 DOM focus 是否触发。
+        let _ = app.emit_to(
+            &label,
+            CODE_PULSE_OPEN_EVENT,
+            serde_json::json!({ "projectId": project_id }),
+        );
+        focus_result.map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?;
         return Ok(());
     }
     let builder = WebviewWindowBuilder::new(
@@ -1501,6 +1510,109 @@ mod tests {
         assert_eq!(scan.total_lines, 2);
         assert_eq!(scan.code_files, 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn dummy_pulse_session(subscribers: &[&str]) -> Arc<PulseSession> {
+        let mut store = SeriesStore::default();
+        store.apply(&[]);
+        let snapshot = build_snapshot(0, "test", "", &store, &[], &[]);
+        Arc::new(PulseSession {
+            subscribers: Mutex::new(subscribers.iter().map(|s| (*s).to_string()).collect()),
+            data: Mutex::new(PulseData {
+                project_id: 0,
+                project_name: "test".to_string(),
+                root_path: String::new(),
+                store,
+                snapshot,
+                markers: Vec::new(),
+                reflog_tips: HashMap::new(),
+                tags: HashMap::new(),
+                worktree_labels: HashMap::new(),
+                marker_seq: 0,
+            }),
+            stop: AtomicBool::new(false),
+        })
+    }
+
+    fn session_subscribers(session: &Arc<PulseSession>) -> HashSet<String> {
+        session.subscribers.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn window_close_only_removes_matching_window_subscribers_and_keeps_main_card_alive() {
+        // 使用独立负数 project_id 避免与并行测试或真实项目 id 冲突。
+        let project_id = -98_410_001;
+        let window_session = dummy_pulse_session(&[
+            "code-pulse-7:floating-a",
+            "code-pulse-7:floating-b",
+            "code-pulse-17:other-project-window",
+            "main:compact-card",
+        ]);
+        sessions()
+            .lock()
+            .unwrap()
+            .insert(project_id, window_session.clone());
+
+        // 悬浮窗销毁清理：只移除 "code-pulse-7:" 前缀的订阅，保留同窗口其它订阅规则外的会话与主窗口订阅。
+        remove_window_subscribers(project_id, "code-pulse-7");
+
+        assert!(!window_session.stop.load(Ordering::SeqCst));
+        assert!(sessions().lock().unwrap().contains_key(&project_id));
+        assert_eq!(
+            session_subscribers(&window_session),
+            HashSet::from([
+                "code-pulse-17:other-project-window".to_string(),
+                "main:compact-card".to_string(),
+            ])
+        );
+
+        // 主窗口卡片退订后才真正停止并移除会话。
+        remove_subscriber(project_id, "code-pulse-17:other-project-window");
+        assert!(!window_session.stop.load(Ordering::SeqCst));
+        remove_subscriber(project_id, "main:compact-card");
+        assert!(window_session.stop.load(Ordering::SeqCst));
+        assert!(!sessions().lock().unwrap().contains_key(&project_id));
+    }
+
+    #[test]
+    fn duplicate_unsubscribe_and_window_cleanup_are_idempotent_and_isolated() {
+        let project_id = -98_410_002;
+        let session = dummy_pulse_session(&["code-pulse-3:float", "main:compact"]);
+        sessions()
+            .lock()
+            .unwrap()
+            .insert(project_id, session.clone());
+
+        // 悬浮窗先退订自身（组件卸载与窗口销毁重复触发也不影响主窗口）。
+        remove_subscriber(project_id, "code-pulse-3:float");
+        remove_subscriber(project_id, "code-pulse-3:float");
+        remove_window_subscribers(project_id, "code-pulse-3");
+
+        assert!(!session.stop.load(Ordering::SeqCst));
+        assert_eq!(
+            session_subscribers(&session),
+            HashSet::from(["main:compact".to_string()])
+        );
+
+        // 主窗口 compact 卡片仍可正常退订并停止后端 watcher 线程。
+        remove_subscriber(project_id, "main:compact");
+        assert!(session.stop.load(Ordering::SeqCst));
+        assert!(sessions().lock().unwrap().get(&project_id).is_none());
+
+        // 窗口 label 相近的项目互不串扰（"code-pulse-1:" 不匹配 "code-pulse-11:..."）。
+        let prefix_project_id = -98_410_003;
+        let prefix_session = dummy_pulse_session(&["code-pulse-1:one", "code-pulse-11:eleven"]);
+        sessions()
+            .lock()
+            .unwrap()
+            .insert(prefix_project_id, prefix_session.clone());
+        remove_window_subscribers(prefix_project_id, "code-pulse-1");
+        assert_eq!(
+            session_subscribers(&prefix_session),
+            HashSet::from(["code-pulse-11:eleven".to_string()])
+        );
+        remove_subscriber(prefix_project_id, "code-pulse-11:eleven");
+        assert!(prefix_session.stop.load(Ordering::SeqCst));
     }
 
     #[test]

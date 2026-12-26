@@ -1,8 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
-import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { EChartsCoreOption } from "echarts/core";
 import {
   Activity,
@@ -16,10 +15,10 @@ import {
   Square,
   X,
 } from "@lucide/vue";
-import { nanoid } from "nanoid";
 import EChart from "@/components/common/EChart.vue";
 import { Button } from "@/components/ui/button";
 import { useChartTheme } from "@/composables/useChartTheme";
+import { useCodePulseMonitor } from "@/composables/useCodePulseMonitor";
 import {
   MARKER_COLORS,
   buildMarkerPoints,
@@ -29,7 +28,7 @@ import {
 import { formatTimeWithSeconds } from "@/lib/format";
 import { isMacOS } from "@/lib/platform";
 import { macosCodePulseLeadInsetPx } from "@/lib/titlebar";
-import { cmd, onListen } from "@/lib/tauri";
+import { cmd } from "@/lib/tauri";
 import { useSettingsStore } from "@/stores/settings";
 import type {
   CodePulseMarker,
@@ -71,20 +70,15 @@ const props = withDefaults(
     "#84cc16",
   ];
 
-const enabled = ref(props.standalone),
-  snapshot = ref<CodePulseSnapshot | null>(null),
-  loading = ref(false),
-  errorMessage = ref(""),
+const { enabled, snapshot, loading, errorMessage, toggleMonitoring } = useCodePulseMonitor({
+    projectId: () => props.project.id,
+    standalone: () => props.standalone,
+    sameContent: sameChartContent,
+  }),
   mode = ref<PulseMode>("merged"),
   hiddenMarkerKinds = ref<CodePulseMarkerKind[]>([]),
   alwaysOnTop = ref(true),
   resizing = ref(false);
-
-let subscribed = false,
-  subscriberId = `${getCurrentWindow().label}:${nanoid()}`,
-  subscriptionGeneration = 0,
-  disposed = false,
-  unlistenPromise: Promise<UnlistenFn> | undefined;
 
 /** 合并时仅合计序列；分 worktree 时全部工作区平铺展示，不做筛选。 */
 const displayedSeries = computed<CodePulseSeries[]>(() => {
@@ -463,63 +457,6 @@ function sameChartContent(a: CodePulseSnapshot, b: CodePulseSnapshot): boolean {
   );
 }
 
-async function unsubscribeBackend() {
-  try {
-    await cmd("unsubscribe_code_pulse", {
-      projectId: props.project.id,
-      subscriber: subscriberId,
-    });
-  } catch {
-    // 窗口关闭或后端会话已回收时忽略
-  }
-}
-
-async function startMonitoring() {
-  const generation = ++subscriptionGeneration;
-  loading.value = true;
-  errorMessage.value = "";
-  try {
-    const next = await cmd<CodePulseSnapshot>("subscribe_code_pulse", {
-      projectId: props.project.id,
-      subscriber: subscriberId,
-    });
-    if (disposed || generation !== subscriptionGeneration) {
-      await unsubscribeBackend();
-      return;
-    }
-    snapshot.value = next;
-    subscribed = true;
-  } catch (error) {
-    if (generation === subscriptionGeneration) {
-      errorMessage.value = String(error instanceof Error ? error.message : error);
-      enabled.value = false;
-    }
-  } finally {
-    if (generation === subscriptionGeneration) {
-      loading.value = false;
-    }
-  }
-}
-
-async function toggleMonitoring() {
-  enabled.value = !enabled.value;
-  if (enabled.value) {
-    await startMonitoring();
-    return;
-  }
-  subscriptionGeneration++;
-  subscribed = false;
-  loading.value = false;
-  await unsubscribeBackend();
-}
-
-function onWindowFocus() {
-  // 已存在的悬浮窗再次从卡片打开并聚焦时，若此前监听失败则自动恢复。
-  if (props.standalone && !enabled.value && !loading.value) {
-    void startMonitoring();
-  }
-}
-
 async function openFloatingWindow() {
   try {
     await cmd("open_code_pulse_window", { projectId: props.project.id });
@@ -572,37 +509,13 @@ async function startResize(event: PointerEvent) {
 }
 
 onMounted(async () => {
-  unlistenPromise = onListen<CodePulseSnapshot>("code-pulse://snapshot", (payload) => {
-    if (disposed || payload.projectId !== props.project.id) {
-      return;
-    }
-    if (snapshot.value && sameChartContent(snapshot.value, payload)) {
-      return;
-    }
-    snapshot.value = payload;
-  });
-  // 打开悬浮窗立即开始监听，不等待窗口置顶状态查询。
-  if (enabled.value) {
-    void startMonitoring();
-  }
   if (props.standalone) {
-    window.addEventListener("focus", onWindowFocus);
     try {
       alwaysOnTop.value = await getCurrentWindow().isAlwaysOnTop();
     } catch {
       // 保持默认置顶状态
     }
   }
-});
-
-onBeforeUnmount(() => {
-  window.removeEventListener("focus", onWindowFocus);
-  disposed = true;
-  subscriptionGeneration++;
-  if (subscribed || enabled.value) {
-    void unsubscribeBackend();
-  }
-  void unlistenPromise?.then((unlisten) => unlisten());
 });
 </script>
 
