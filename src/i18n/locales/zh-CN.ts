@@ -141,6 +141,8 @@ export default {
       "更新检查请求过于频繁（GitHub 匿名限额 60 次/小时），请稍后再试",
     resource_library_import_source_invalid: "导入来源无效:请选择有效的文件夹或 zip 压缩包",
     resource_library_skill_import_empty: "导入来源中没有找到包含 SKILL.md 的技能目录",
+    resource_library_global_import_conflict: "无法添加到管理:{context}",
+    resource_library_global_import_stale: "资源状态已变化，请刷新后重试",
     resource_library_archive_invalid: "压缩包不是有效的 zip 文件或已损坏",
     resource_library_archive_too_large: "压缩包超过大小上限",
     resource_library_url_invalid: "URL 必须以 http:// 或 https:// 开头",

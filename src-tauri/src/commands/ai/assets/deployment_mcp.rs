@@ -364,11 +364,19 @@ pub(super) fn parse_server_value(
         }
     }
     if target.dialect == "opencode" {
-        return match obj.get("type").and_then(Value::as_str) {
+        // OpenCode 允许省略 type,按 command / url 字段判别 local / remote。
+        let kind = match obj.get("type").and_then(Value::as_str) {
+            Some(kind @ ("local" | "remote")) => Some(kind),
+            Some(_) => None,
+            None if obj.get("command").is_some() => Some("local"),
+            None if obj.get("url").is_some() => Some("remote"),
+            None => None,
+        };
+        return match kind {
             Some("local") => {
                 let mut command = str_list(obj.get("command"));
                 if command.is_empty() {
-                    return Err(problem(name));
+                    return Err(problem(format!("{} (server: {name})", target.path)));
                 }
                 let args = command.split_off(1);
                 Ok(McpServerInput {
@@ -383,14 +391,14 @@ pub(super) fn parse_server_value(
                     .get("url")
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| problem(name))?;
+                    .ok_or_else(|| problem(format!("{} (server: {name})", target.path)))?;
                 Ok(McpServerInput {
                     url: Some(url.to_string()),
                     headers: str_map(obj.get("headers")),
                     ..base("http")
                 })
             }
-            _ => Err(problem(name)),
+            _ => Err(problem(format!("{} (server: {name})", target.path))),
         };
     }
     if let Some(command) = obj

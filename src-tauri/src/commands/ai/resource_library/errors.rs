@@ -50,6 +50,8 @@ pub mod codes {
     pub const MARKETPLACE_RATE_LIMITED: &str = "resource_library_marketplace_rate_limited";
     pub const IMPORT_SOURCE_INVALID: &str = "resource_library_import_source_invalid";
     pub const SKILL_IMPORT_EMPTY: &str = "resource_library_skill_import_empty";
+    pub const GLOBAL_IMPORT_CONFLICT: &str = "resource_library_global_import_conflict";
+    pub const GLOBAL_IMPORT_STALE: &str = "resource_library_global_import_stale";
     pub const ARCHIVE_INVALID: &str = "resource_library_archive_invalid";
     pub const ARCHIVE_TOO_LARGE: &str = "resource_library_archive_too_large";
     pub const URL_INVALID: &str = "resource_library_url_invalid";

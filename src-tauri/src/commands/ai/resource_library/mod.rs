@@ -39,7 +39,7 @@ use crate::ai::prompts::{fixed_system_prompt, DEFAULT_SKILL_SCAN_PROMPT};
 use crate::db::Db;
 use crate::error::{AppError, ErrorCode};
 
-use errors::codes;
+pub(crate) use errors::codes;
 use models::{
     MarketplaceUpdateStatus, SkillFileContent, SkillScanReport, SkillTokenReport, SyncOutcome,
     SyncRecord,

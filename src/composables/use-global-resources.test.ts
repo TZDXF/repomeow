@@ -205,7 +205,7 @@ describe("useGlobalResources batch add", () => {
     const result = await global.importLocal(local);
 
     expect(result).toBe(false);
-    expect(mocks.toastError).toHaveBeenCalledWith("Error: import failed");
+    expect(mocks.toastError).toHaveBeenCalledWith("import failed");
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
     expect(global.snapshot.value?.deployments[0]?.local).toBe(true);
     expect(global.busy.value).toBeNull();

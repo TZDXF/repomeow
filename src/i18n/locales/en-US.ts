@@ -158,6 +158,9 @@ export default {
       "Invalid import source: pick a valid folder or zip archive",
     resource_library_skill_import_empty:
       "No skill folders with SKILL.md were found in the import source",
+    resource_library_global_import_conflict: "Cannot add to management: {context}",
+    resource_library_global_import_stale:
+      "Resources changed in another view. Refresh and try again",
     resource_library_archive_invalid: "The archive is not a valid zip file or is corrupted",
     resource_library_archive_too_large: "The archive exceeds the size limit",
     resource_library_url_invalid: "URL must start with http:// or https://",

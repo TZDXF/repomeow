@@ -2,9 +2,10 @@
 //!
 //! 与项目部署共用技能树、MCP 方言转换和原子写；部署基线独立保存，
 //! 不写入资源库 git 仓库，也不会把某个 Agent 的全量配置覆盖成资源库快照。
+use super::super::resource_library::codes;
 use super::super::resource_library::{
     store::{is_safe_directory, lock_op, Library, DIR_SKILLS, FILE_SKILLS},
-    McpServer, RlResult, SkillLibrary,
+    McpServer, RlError, RlResult, SkillLibrary,
 };
 use super::deployment_io::{
     atomic_write, json_hash, problem, read_tree, replace_tree, safe_path, tree_hash,
@@ -12,6 +13,7 @@ use super::deployment_io::{
 use super::deployment_mcp::{definition, parse_server_value, McpDocument};
 use super::McpTarget;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -208,7 +210,7 @@ fn state_path(library: &Library) -> PathBuf {
         .unwrap_or_else(|| library.root())
         .join("global-ai-resources.json")
 }
-fn read_state(path: &Path, root: &Path) -> RlResult<GlobalState> {
+fn read_state(path: &Path, _root: &Path) -> RlResult<GlobalState> {
     let state = match fs::read(path) {
         Ok(bytes) => {
             serde_json::from_slice::<GlobalState>(&bytes).map_err(|e| problem(e.to_string()))?
@@ -240,10 +242,9 @@ fn read_state(path: &Path, root: &Path) -> RlResult<GlobalState> {
         if !valid {
             return Err(problem("invalid global deployment record"));
         }
-        // 本机资源可能是链接。读清单只验证位置，实际操作仍逐次检查路径。
-        if !entry.local() {
-            safe_path(root, &entry.path)?;
-        }
+        // 清单路径已被上面的 parent == skill_path / mcp.path 精确约束；
+        // 已认领链接或非普通父目录读取时不再因 symlink 让整份清单失效，
+        // 所有写入操作(apply_one/replace_tree)仍逐次执行 safe_path 检查。
     }
     Ok(state)
 }
@@ -305,6 +306,32 @@ fn source_deployment(
         _ => Err(problem(kind)),
     }
 }
+/// 路径任意分量(技能目录本身或 skills 父目录)是否为符号链接。
+fn path_has_link(root: &Path, relative: &str) -> bool {
+    let mut current = root.to_path_buf();
+    for component in Path::new(relative).components() {
+        let std::path::Component::Normal(part) = component else {
+            return false;
+        };
+        current.push(part);
+        if fs::symlink_metadata(&current).is_ok_and(|m| super::deployment_io::is_link(&m)) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 读取已登记的静态 MCP 目标中的单个服务器定义；配置文件为链接时只读跟随，不做写入。
+fn read_global_mcp_entry(root: &Path, target: &McpTarget, name: &str) -> RlResult<Option<Value>> {
+    if safe_path(root, target.path).is_ok() {
+        return McpDocument::read(root, target)?.entry(target, name);
+    }
+    Ok(super::read_mcp_servers(&root.join(target.path), target)
+        .into_iter()
+        .find(|server| server.name == name)
+        .map(|server| server.config))
+}
+
 fn current_hash(root: &Path, entry: &GlobalDeployment) -> RlResult<Option<String>> {
     if entry.kind == "skills" {
         if entry.local() {
@@ -316,6 +343,19 @@ fn current_hash(root: &Path, entry: &GlobalDeployment) -> RlResult<Option<String
                     super::deployment_io::hash(link.as_os_str().as_encoded_bytes())
                 )));
             }
+        } else if path_has_link(root, &entry.path) {
+            // 已认领为库资源的本地链接条目：读取解析后的真实目录树计算内容哈希，
+            // 原链接保持原样，与库内副本做内容级对比。
+            let resolved = match fs::canonicalize(root.join(&entry.path)) {
+                Ok(path) => path,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e.into()),
+            };
+            if !resolved.is_dir() {
+                return Ok(None);
+            }
+            let tree = read_tree(&resolved)?;
+            return Ok(Some(tree_hash(&tree)));
         }
         let path = safe_path(root, &entry.path)?;
         if !path.exists() {
@@ -328,8 +368,7 @@ fn current_hash(root: &Path, entry: &GlobalDeployment) -> RlResult<Option<String
         Ok(Some(tree_hash(&tree)))
     } else {
         let target = mcp_target(target(&entry.agent_id)?)?;
-        Ok(McpDocument::read(root, target)?
-            .entry(target, &entry.name)?
+        Ok(read_global_mcp_entry(root, target, &entry.name)?
             .as_ref()
             .map(json_hash))
     }
@@ -476,6 +515,32 @@ pub struct GlobalImportOutcome {
 /// 把 Agent 本地已有的 Skills / MCP 收入资源库,并把该条本地登记改挂到库资源 ID。
 /// 原目录或配置项保持原样:库条目按现状复制,部署指纹取当前内容;同名库条目直接复用,
 /// 与项目非托管「导入」语义一致。重复点击由 `local()` 状态与 revision 共同拦截。
+fn import_problem(message: impl Into<String>) -> RlError {
+    RlError::coded(codes::GLOBAL_IMPORT_CONFLICT, message)
+}
+
+/// 提取底层错误可展示的上下文;部分库错误 message 为空时用错误码兜底,避免空冒号。
+fn error_reason(err: &RlError) -> String {
+    let message = err.message();
+    if message.trim().is_empty() {
+        err.code().to_string()
+    } else {
+        message
+    }
+}
+
+/// 本机技能相对路径必须是目标 skills 目录的直接子目录,防止清单异常时越界。
+fn validate_local_skill_path(target: &GlobalTarget, path: &str) -> RlResult<()> {
+    let rel = Path::new(path);
+    let valid_name = rel
+        .file_name()
+        .is_some_and(|name| !name.to_string_lossy().contains(':'));
+    if rel.parent() != Some(Path::new(target.skill_path)) || !valid_name {
+        return Err(import_problem(path));
+    }
+    Ok(())
+}
+
 fn import_local(
     library: &Library,
     root: &Path,
@@ -486,32 +551,50 @@ fn import_local(
     id: &str,
 ) -> RlResult<GlobalImportOutcome> {
     if !matches!(kind, "skills" | "mcp") {
-        return Err(problem(kind));
+        return Err(import_problem(kind));
     }
     let target = target(agent)?;
     let index = state
         .deployments
         .iter()
         .position(|e| e.kind == kind && e.agent_id == agent && e.resource_id == id)
-        .ok_or_else(|| problem("local global resource not found"))?;
+        .ok_or_else(|| import_problem(format!("{agent}: local record {id} not found")))?;
     let local = state.deployments[index].clone();
     if !local.local() || (kind == "mcp" && target.mcp.is_none()) {
-        return Err(problem("resource is already managed"));
+        return Err(import_problem(format!(
+            "{} [{}] is already managed",
+            local.path, local.name
+        )));
     }
-    // safe_path 拒绝符号链接与越界路径;失败的导入不会触碰原文件或清单。
-    safe_path(root, &local.path)?;
 
     if kind == "skills" {
-        let tree = read_tree(&safe_path(root, &local.path)?)?;
-        let body = tree
+        validate_local_skill_path(target, &local.path)?;
+        // 本机技能目录常为指向中央仓库/CC Switch 的符号链接:解析到真实目录读取内容,
+        // 库内仍存普通副本,不触碰原链接也不触碰链接目标;嵌套链接/超限由 read_tree 拒绝并报具体路径。
+        let resolved = fs::canonicalize(root.join(&local.path))
+            .map_err(|e| import_problem(format!("{}: {e}", local.path)))?;
+        if !resolved.is_dir() {
+            return Err(import_problem(format!("{}: not a directory", local.path)));
+        }
+        let tree = read_tree(&resolved)
+            .map_err(|e| import_problem(format!("{}: {}", local.path, error_reason(&e))))?;
+        let body_file = tree
             .get("SKILL.md")
-            .ok_or_else(|| problem("SKILL.md missing"))?;
-        let body = std::str::from_utf8(&body.bytes).map_err(|e| problem(e.to_string()))?;
-        let (name, description) = super::parse_skill_frontmatter(body);
-        let name = name
+            .ok_or_else(|| import_problem(format!("{}/SKILL.md missing", local.path)))?;
+        let body = std::str::from_utf8(&body_file.bytes)
+            .map_err(|e| import_problem(format!("{} SKILL.md: {e}", local.path)))?;
+        let (frontmatter_name, description) = super::parse_skill_frontmatter(body);
+        // 扫描登记在前缀名为空时回退目录名,认领导入同样回退目录名(skill_create 会自动补 frontmatter)。
+        let name = frontmatter_name
             .map(|n| n.trim().to_string())
             .filter(|n| !n.is_empty())
-            .ok_or_else(|| problem(&local.path))?;
+            .or_else(|| {
+                Path::new(&local.path)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().trim().to_string())
+                    .filter(|n| !n.is_empty())
+            })
+            .ok_or_else(|| import_problem(format!("{}: missing skill name", local.path)))?;
         let data: SkillLibrary = library.read_plain_json(FILE_SKILLS)?;
         let existing = data.skills.iter().find(|s| s.name == name).cloned();
         let collision_id = existing.as_ref().map(|s| s.id.as_str());
@@ -525,16 +608,17 @@ fn import_local(
                 &name,
                 description,
                 body.to_string(),
-            )?;
+            )
+            .map_err(|e| import_problem(format!("{}: {}", name, error_reason(&e))))?;
             let dest = safe_path(library.root(), &format!("{DIR_SKILLS}/{}", skill.directory))?;
             let mut extra_written = false;
             for (rel, file) in &tree {
                 if rel == "SKILL.md" {
                     continue;
                 }
-                let target = safe_path(&dest, rel)?;
-                atomic_write(&target, &file.bytes)?;
-                fs::set_permissions(&target, file.permissions.clone())?;
+                let dest_file = safe_path(&dest, rel)?;
+                atomic_write(&dest_file, &file.bytes)?;
+                fs::set_permissions(&dest_file, file.permissions.clone())?;
                 extra_written = true;
             }
             if extra_written {
@@ -566,10 +650,29 @@ fn import_local(
     }
 
     let mcp = mcp_target(target)?;
-    let value = McpDocument::read(root, mcp)?
-        .entry(mcp, &local.name)?
-        .ok_or_else(|| problem(&local.name))?;
-    let def = parse_server_value(mcp, &local.name, &value)?;
+    let value = read_global_mcp_entry(root, mcp, &local.name)
+        .map_err(|e| {
+            import_problem(format!(
+                "{} [{}]: {}",
+                mcp.path,
+                local.name,
+                error_reason(&e)
+            ))
+        })?
+        .ok_or_else(|| {
+            import_problem(format!(
+                "{} (server key {} not found)",
+                mcp.path, local.name
+            ))
+        })?;
+    let def = parse_server_value(mcp, &local.name, &value).map_err(|e| {
+        import_problem(format!(
+            "{} [{}]: {}",
+            mcp.path,
+            local.name,
+            error_reason(&e)
+        ))
+    })?;
     let list: Vec<McpServer> = library.read_mcp_json()?;
     let existing = list.iter().find(|m| m.name == def.name.trim()).cloned();
     ensure_no_peer_collision(
@@ -583,10 +686,16 @@ fn import_local(
     let (server, existed) = if let Some(server) = existing {
         (server, true)
     } else {
-        (
-            crate::commands::ai::resource_library::import_mcp(library, &def)?,
-            false,
-        )
+        let created =
+            crate::commands::ai::resource_library::import_mcp(library, &def).map_err(|e| {
+                import_problem(format!(
+                    "{} [{}]: {}",
+                    mcp.path,
+                    local.name,
+                    error_reason(&e)
+                ))
+            })?;
+        (created, false)
     };
     // MCP 的 current_hash 按配置键名定位,必须保留本地实际键名(local.name)。
     let fingerprint = json_hash(&value);
@@ -617,17 +726,17 @@ fn ensure_no_peer_collision(
     library_id: Option<&str>,
     local: &GlobalDeployment,
 ) -> RlResult<()> {
-    let collides = state.deployments.iter().any(|peer| {
+    let peer = state.deployments.iter().find(|peer| {
         peer.kind == kind
             && peer.agent_id == agent
             && peer.resource_id != local_id
             && (library_id.is_some_and(|lib_id| peer.resource_id == lib_id)
                 || (peer.path == local.path && (kind == "skills" || peer.name == local.name)))
     });
-    if collides {
-        return Err(problem(format!(
-            "resource collision: {} ({})",
-            local.path, local.name
+    if let Some(peer) = peer {
+        return Err(import_problem(format!(
+            "{agent}: local {} [key={}] conflicts with {} [key={}, id={}]",
+            local.path, local.name, peer.path, peer.name, peer.resource_id
         )));
     }
     Ok(())
@@ -662,9 +771,7 @@ pub async fn global_ai_import(
         let path = state_path(&library);
         let mut state = read_state(&path, &root)?;
         if revision(&state, &kind)? != expected_revision {
-            return Err(problem(
-                "configuration changed in another view; refresh before applying",
-            ));
+            return Err(RlError::coded(codes::GLOBAL_IMPORT_STALE, ""));
         }
         import_local(
             &library,
@@ -806,10 +913,9 @@ fn apply_one(
             return Err(problem("global configuration changed during apply"));
         }
         if !selected
-            && old_location.local()
-            && current
-                .as_deref()
-                .is_some_and(|hash| hash.starts_with("link:"))
+            && kind == "skills"
+            && fs::symlink_metadata(root.join(&old_location.path))
+                .is_ok_and(|meta| super::deployment_io::is_link(&meta))
         {
             // 只解除技能目录链接，绝不递归删除链接目标。
             let link = root.join(&old_location.path);
@@ -1917,43 +2023,262 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn import_local_linked_skill_is_rejected_without_touching_link_or_target() {
+    fn import_local_symlinked_skill_keeps_link_target_and_becomes_configured() {
         use std::os::unix::fs::symlink;
         let dir = test_dir();
         let home = dir.as_path().join("home");
-        let external = dir.as_path().join("external-skill");
-        fs::create_dir_all(&external).unwrap();
-        fs::create_dir_all(home.join(".codex/skills")).unwrap();
+        let external = dir.as_path().join("central-skills/linked-skill");
+        fs::create_dir_all(external.join("scripts")).unwrap();
         fs::write(
             external.join("SKILL.md"),
-            "---\nname: linked-skill\n---\nlinked\n",
+            "---\nname: linked-skill\ndescription: linked\n---\nbody\n",
         )
         .unwrap();
+        fs::write(external.join("scripts/run.sh"), "echo linked\n").unwrap();
+        fs::create_dir_all(home.join(".codex/skills")).unwrap();
         symlink(&external, home.join(".codex/skills/linked-skill")).unwrap();
         let library = Library::new(dir.as_path().join("library"));
         library.ensure().unwrap();
         let path = state_path(&library);
         let snap = snapshot(&library, &home, "skills").unwrap();
-        assert!(snap.deployments[0].linked);
+        assert!(snap.deployments[0].local && snap.deployments[0].linked);
         let local_id = snap.deployments[0].resource_id.clone();
         let mut state = read_state(&path, &home).unwrap();
 
-        assert!(
-            import_local(&library, &home, &path, &mut state, "skills", "codex", &local_id,)
-                .is_err()
-        );
+        let outcome = import_local(
+            &library, &home, &path, &mut state, "skills", "codex", &local_id,
+        )
+        .unwrap();
+        // 原链接与外部源目录均保持不变。
         assert!(
             fs::symlink_metadata(home.join(".codex/skills/linked-skill"))
                 .unwrap()
                 .file_type()
                 .is_symlink()
         );
-        assert!(library
-            .read_plain_json::<SkillLibrary>(FILE_SKILLS)
+        assert_eq!(
+            fs::read_to_string(external.join("scripts/run.sh")).unwrap(),
+            "echo linked\n"
+        );
+        let skills: SkillLibrary = library.read_plain_json(FILE_SKILLS).unwrap();
+        assert_eq!(skills.skills.len(), 1);
+        let lib_dir = library
+            .root()
+            .join(DIR_SKILLS)
+            .join(&skills.skills[0].directory);
+        assert_eq!(
+            fs::read_to_string(lib_dir.join("scripts/run.sh")).unwrap(),
+            "echo linked\n"
+        );
+
+        // 转托管后再次扫描不重复登记,read_state 可正常加载,状态为 configured。
+        let after = snapshot(&library, &home, "skills").unwrap();
+        assert_eq!(after.deployments.len(), 1);
+        assert!(!after.deployments[0].local);
+        assert_eq!(after.deployments[0].resource_id, outcome.resource_id);
+        assert_eq!(after.deployments[0].status, "configured");
+        assert!(read_state(&path, &home).is_ok());
+
+        // 之后从 Agent 移除时只解除链接,外部源目录仍保留。
+        let mut state = read_state(&path, &home).unwrap();
+        apply_one(
+            &library,
+            &home,
+            &path,
+            &mut state,
+            "skills",
+            "codex",
+            &outcome.resource_id,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(fs::symlink_metadata(home.join(".codex/skills/linked-skill")).is_err());
+        assert!(external.join("SKILL.md").is_file());
+        assert!(state.deployments.is_empty());
+    }
+
+    #[test]
+    fn import_local_skill_without_frontmatter_name_uses_directory_name() {
+        let dir = test_dir();
+        let home = dir.as_path().join("home");
+        let skill_dir = home.join(".claude/skills/plain-skill");
+        fs::create_dir_all(&skill_dir).unwrap();
+        fs::write(
+            skill_dir.join("SKILL.md"),
+            "Just plain instructions without frontmatter.\n",
+        )
+        .unwrap();
+        let library = Library::new(dir.as_path().join("library"));
+        library.ensure().unwrap();
+        let path = state_path(&library);
+        let snap = snapshot(&library, &home, "skills").unwrap();
+        assert_eq!(snap.deployments[0].name, "plain-skill");
+        let local_id = snap.deployments[0].resource_id.clone();
+        let mut state = read_state(&path, &home).unwrap();
+
+        let outcome = import_local(
+            &library, &home, &path, &mut state, "skills", "claude", &local_id,
+        )
+        .unwrap();
+        let skills: SkillLibrary = library.read_plain_json(FILE_SKILLS).unwrap();
+        assert_eq!(skills.skills.len(), 1);
+        assert_eq!(skills.skills[0].id, outcome.resource_id);
+        assert_eq!(skills.skills[0].name, "plain-skill");
+        let lib_body = fs::read_to_string(
+            library
+                .root()
+                .join(DIR_SKILLS)
+                .join(&skills.skills[0].directory)
+                .join("SKILL.md"),
+        )
+        .unwrap();
+        assert_eq!(
+            super::super::parse_skill_frontmatter(&lib_body)
+                .0
+                .as_deref(),
+            Some("plain-skill")
+        );
+        // 原文件不补写、不改动。
+        assert_eq!(
+            fs::read_to_string(skill_dir.join("SKILL.md")).unwrap(),
+            "Just plain instructions without frontmatter.\n"
+        );
+        let after = snapshot(&library, &home, "skills").unwrap();
+        assert_eq!(after.deployments.len(), 1);
+        assert!(!after.deployments[0].local);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn import_local_mcp_with_symlinked_config_keeps_config_bytes() {
+        use std::os::unix::fs::symlink;
+        let dir = test_dir();
+        let home = dir.as_path().join("home");
+        fs::create_dir_all(&home).unwrap();
+        let external_cfg = dir.as_path().join("external-claude.json");
+        let raw =
+            r#"{"mcpServers":{"context":{"type":"stdio","command":"node","args":["srv.js"]}}}"#;
+        fs::write(&external_cfg, raw).unwrap();
+        symlink(&external_cfg, home.join(".claude.json")).unwrap();
+        let library = Library::new(dir.as_path().join("library"));
+        library.ensure().unwrap();
+        let path = state_path(&library);
+        let snap = snapshot(&library, &home, "mcp").unwrap();
+        assert_eq!(snap.deployments.len(), 1);
+        assert!(snap.deployments[0].local);
+        let local_id = snap.deployments[0].resource_id.clone();
+        let mut state = read_state(&path, &home).unwrap();
+
+        import_local(
+            &library, &home, &path, &mut state, "mcp", "claude", &local_id,
+        )
+        .unwrap();
+        assert!(fs::symlink_metadata(home.join(".claude.json"))
             .unwrap()
-            .skills
-            .is_empty());
-        assert_eq!(state.deployments.len(), 1);
-        assert!(state.deployments[0].local());
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&external_cfg).unwrap(), raw);
+        let after = snapshot(&library, &home, "mcp").unwrap();
+        assert_eq!(after.deployments.len(), 1);
+        assert!(!after.deployments[0].local);
+        assert_eq!(after.deployments[0].status, "configured");
+    }
+
+    #[test]
+    fn import_local_opencode_mcp_without_explicit_type_imports_command_array() {
+        let dir = test_dir();
+        let home = dir.as_path().join("home");
+        fs::create_dir_all(home.join(".config/opencode")).unwrap();
+        fs::write(
+            home.join(".config/opencode/opencode.jsonc"),
+            r#"{
+  // local MCP without explicit type
+  "mcp": { "untyped": { "command": ["npx", "-y", "srv"], "environment": { "A": "b" } } },
+}"#,
+        )
+        .unwrap();
+        let library = Library::new(dir.as_path().join("library"));
+        library.ensure().unwrap();
+        let path = state_path(&library);
+        let snap = snapshot(&library, &home, "mcp").unwrap();
+        assert_eq!(snap.deployments.len(), 1);
+        let local_id = snap.deployments[0].resource_id.clone();
+        let mut state = read_state(&path, &home).unwrap();
+
+        import_local(
+            &library, &home, &path, &mut state, "mcp", "opencode", &local_id,
+        )
+        .unwrap();
+        let servers: Vec<McpServer> = library.read_mcp_json().unwrap();
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].transport, "stdio");
+        assert_eq!(servers[0].command.as_deref(), Some("npx"));
+        assert_eq!(servers[0].args, vec!["-y", "srv"]);
+        assert_eq!(servers[0].env.get("A").map(String::as_str), Some("b"));
+    }
+
+    #[test]
+    fn import_local_conflict_error_carries_code_and_concrete_peer_context() {
+        let dir = test_dir();
+        let home = dir.as_path().join("home");
+        fs::create_dir_all(home.join(".codex/skills/same-copy")).unwrap();
+        fs::write(
+            home.join(".codex/skills/same-copy/SKILL.md"),
+            "---\nname: same\n---\nlocal copy\n",
+        )
+        .unwrap();
+        let library = Library::new(dir.as_path().join("library"));
+        library.ensure().unwrap();
+        library
+            .write_plain_json(
+                FILE_SKILLS,
+                &serde_json::json!({
+                    "groups": [],
+                    "skills": [{"id": "skill-1", "directory": "same", "name": "same", "description": "", "sortOrder": 0, "createdAt": 0, "updatedAt": 0}]
+                }),
+            )
+            .unwrap();
+        fs::create_dir_all(library.root().join(DIR_SKILLS).join("same")).unwrap();
+        fs::write(
+            library.root().join(DIR_SKILLS).join("same/SKILL.md"),
+            "---\nname: same\n---\nmanaged\n",
+        )
+        .unwrap();
+        let path = state_path(&library);
+        let mut state = read_state(&path, &home).unwrap();
+        apply_one(
+            &library, &home, &path, &mut state, "skills", "codex", "skill-1", true, false,
+        )
+        .unwrap();
+        snapshot(&library, &home, "skills").unwrap();
+        let mut state = read_state(&path, &home).unwrap();
+        let local_id = state
+            .deployments
+            .iter()
+            .find(|d| d.local())
+            .unwrap()
+            .resource_id
+            .clone();
+
+        let err = import_local(
+            &library, &home, &path, &mut state, "skills", "codex", &local_id,
+        )
+        .err()
+        .expect("expected conflict error");
+        assert_eq!(err.code(), "resource_library_global_import_conflict");
+        let msg = err.message();
+        assert!(
+            msg.contains(".codex/skills/same-copy"),
+            "missing local path: {msg}"
+        );
+        assert!(
+            msg.contains("skill-1"),
+            "missing conflicting library id: {msg}"
+        );
+        assert!(
+            msg.contains(".codex/skills/same"),
+            "missing peer path: {msg}"
+        );
     }
 }

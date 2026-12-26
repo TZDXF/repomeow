@@ -11,6 +11,10 @@ import {
   type GlobalResourceTarget,
 } from "@/lib/global-ai-resources";
 
+function errorText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
 /** 全局部署的并发 revision 与逐 Agent 失败结果统一处理；页面切换后重新读取本机状态。 */
 export function useGlobalResources(kind: ProjectResourceKind) {
   const { t } = useI18n(),
@@ -29,7 +33,7 @@ export function useGlobalResources(kind: ProjectResourceKind) {
       }
     } catch (error) {
       if (seq === sequence) {
-        toast.error(String(error));
+        toast.error(errorText(error));
       }
     } finally {
       if (seq === sequence) {
@@ -84,7 +88,7 @@ export function useGlobalResources(kind: ProjectResourceKind) {
         toast.success(t(messageKey, { name: resourceName, agent: agent.name }));
       }
     } catch (error) {
-      toast.error(String(error));
+      toast.error(errorText(error));
     } finally {
       busy.value = null;
       await load();
@@ -106,7 +110,7 @@ export function useGlobalResources(kind: ProjectResourceKind) {
       toast.success(t("settings.resources.agents.addedToManagement", { name: resource.name }));
       return true;
     } catch (error) {
-      toast.error(String(error));
+      toast.error(errorText(error));
       return false;
     } finally {
       busy.value = null;
@@ -153,7 +157,7 @@ export function useGlobalResources(kind: ProjectResourceKind) {
       );
       return true;
     } catch (error) {
-      toast.error(String(error));
+      toast.error(errorText(error));
       return false;
     } finally {
       busy.value = null;
@@ -249,7 +253,7 @@ export function useGlobalResources(kind: ProjectResourceKind) {
       }
       return true;
     } catch (error) {
-      toast.error(String(error));
+      toast.error(errorText(error));
       return false;
     } finally {
       busy.value = null;

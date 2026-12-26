@@ -89,6 +89,36 @@ describe("translateCommandError / cmd 本地化路径(新契约)", () => {
       expect(translateCommandErrorForTest({ code: "db_error", message: "" })).toBe("数据库错误");
     });
 
+    it("project_ai_conflict:回填 {context} 占位符,不能只剩空冒号", () => {
+      const detail = ".claude/skills/foo [foo] vs .claude/skills/foo [id=sk_1]";
+      expect(
+        translateCommandErrorForTest({
+          code: "project_ai_conflict",
+          message: detail,
+        }),
+      ).toBe(`配置冲突或资源不可用:${detail}`);
+    });
+
+    it("io_error:追加底层 OS 原因,不能只显示笼统的 IO 错误", () => {
+      expect(
+        translateCommandErrorForTest({
+          code: "io_error",
+          message: "No such file or directory (os error 2)",
+        }),
+      ).toBe("IO 错误\nNo such file or directory (os error 2)");
+    });
+
+    it("resource_library_global_import_conflict:展示本机项与冲突目标详情", () => {
+      const detail =
+        "claude: local .claude/skills/foo [key=foo] conflicts with .claude/skills/foo [key=foo, id=sk_1]";
+      expect(
+        translateCommandErrorForTest({
+          code: "resource_library_global_import_conflict",
+          message: detail,
+        }),
+      ).toBe(`无法添加到管理:${detail}`);
+    });
+
     it("特定码 (git_repo_not_found):仅展示友好文案,message 为空不追加", () => {
       const serialized = { code: "git_repo_not_found", message: "" };
       expect(translateCommandErrorForTest(serialized)).toBe("远端仓库不存在或当前账号没有访问权限");
