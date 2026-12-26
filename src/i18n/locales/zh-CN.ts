@@ -2071,6 +2071,7 @@ export default {
     title: "代码心跳",
     modeMerged: "合并",
     modeSplit: "分 worktree",
+    switchMode: "切换模式（当前：{mode}）",
     stopWatching: "停止监听",
     subtitle: "实时监听主工作区与所有本地 worktree，把每一次代码量变化刻成 K 线",
     listening: "监听中",

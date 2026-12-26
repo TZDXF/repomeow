@@ -2169,6 +2169,7 @@ export default {
     title: "Code Pulse",
     modeMerged: "Merged",
     modeSplit: "By worktree",
+    switchMode: "Switch mode (current: {mode})",
     stopWatching: "Stop watching",
     subtitle:
       "Watch the main workspace and every local worktree, turning line-count changes into candlesticks",

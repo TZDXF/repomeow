@@ -94,6 +94,59 @@ export function macosCodePulseLeadInsetPx(zoomPercent: number): number {
 }
 
 /**
+ * 代码心跳浮窗悬浮工具栏切换到紧凑形态的容器宽度阈值(CSS px)。
+ * 非紧凑形态下 macOS 双按钮文字模式组约 120px + 右侧置顶/关闭约 58px，加上 84px 左安全距
+ * 后需要 ~270px 才不拥挤，留到 300px 阈值保证常见窗口宽度也不换行。
+ */
+export const CODE_PULSE_TOOLBAR_COMPACT_BREAKPOINT_PX = 300;
+
+/** 紧凑工具栏右侧内边距（对应 pr-1 的 4px，与内联 paddingLeft 搭配）。 */
+export const CODE_PULSE_COMPACT_RIGHT_INSET_PX = 4;
+/** 紧凑模式单图标按钮组外框宽度（size-6 按钮 24px + 两侧 p-0.5 各 2px）。 */
+export const CODE_PULSE_COMPACT_MODE_WIDTH_PX = 28;
+/** 紧凑模式单个置顶/关闭按钮宽度（Button size="icon-xs" 为 size-6）。 */
+export const CODE_PULSE_COMPACT_ACTION_BUTTON_PX = 24;
+
+export function isCodePulseCompactToolbar(widthCssPx: number): boolean {
+  return !(widthCssPx >= CODE_PULSE_TOOLBAR_COMPACT_BREAKPOINT_PX);
+}
+
+export interface CodePulseCompactToolbarFit {
+  leadInsetPx: number;
+  rightInsetPx: number;
+  availableContentPx: number;
+  modeWidthPx: number;
+  actionsWidthPx: number;
+  /** 模式图标与右侧按钮组各自都能放进可用内容宽度（配合 flex-wrap 分行渲染）。 */
+  fits: boolean;
+}
+
+/**
+ * 核算紧凑工具栏在指定容器宽度下的单行/分行几何预算：
+ * 外层 .code-pulse-toolbar 在窄宽度开启 flex-wrap，模式组与右侧按钮组各自作为 flex item，
+ * 放不下时右侧按钮组（ml-auto）换到下一行并贴右对齐，所有行均从 leadInsetPx 之后开始，
+ * 因此既不压交通灯安全区，也不溢出窗口右边缘。
+ */
+export function codePulseCompactToolbarFit(
+  containerWidthPx: number,
+  leadInsetPx: number,
+): CodePulseCompactToolbarFit {
+  const rightInsetPx = CODE_PULSE_COMPACT_RIGHT_INSET_PX,
+    width = Number.isFinite(containerWidthPx) ? Math.max(0, containerWidthPx) : 0,
+    availableContentPx = Math.max(0, width - leadInsetPx - rightInsetPx),
+    modeWidthPx = CODE_PULSE_COMPACT_MODE_WIDTH_PX,
+    actionsWidthPx = CODE_PULSE_COMPACT_ACTION_BUTTON_PX * 2;
+  return {
+    leadInsetPx,
+    rightInsetPx,
+    availableContentPx,
+    modeWidthPx,
+    actionsWidthPx,
+    fits: modeWidthPx <= availableContentPx && actionsWidthPx <= availableContentPx,
+  };
+}
+
+/**
  * macOS 标题栏在屏幕上的实际高度(pt):`--titlebar-height` 的 CSS px × 缩放倍率。
  * 后端 `sync_macos_traffic_lights` 用它设置交通灯容器高度并把按钮垂直居中。
  */

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
 import type { EChartsCoreOption } from "echarts/core";
@@ -27,7 +27,11 @@ import {
 } from "@/lib/code-pulse";
 import { formatTimeWithSeconds } from "@/lib/format";
 import { isMacOS } from "@/lib/platform";
-import { macosCodePulseLeadInsetPx } from "@/lib/titlebar";
+import {
+  CODE_PULSE_COMPACT_RIGHT_INSET_PX,
+  isCodePulseCompactToolbar,
+  macosCodePulseLeadInsetPx,
+} from "@/lib/titlebar";
 import { cmd } from "@/lib/tauri";
 import { useSettingsStore } from "@/stores/settings";
 import type {
@@ -78,7 +82,27 @@ const { enabled, snapshot, loading, errorMessage, toggleMonitoring } = useCodePu
   mode = ref<PulseMode>("merged"),
   hiddenMarkerKinds = ref<CodePulseMarkerKind[]>([]),
   alwaysOnTop = ref(true),
-  resizing = ref(false);
+  resizing = ref(false),
+  toolbarRef = ref<HTMLElement | null>(null),
+  toolbarWidthPx = ref(0),
+  compactToolbar = computed(() => isCodePulseCompactToolbar(toolbarWidthPx.value)),
+  compactModeTitle = computed(() =>
+    t("codePulse.switchMode", {
+      mode: mode.value === "merged" ? t("codePulse.modeMerged") : t("codePulse.modeSplit"),
+    }),
+  );
+
+let toolbarResizeObserver: ResizeObserver | null = null;
+
+function cyclePulseMode() {
+  mode.value = mode.value === "merged" ? "split" : "merged";
+}
+
+function updateToolbarWidth() {
+  const el = toolbarRef.value,
+    measured = el?.clientWidth || (typeof window !== "undefined" ? window.innerWidth : 0);
+  toolbarWidthPx.value = measured;
+}
 
 /** 合并时仅合计序列；分 worktree 时全部工作区平铺展示，不做筛选。 */
 const displayedSeries = computed<CodePulseSeries[]>(() => {
@@ -510,12 +534,22 @@ async function startResize(event: PointerEvent) {
 
 onMounted(async () => {
   if (props.standalone) {
+    updateToolbarWidth();
+    if (typeof ResizeObserver !== "undefined" && toolbarRef.value) {
+      toolbarResizeObserver = new ResizeObserver(() => updateToolbarWidth());
+      toolbarResizeObserver.observe(toolbarRef.value);
+    }
     try {
       alwaysOnTop.value = await getCurrentWindow().isAlwaysOnTop();
     } catch {
       // 保持默认置顶状态
     }
   }
+});
+
+onBeforeUnmount(() => {
+  toolbarResizeObserver?.disconnect();
+  toolbarResizeObserver = null;
 });
 </script>
 
@@ -537,45 +571,63 @@ onMounted(async () => {
       @dblclick.stop.prevent
     >
       <header
-        class="code-pulse-toolbar pointer-events-none flex h-9 items-center justify-between gap-2 bg-gradient-to-b from-background/95 via-background/85 to-background/70 px-3 opacity-0 backdrop-blur-md transition-opacity duration-150"
-        :style="
-          macOS
-            ? { paddingLeft: `${macosCodePulseLeadInsetPx(settings.uiZoomPercent)}px` }
-            : undefined
-        "
+        ref="toolbarRef"
+        class="code-pulse-toolbar pointer-events-none flex items-center justify-between bg-gradient-to-b from-background/95 via-background/85 to-background/70 opacity-0 backdrop-blur-md transition-opacity duration-150"
+        :class="compactToolbar ? 'min-h-9 flex-wrap gap-x-2 gap-y-0.5 py-1' : 'h-9 gap-2'"
+        :style="{
+          paddingLeft: `${macOS ? macosCodePulseLeadInsetPx(settings.uiZoomPercent) : 12}px`,
+          paddingRight: `${compactToolbar ? CODE_PULSE_COMPACT_RIGHT_INSET_PX : 12}px`,
+        }"
       >
         <div
           data-tauri-drag-region="false"
           class="app-no-drag inline-flex shrink-0 rounded-lg bg-muted p-0.5"
         >
+          <template v-if="!compactToolbar">
+            <button
+              type="button"
+              class="rounded-md px-2 py-0.5 text-[11px] transition-colors"
+              :class="
+                mode === 'merged' ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground'
+              "
+              :aria-pressed="mode === 'merged'"
+              @click="mode = 'merged'"
+            >
+              {{ t("codePulse.modeMerged") }}
+            </button>
+            <button
+              type="button"
+              class="rounded-md px-2 py-0.5 text-[11px] transition-colors"
+              :class="
+                mode === 'split' ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground'
+              "
+              :aria-pressed="mode === 'split'"
+              @click="mode = 'split'"
+            >
+              {{ t("codePulse.modeSplit") }}
+            </button>
+          </template>
           <button
+            v-else
             type="button"
-            class="rounded-md px-2 py-0.5 text-[11px] transition-colors"
-            :class="
-              mode === 'merged' ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground'
-            "
-            :aria-pressed="mode === 'merged'"
-            @click="mode = 'merged'"
+            class="flex size-6 items-center justify-center rounded-md bg-background text-foreground shadow-sm transition-colors"
+            data-testid="code-pulse-compact-mode"
+            :title="compactModeTitle"
+            :aria-label="compactModeTitle"
+            @click="cyclePulseMode"
           >
-            {{ t("codePulse.modeMerged") }}
-          </button>
-          <button
-            type="button"
-            class="rounded-md px-2 py-0.5 text-[11px] transition-colors"
-            :class="
-              mode === 'split' ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground'
-            "
-            :aria-pressed="mode === 'split'"
-            @click="mode = 'split'"
-          >
-            {{ t("codePulse.modeSplit") }}
+            <Layers2 v-if="mode === 'merged'" class="size-3.5" />
+            <GitBranch v-else class="size-3.5" />
           </button>
         </div>
-        <div data-tauri-drag-region="false" class="app-no-drag flex shrink-0 items-center gap-0.5">
+        <div
+          data-tauri-drag-region="false"
+          class="app-no-drag ml-auto flex shrink-0 items-center"
+          :class="compactToolbar ? 'gap-0' : 'gap-0.5'"
+        >
           <Button
             variant="ghost"
-            size="icon-sm"
-            class="size-7"
+            :size="compactToolbar ? 'icon-xs' : 'icon-sm'"
             :class="alwaysOnTop ? 'text-primary hover:text-primary' : 'text-muted-foreground'"
             :title="t('codePulse.alwaysOnTop')"
             :aria-label="t('codePulse.alwaysOnTop')"
@@ -587,8 +639,8 @@ onMounted(async () => {
           </Button>
           <Button
             variant="ghost"
-            size="icon-sm"
-            class="size-7 hover:bg-destructive/10 hover:text-destructive"
+            :size="compactToolbar ? 'icon-xs' : 'icon-sm'"
+            class="hover:bg-destructive/10 hover:text-destructive"
             :title="t('common.close')"
             :aria-label="t('common.close')"
             @click="getCurrentWindow().close()"
