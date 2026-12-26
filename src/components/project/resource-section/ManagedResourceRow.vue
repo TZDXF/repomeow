@@ -29,6 +29,8 @@ const props = defineProps<{
     hiddenAgents: string[];
     /** 导入防重入锁:当前导入中的资源 id(行内导入按钮据此转圈) */
     importing: string | null;
+    /** 分配/解除防重入锁:`${resource.id}:${agent.id}` 命中时该 chip 转圈。 */
+    toggling: string;
   }>(),
   emit = defineEmits<{
     preview: [];
@@ -63,7 +65,15 @@ function chipTitle(agent: ProjectAiTarget) {
   if (!resourceSupported(props.resource, agent)) {
     return `${agent.name} · ${t("projectAi.unsupported")}`;
   }
-  return `${agent.name} · ${props.kind === "skills" ? agent.skillPath : agent.mcpPath}`;
+  const local = props.resource.localSource,
+    sourceHint =
+      local &&
+      (props.kind === "mcp"
+        ? local.sourcePath === agent.mcpPath
+        : local.sourceDirs.some((dir) => dir.startsWith(`${agent.skillPath}/`)))
+        ? ` · ${t("projectAi.localChipHint")}`
+        : "";
+  return `${agent.name} · ${props.kind === "skills" ? agent.skillPath : agent.mcpPath}${sourceHint}`;
 }
 </script>
 
@@ -75,7 +85,15 @@ function chipTitle(agent: ProjectAiTarget) {
       :title="t('projectAi.preview')"
       @click="emit('preview')"
     >
-      <p class="truncate text-xs font-medium">{{ resource.name }}</p>
+      <div class="flex items-center gap-1.5">
+        <p class="truncate text-xs font-medium">{{ resource.name }}</p>
+        <span
+          v-if="resource.localSource"
+          class="shrink-0 rounded border border-dashed px-1 py-0.5 text-[10px] text-muted-foreground"
+          :title="t('projectAi.localManagedHint')"
+          >{{ t("projectAi.localManaged") }}</span
+        >
+      </div>
       <p v-if="resource.description" class="mt-1 truncate text-xs text-muted-foreground">
         {{ resource.description }}
       </p>
@@ -88,7 +106,15 @@ function chipTitle(agent: ProjectAiTarget) {
       </p>
     </button>
     <div v-else class="min-w-0 flex-1">
-      <p class="truncate text-xs font-medium">{{ resource.name }}</p>
+      <div class="flex items-center gap-1.5">
+        <p class="truncate text-xs font-medium">{{ resource.name }}</p>
+        <span
+          v-if="resource.localSource"
+          class="shrink-0 rounded border border-dashed px-1 py-0.5 text-[10px] text-muted-foreground"
+          :title="t('projectAi.localManagedHint')"
+          >{{ t("projectAi.localManaged") }}</span
+        >
+      </div>
       <p v-if="resource.description" class="mt-1 truncate text-xs text-muted-foreground">
         {{ resource.description }}
       </p>
@@ -106,11 +132,19 @@ function chipTitle(agent: ProjectAiTarget) {
         :key="agent.id"
         class="flex size-6 items-center justify-center rounded border"
         :class="chipClass(agent)"
-        :disabled="!resourceSelectable(resource, agent, records)"
+        :disabled="!!toggling || !resourceSelectable(resource, agent, records)"
         :title="chipTitle(agent)"
         @click="emit('toggleAgent', agent)"
       >
-        <Icon v-if="agentBrandIcon(agent.id)" :icon="agentBrandIcon(agent.id)!" class="size-3.5" />
+        <LoaderCircle
+          v-if="toggling === `${resource.id}:${agent.id}`"
+          class="size-3.5 animate-spin"
+        />
+        <Icon
+          v-else-if="agentBrandIcon(agent.id)"
+          :icon="agentBrandIcon(agent.id)!"
+          class="size-3.5"
+        />
         <Bot v-else class="size-3.5" />
       </button>
       <span v-if="!agents.length" class="text-[10px] text-muted-foreground">{{
@@ -132,7 +166,7 @@ function chipTitle(agent: ProjectAiTarget) {
       size="sm"
       class="h-7 px-2 text-xs"
       :disabled="importing === resource.id"
-      :title="t('projectAi.importHint')"
+      :title="t('projectAi.importOptionalHint')"
       @click="emit('importLocal')"
       ><LoaderCircle v-if="importing === resource.id" class="size-3.5 animate-spin" /><Import
         v-else

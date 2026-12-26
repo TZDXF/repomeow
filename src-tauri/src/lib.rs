@@ -471,6 +471,7 @@ pub fn run() {
             commands::ai::project_ai_resources,
             commands::ai::project_ai_add,
             commands::ai::project_ai_assign,
+            commands::ai::project_ai_assign_local,
             commands::ai::project_ai_remove,
             commands::ai::project_ai_repair,
             commands::ai::project_ai_import,

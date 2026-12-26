@@ -61,9 +61,15 @@ export function buildUnmanagedItems(
   assets: ProjectAiAssets | null,
   deployments: ResourceDeployment[],
   targets: ProjectAiTarget[],
+  resources: ResourceChoice[] = [],
 ): UnmanagedItem[] {
+  const localSources = resources.flatMap((r) => (r.localSource ? [r.localSource] : []));
   if (kind === "skills") {
-    const skills = assets?.skills.filter((s) => !deployments.some((d) => d.path === s.dir)) ?? [];
+    const localDirs = new Set(localSources.flatMap((l) => l.sourceDirs)),
+      skills =
+        assets?.skills.filter(
+          (s) => !deployments.some((d) => d.path === s.dir) && !localDirs.has(s.dir),
+        ) ?? [];
     return mergeSkillsByName(
       skills,
       targets.map((a) => a.skillPath),
@@ -76,12 +82,17 @@ export function buildUnmanagedItems(
       description: s.description,
     }));
   }
-  const servers =
-    assets?.mcp.flatMap((file) =>
-      file.servers
-        .filter((s) => !deployments.some((d) => d.path === file.path && d.name === s.name))
-        .map((s) => ({ name: s.name, path: file.path })),
-    ) ?? [];
+  const localMcpKeys = new Set(localSources.map((l) => `${l.sourcePath}#${l.name}`)),
+    servers =
+      assets?.mcp.flatMap((file) =>
+        file.servers
+          .filter(
+            (s) =>
+              !deployments.some((d) => d.path === file.path && d.name === s.name) &&
+              !localMcpKeys.has(`${file.path}#${s.name}`),
+          )
+          .map((s) => ({ name: s.name, path: file.path })),
+      ) ?? [];
   return servers.map((s) => ({
     key: `mcp:${s.path}:${s.name}`,
     name: s.name,
@@ -141,8 +152,17 @@ export function localImportTargetOf(
   }
   const rest = resource.id.slice(`local:${kind}:`.length);
   if (kind === "skills") {
+    if (resource.localSource?.sourcePath) {
+      return { source: resource.localSource.sourcePath };
+    }
     // 同名多副本时以主来源(id 内嵌的认领目录)为准,而非首个部署记录。
     return rest ? { source: rest } : null;
+  }
+  if (resource.localSource) {
+    return {
+      source: resource.localSource.sourcePath,
+      name: resource.localSource.name,
+    };
   }
   const record = records[0];
   if (record) {
@@ -150,6 +170,23 @@ export function localImportTargetOf(
   }
   const hash = rest.lastIndexOf("#");
   return hash > 0 ? { source: rest.slice(0, hash), name: rest.slice(hash + 1) } : null;
+}
+
+/** 未托管条目若已有对应的直接管理本地来源记录(部分来源目录已解除托管时)返回该资源。 */
+export function localResourceForItem(
+  resources: ResourceChoice[],
+  kind: ProjectResourceKind,
+  item: UnmanagedItem,
+): ResourceChoice | undefined {
+  return resources.find((r) => {
+    const local = r.localSource;
+    if (!local) {
+      return false;
+    }
+    return kind === "skills"
+      ? local.sourcePath === item.source || item.sources.some((d) => local.sourceDirs.includes(d))
+      : local.sourcePath === item.source && local.name === item.name;
+  });
 }
 
 /** 非托管行的归属 Agent 集合:skills 同名合并后可有多个归属(每个目录前缀各算一个)。 */
@@ -263,6 +300,7 @@ export function useProjectResourceData(options: ProjectResourceDataOptions) {
         assetsSnapshot.value,
         data.value?.deployments ?? [],
         options.targets(),
+        data.value?.resources ?? [],
       ),
     ),
     /** 分组只作为筛选维度(skills):用户分组与市场来源(owner/repo)并列。 */

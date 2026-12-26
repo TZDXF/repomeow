@@ -21,6 +21,16 @@ pub struct ShortlistEntry {
 /// 本地来源资源 ID 前缀,与资源库 ID 区分。
 pub(super) const LOCAL_PREFIX: &str = "local:";
 
+/// 暴露给前端的本地来源摘要:帮助界面区分「原始来源仍在磁盘上」与「托管部署记录」。
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSourceInfo {
+    pub(super) source_path: String,
+    pub(super) source_dirs: Vec<String>,
+    pub(super) origin_agent: String,
+    pub(super) name: String,
+}
+
 /// 本地来源(非托管认领):记录 skills/mcp 的来源路径与归属 Agent,不进全局资源库。
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

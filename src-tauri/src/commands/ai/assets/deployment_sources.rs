@@ -15,6 +15,9 @@ pub struct ResourceChoice {
     /// 本地来源技能的全部来源目录(含主来源,按 Agent 目标顺序);非本地技能无此字段。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) source_dirs: Option<Vec<String>>,
+    /// 本地直管来源信息;库资源为 None。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) local_source: Option<LocalSourceInfo>,
 }
 pub(super) enum Source {
     Skill(Skill),
@@ -42,6 +45,7 @@ impl Source {
                 supported_agents: TARGETS.iter().map(|t| t.id.to_string()).collect(),
                 source: s.marketplace.as_ref().map(|m| m.source.clone()),
                 source_dirs: None,
+                local_source: None,
             },
             Self::Mcp(s) => ResourceChoice {
                 id: s.id.clone(),
@@ -55,6 +59,7 @@ impl Source {
                     .collect(),
                 source: None,
                 source_dirs: None,
+                local_source: None,
             },
             Self::LocalSkill(l) => ResourceChoice {
                 id: l.id.clone(),
@@ -64,6 +69,12 @@ impl Source {
                 supported_agents: TARGETS.iter().map(|t| t.id.to_string()).collect(),
                 source: None,
                 source_dirs: Some(l.source_dirs()),
+                local_source: Some(LocalSourceInfo {
+                    source_path: l.source_path.clone(),
+                    source_dirs: l.source_dirs(),
+                    origin_agent: l.origin_agent.clone(),
+                    name: l.name.clone(),
+                }),
             },
             Self::LocalMcp(l, server) => ResourceChoice {
                 id: l.id.clone(),
@@ -77,12 +88,21 @@ impl Source {
                     .collect(),
                 source: None,
                 source_dirs: None,
+                local_source: Some(LocalSourceInfo {
+                    source_path: l.source_path.clone(),
+                    source_dirs: l.source_dirs(),
+                    origin_agent: l.origin_agent.clone(),
+                    name: l.name.clone(),
+                }),
             },
         }
     }
 }
 pub(super) fn sources(library: &Library, kind: &str) -> RlResult<(Vec<SkillGroup>, Vec<Source>)> {
     if kind == "skills" {
+        if !library.root().join(FILE_SKILLS).is_file() {
+            return Ok((vec![], vec![]));
+        }
         let mut data: SkillLibrary = library.read_plain_json(FILE_SKILLS)?;
         data.groups.sort_by_key(|g| g.sort);
         data.skills.sort_by_key(|s| s.sort_order);
@@ -91,6 +111,9 @@ pub(super) fn sources(library: &Library, kind: &str) -> RlResult<(Vec<SkillGroup
             data.skills.into_iter().map(Source::Skill).collect(),
         ))
     } else {
+        if !library.root().join(FILE_MCP).is_file() {
+            return Ok((vec![], vec![]));
+        }
         let data: Vec<McpServer> = library.read_mcp_json()?;
         Ok((vec![], data.into_iter().map(Source::Mcp).collect()))
     }
@@ -127,10 +150,13 @@ pub(super) fn source_content(
             Ok(Content::Skill(tree))
         }
         Source::Mcp(server) => Ok(Content::Mcp(definition(server, mcp_target(agent)?)?)),
-        Source::LocalSkill(local) => Ok(Content::Skill(read_tree(&safe_path(
-            root,
-            &local.source_path,
-        )?)?)),
+        Source::LocalSkill(local) => {
+            let tree = read_tree(&safe_path(root, &local.source_path)?)?;
+            if !tree.contains_key("SKILL.md") {
+                return Err(problem("SKILL.md missing"));
+            }
+            Ok(Content::Skill(tree))
+        }
         Source::LocalMcp(_, server) => Ok(Content::Mcp(definition(server, mcp_target(agent)?)?)),
     }
 }
@@ -160,25 +186,34 @@ pub(super) fn local_sources(root: &Path, manifest: &Manifest, kind: &str) -> Vec
                     .ok()?
                     .entry(target, &local.name)
                     .ok()??;
-                let input = parse_server_value(target, &local.name, &value).ok()?;
-                Some(Source::LocalMcp(
-                    local.clone(),
-                    McpServer {
-                        id: local.id.clone(),
-                        name: input.name,
-                        description: input.description,
-                        transport: input.transport,
-                        command: input.command,
-                        args: input.args,
-                        env: input.env,
-                        url: input.url,
-                        headers: input.headers,
-                        enabled: input.enabled,
-                        created_at: 0,
-                        updated_at: 0,
-                    },
-                ))
+                let server =
+                    local_mcp_server(&local.id, target, &local.name, &value).ok()?;
+                Some(Source::LocalMcp(local.clone(), server))
             }
         })
         .collect()
+}
+
+/// 本地 MCP 配置值转换为跨 Agent 通用定义(附带来源 local id,不进库)。
+pub(super) fn local_mcp_server(
+    id: &str,
+    target: &McpTarget,
+    name: &str,
+    value: &Value,
+) -> RlResult<McpServer> {
+    let input = parse_server_value(target, name, value)?;
+    Ok(McpServer {
+        id: id.to_string(),
+        name: input.name,
+        description: input.description,
+        transport: input.transport,
+        command: input.command,
+        args: input.args,
+        env: input.env,
+        url: input.url,
+        headers: input.headers,
+        enabled: input.enabled,
+        created_at: 0,
+        updated_at: 0,
+    })
 }

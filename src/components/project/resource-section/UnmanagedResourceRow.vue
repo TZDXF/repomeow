@@ -35,11 +35,9 @@ function ownerSource(agentId: string) {
   return unmanagedOwnerSource(props.item, agentId, props.targets, props.kind);
 }
 function chipTitle(agent: ProjectAiTarget) {
-  const owned = ownerSource(agent.id);
-  if (owned) {
-    return `${agent.name} · ${owned} · ${t("projectAi.states.configured")}`;
-  }
-  return `${agent.name} · ${props.kind === "skills" ? agent.skillPath : agent.mcpPath}`;
+  const owned = ownerSource(agent.id),
+    path = owned || (props.kind === "skills" ? agent.skillPath : agent.mcpPath);
+  return `${agent.name} · ${path} · ${t("projectAi.localChipHint")}`;
 }
 </script>
 
@@ -73,7 +71,7 @@ function chipTitle(agent: ProjectAiTarget) {
             ? 'border-primary/40 bg-primary/10 text-primary'
             : 'text-muted-foreground hover:bg-accent hover:text-foreground'
         "
-        :disabled="!!toggling || !!ownerSource(agent.id)"
+        :disabled="!!toggling"
         :title="chipTitle(agent)"
         @click="emit('configure', agent)"
       >
@@ -91,7 +89,7 @@ function chipTitle(agent: ProjectAiTarget) {
       size="sm"
       class="h-7 px-2 text-xs"
       :disabled="importing === item.key"
-      :title="t('projectAi.importHint')"
+      :title="t('projectAi.importOptionalHint')"
       @click="emit('import')"
       ><LoaderCircle v-if="importing === item.key" class="size-3.5 animate-spin" /><Import
         v-else
@@ -102,7 +100,7 @@ function chipTitle(agent: ProjectAiTarget) {
       variant="ghost"
       size="icon"
       class="size-7 text-destructive hover:text-destructive"
-      :title="t('projectAi.remove')"
+      :title="t('projectAi.deleteSource')"
       @click="emit('remove')"
       ><Trash2 class="size-3.5"
     /></Button>

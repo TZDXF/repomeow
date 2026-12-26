@@ -1,7 +1,7 @@
 //! 全局资源库 → 项目配置;非托管目录/服务器也可认领为本地来源(记录来源路径,不入库)。
 //! 部署记录位于应用数据目录,不污染项目。分组是选择快捷方式而非动态订阅;更新仅由用户手动应用。
 use super::super::resource_library::{
-    store::{is_safe_directory, lock_op, Library, DIR_SKILLS, FILE_SKILLS},
+    store::{is_safe_directory, lock_op, Library, DIR_SKILLS, FILE_MCP, FILE_SKILLS},
     McpServer, RlResult, Skill, SkillGroup, SkillLibrary,
 };
 use super::deployment_io::*;
@@ -28,9 +28,9 @@ use manifest::{
     manifest_file, manifest_revision, order_source_dirs, read_manifest, save_manifest,
     LocalResource, Manifest, LOCAL_PREFIX,
 };
-pub use manifest::{Deployment, ShortlistEntry};
+pub use manifest::{Deployment, LocalSourceInfo, ShortlistEntry};
 pub use sources::ResourceChoice;
-use sources::{local_sources, source_content, sources, Content, Source};
+use sources::{local_mcp_server, local_sources, source_content, sources, Content, Source};
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -240,7 +240,6 @@ pub async fn project_ai_resources(
     tokio::task::spawn_blocking(move || {
         let _guard = lock_op();
         let library = Library::app(&app)?;
-        library.ensure()?;
         let root = project_root(&path)?;
         snapshot(&library, &root, &kind)
     })
@@ -287,14 +286,14 @@ pub async fn project_ai_add(
     .map_err(|e| problem(e.to_string()))?
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssignFailure {
     agent_id: String,
     code: String,
     message: String,
 }
-#[derive(Serialize, Default)]
+#[derive(Debug, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct AssignResult {
     applied: usize,
@@ -315,6 +314,37 @@ pub async fn project_ai_assign(
         let _guard = lock_op();
         let (library, root) = prepare(&app, &path, &kind, &expected_revision)?;
         assign(&library, &root, &kind, &resource_id, &agent_ids)
+    })
+    .await
+    .map_err(|e| problem(e.to_string()))?
+}
+
+/// 直接从本地来源分配/解除 Agent 部署:只记录到项目部署清单(locals/entries),
+/// 不读库索引做解析、不创建库文件、不写 skills.json/mcp.json,也不触发资源库 git 提交。
+#[tauri::command]
+pub async fn project_ai_assign_local(
+    app: AppHandle,
+    path: String,
+    kind: String,
+    source: String,
+    name: Option<String>,
+    agent_ids: Vec<String>,
+    expected_revision: String,
+) -> RlResult<AssignResult> {
+    tokio::task::spawn_blocking(move || {
+        let _guard = lock_op();
+        let library = Library::app(&app)?;
+        let root = project_root(&path)?;
+        validate_kind(&kind)?;
+        assign_local(
+            &library,
+            &root,
+            &kind,
+            &source,
+            name.as_deref(),
+            &agent_ids,
+            &expected_revision,
+        )
     })
     .await
     .map_err(|e| problem(e.to_string()))?
@@ -383,6 +413,7 @@ pub async fn project_ai_import(
     tokio::task::spawn_blocking(move || {
         let _guard = lock_op();
         let (library, root) = prepare(&app, &path, &kind, &expected_revision)?;
+        library.ensure()?;
         if kind == "skills" {
             import_skill(&library, &root, &source)
         } else {

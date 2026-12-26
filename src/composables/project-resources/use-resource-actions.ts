@@ -2,8 +2,8 @@ import { ref, watch, type Ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import {
+  assignLocalProjectResource,
   assignProjectResource,
-  claimLocalProjectResource,
   deleteUnmanagedProjectResource,
   importProjectResource,
   loadProjectResources,
@@ -11,13 +11,14 @@ import {
   type ProjectAiTarget,
   type ProjectResourceKind,
   type ProjectResourceSnapshot,
+  type ResourceAssignResult,
   type ResourceChoice,
   type ResourceDeployment,
 } from "@/lib/project-ai-resources";
 import {
   localImportTargetOf,
+  localResourceForItem,
   resourceSelectable,
-  unmanagedOwners,
   type UnmanagedItem,
 } from "./use-project-resource-data";
 
@@ -54,7 +55,35 @@ export function useResourceActions(options: ResourceActionsOptions) {
     },
   );
 
-  /** 点击 Agent 标签即切换部署:新增勾选或解除该 Agent 的托管配置。 */
+  /** 汇总单资源分配结果:部分/全部失败时给出 Agent 级原因与冲突处理提示,不笼统误报成功。 */
+  function reportAssignResult(result: ResourceAssignResult): boolean {
+    if (!result.failures.length) {
+      return true;
+    }
+    const details = result.failures
+      .map((f) => {
+        const name = options.targets().find((t) => t.id === f.agentId)?.name ?? f.agentId;
+        return `${name}: ${f.message || f.code}`;
+      })
+      .join("\n");
+    toast.error(
+      result.applied > 0
+        ? t("projectAi.partial", { count: result.applied, failed: result.failures.length })
+        : t("projectAi.actionFailed"),
+      { description: `${details}\n${t("projectAi.conflictHint")}` },
+    );
+    return false;
+  }
+
+  /** local: 资源对应的本地来源参数(优先取后端 localSource,兼容旧快照按 id/记录解析)。 */
+  function localAssignSourceOf(
+    resource: ResourceChoice,
+    records: ResourceDeployment[],
+  ): { source: string; name?: string } | null {
+    return localImportTargetOf(resource, records, options.kind());
+  }
+
+  /** 点击 Agent 标签即切换部署:新增勾选或解除该 Agent 的托管配置;本地直管条目走本地来源部署。 */
   async function toggleAgent(resource: ResourceChoice, agent: ProjectAiTarget) {
     if (
       !options.data.value ||
@@ -69,19 +98,31 @@ export function useResourceActions(options: ResourceActionsOptions) {
     } else {
       current.add(agent.id);
     }
+    const localSource =
+      resource.id.startsWith("local:") || resource.localSource
+        ? localAssignSourceOf(resource, options.records(resource.id))
+        : null;
     toggling.value = `${resource.id}:${agent.id}`;
     try {
-      const result = await assignProjectResource({
-        path: options.projectPath(),
-        kind: options.kind(),
-        resourceId: resource.id,
-        agentIds: [...current],
-        expectedRevision: options.data.value.revision,
-      });
-      if (result.failures.length) {
-        toast.error(
-          t("projectAi.partial", { count: result.applied, failed: result.failures.length }),
-        );
+      const input = {
+          path: options.projectPath(),
+          kind: options.kind(),
+          agentIds: [...current],
+          expectedRevision: options.data.value.revision,
+        },
+        result =
+          localSource !== null
+            ? await assignLocalProjectResource({
+                ...input,
+                source: localSource.source,
+                name: localSource.name,
+              })
+            : await assignProjectResource({
+                ...input,
+                resourceId: resource.id,
+              });
+      if (reportAssignResult(result)) {
+        toast.success(t("projectAi.applied", { count: result.applied }));
       }
       options.changed();
     } catch (e) {
@@ -92,45 +133,33 @@ export function useResourceActions(options: ResourceActionsOptions) {
   }
 
   /**
-   * 非托管资源直接配置 Agent:先认领为项目本地来源(记录来源、不入库,
-   * 来源 Agent 按现状登记),再把目标集合设为「现状 ∪ 点击的 Agent」一次 assign。
-   * skills 同名合并行:其余归属 Agent 一并并入目标集合,同名副本统一纳入同一托管记录。
+   * 非托管资源直接配置 Agent(无需导入资源库):直接把点击后的目标 Agent 集合交给
+   * 本地来源部署接口,一次调用完成来源记录与目标部署;来源原始文件/配置不会被删除或覆盖。
    */
   async function configureUnmanaged(item: UnmanagedItem, agent: ProjectAiTarget) {
     if (!options.data.value || toggling.value) {
       return;
     }
+    const existingLocal = localResourceForItem(options.data.value.resources, options.kind(), item),
+      current = new Set(
+        existingLocal ? options.records(existingLocal.id).map((d) => d.agentId) : [],
+      );
+    if (current.has(agent.id)) {
+      current.delete(agent.id);
+    } else {
+      current.add(agent.id);
+    }
     toggling.value = `${item.key}:${agent.id}`;
     try {
-      const outcome = await claimLocalProjectResource({
-          path: options.projectPath(),
-          kind: options.kind(),
-          source: item.source,
-          name: options.kind() === "mcp" ? item.name : undefined,
-          expectedRevision: options.data.value.revision,
-        }),
-        snapshot = await loadProjectResources(options.projectPath(), options.kind()),
-        current = new Set(
-          snapshot.deployments
-            .filter((d) => d.resourceId === outcome.resourceId)
-            .map((d) => d.agentId),
-        );
-      for (const owner of unmanagedOwners(item, options.targets(), options.kind())) {
-        current.add(owner);
-      }
-      current.add(agent.id);
-      const result = await assignProjectResource({
+      const result = await assignLocalProjectResource({
         path: options.projectPath(),
         kind: options.kind(),
-        resourceId: outcome.resourceId,
+        source: item.source,
+        name: options.kind() === "mcp" ? item.name : undefined,
         agentIds: [...current],
-        expectedRevision: snapshot.revision,
+        expectedRevision: options.data.value.revision,
       });
-      if (result.failures.length) {
-        toast.error(
-          t("projectAi.partial", { count: result.applied, failed: result.failures.length }),
-        );
-      } else {
+      if (reportAssignResult(result)) {
         toast.success(t("projectAi.applied", { count: result.applied }));
       }
       options.changed();
@@ -230,28 +259,51 @@ export function useResourceActions(options: ResourceActionsOptions) {
     removing.value = true;
     let removed = 0,
       failed = 0;
+    const failureDetails: string[] = [];
     try {
       for (const target of targets) {
         try {
           const snapshot = await loadProjectResources(options.projectPath(), options.kind()),
-            result = await removeProjectResource({
-              path: options.projectPath(),
-              kind: options.kind(),
-              resourceId: target.id,
-              expectedRevision: snapshot.revision,
-            });
+            localSource =
+              target.id.startsWith("local:") || target.localSource
+                ? localImportTargetOf(target, options.records(target.id), options.kind())
+                : null,
+            result = localSource
+              ? await assignLocalProjectResource({
+                  path: options.projectPath(),
+                  kind: options.kind(),
+                  source: localSource.source,
+                  name: localSource.name,
+                  agentIds: [],
+                  expectedRevision: snapshot.revision,
+                })
+              : await removeProjectResource({
+                  path: options.projectPath(),
+                  kind: options.kind(),
+                  resourceId: target.id,
+                  expectedRevision: snapshot.revision,
+                });
           if (result.failures.length) {
             failed += result.failures.length;
+            for (const f of result.failures) {
+              failureDetails.push(
+                `${options.targets().find((t) => t.id === f.agentId)?.name ?? f.agentId}: ${f.message || f.code}`,
+              );
+            }
           } else {
             removed++;
           }
         } catch (e) {
           failed++;
-          toast.error(String(e));
+          failureDetails.push(String(e));
         }
       }
       if (failed) {
-        toast.error(t("projectAi.partial", { count: removed, failed }));
+        toast.error(t("projectAi.partial", { count: removed, failed }), {
+          description: failureDetails.length
+            ? `${failureDetails.join("\n")}\n${t("projectAi.conflictHint")}`
+            : undefined,
+        });
       } else if (targets.length === 1) {
         toast.success(t("projectAi.removed", { name: targets[0].name }));
       } else {

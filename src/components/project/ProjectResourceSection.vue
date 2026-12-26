@@ -245,6 +245,7 @@ function previewUnmanaged(item: UnmanagedItem) {
           :records="visibleRecords(resource.id)"
           :hidden-agents="settings.hiddenResourceAgents"
           :importing="importing"
+          :toggling="toggling"
           @preview="preview(resource)"
           @toggle-agent="(agent) => toggleAgent(resource, agent)"
           @repair="repairResource = resource"
@@ -291,7 +292,9 @@ function previewUnmanaged(item: UnmanagedItem) {
           <DialogDescription>{{
             removeTargets.length > 1
               ? t("projectAi.removeSelectedHint", { count: removeTargets.length })
-              : t("projectAi.removeHint", { name: removeTargets[0]?.name })
+              : removeTargets[0]?.localSource || removeTargets[0]?.id.startsWith("local:")
+                ? t("projectAi.removeLocalHint", { name: removeTargets[0]?.name })
+                : t("projectAi.removeHint", { name: removeTargets[0]?.name })
           }}</DialogDescription>
         </DialogHeader>
         <DialogFooter>

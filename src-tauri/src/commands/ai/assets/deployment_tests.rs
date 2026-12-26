@@ -1589,3 +1589,577 @@ fn manifest_round_trip_preserves_shortlist_and_revision() {
         vec!["s1"]
     );
 }
+
+// ── 本地来源直接管理(不导入资源库)回归测试 ─────────────────────────────
+
+fn library_disk_snapshot(library: &Library) -> std::collections::BTreeMap<String, Vec<u8>> {
+    fn walk(base: &Path, dir: &Path, out: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let path = entry.path();
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            if path.is_dir() {
+                walk(base, &path, out);
+            } else {
+                let rel = path.strip_prefix(base).unwrap().to_string_lossy().to_string();
+                out.insert(rel, fs::read(path).unwrap());
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    if library.root().is_dir() {
+        walk(library.root(), library.root(), &mut out);
+    }
+    out
+}
+
+fn commit_library(repo: &git2::Repository) -> git2::Oid {
+    let mut index = repo.index().unwrap();
+    index.add_all(["*"].iter(), git2::IndexAddOption::DEFAULT, None).unwrap();
+    index.write().unwrap();
+    let tree_id = index.write_tree().unwrap();
+    let tree = repo.find_tree(tree_id).unwrap();
+    let sig = git2::Signature::now("test", "test@example.com").unwrap();
+    let parents: Vec<git2::Commit> = repo
+        .head()
+        .ok()
+        .and_then(|h| h.peel_to_commit().ok())
+        .into_iter()
+        .collect();
+    let parent_refs: Vec<&git2::Commit> = parents.iter().collect();
+    repo.commit(Some("HEAD"), &sig, &sig, "baseline", &tree, &parent_refs)
+        .unwrap()
+}
+
+fn assert_library_untouched(
+    library: &Library,
+    repo: &git2::Repository,
+    head: git2::Oid,
+    files: &std::collections::BTreeMap<String, Vec<u8>>,
+) {
+    assert_eq!(repo.head().unwrap().target().unwrap(), head, "HEAD 不应移动");
+    assert!(repo.statuses(None).unwrap().is_empty(), "资源库 git 工作区/索引不应变脏");
+    assert_eq!(&library_disk_snapshot(library), files, "资源库文件内容/目录不应变化");
+}
+
+fn initial_revision(library: &Library, root: &Path) -> String {
+    let manifest = read_manifest(&manifest_file(library, root), root).unwrap();
+    manifest_revision(&manifest).unwrap()
+}
+
+#[test]
+fn direct_local_skill_assign_preserves_source_and_library_repo() {
+    let f = Fixture::new();
+    f.skill("lib-skill", "lib-review", "library body");
+    let repo = git2::Repository::init(f.library.root()).unwrap();
+    let head = commit_library(&repo);
+    let lib_files = library_disk_snapshot(&f.library);
+
+    let src = f.root.join(".zcode/skills/direct-skill");
+    fs::create_dir_all(src.join("scripts")).unwrap();
+    fs::create_dir_all(src.join("references")).unwrap();
+    let body = "---\nname: direct-skill\ndescription: 直接部署\n---\nhello v1\n";
+    fs::write(src.join("SKILL.md"), body).unwrap();
+    fs::write(src.join("scripts/run.sh"), b"#!/bin/sh\necho ok\n").unwrap();
+    fs::write(src.join("references/note.md"), b"reference\n").unwrap();
+
+    let rev = initial_revision(&f.library, &f.root);
+    let r = assign_local(
+        &f.library,
+        &f.root,
+        "skills",
+        ".zcode/skills/direct-skill",
+        None,
+        &["zcode".into(), "claude".into(), "codex".into()],
+        &rev,
+    )
+    .unwrap();
+    assert!(r.failures.is_empty(), "unexpected failures: {:?}", r.failures.len());
+    assert_eq!(r.applied, 3);
+
+    for target in [".claude/skills/direct-skill", ".agents/skills/direct-skill"] {
+        assert_eq!(
+            fs::read_to_string(f.root.join(target).join("SKILL.md")).unwrap(),
+            body
+        );
+        assert_eq!(
+            fs::read(f.root.join(target).join("scripts/run.sh")).unwrap(),
+            b"#!/bin/sh\necho ok\n"
+        );
+        assert_eq!(
+            fs::read(f.root.join(target).join("references/note.md")).unwrap(),
+            b"reference\n"
+        );
+    }
+    // 原来源目录文件不变
+    assert_eq!(fs::read_to_string(src.join("SKILL.md")).unwrap(), body);
+    assert!(src.join("scripts/run.sh").is_file());
+    assert_library_untouched(&f.library, &repo, head, &lib_files);
+
+    let snap = snapshot(&f.library, &f.root, "skills").unwrap();
+    let local = snap
+        .resources
+        .iter()
+        .find(|r| r.local_source.is_some())
+        .expect("local resource present");
+    assert_eq!(local.local_source.as_ref().unwrap().source_path, ".zcode/skills/direct-skill");
+    assert_eq!(
+        snap.deployments
+            .iter()
+            .filter(|d| d.entry.resource_id == local.id && d.status == "configured")
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn direct_local_assign_does_not_initialize_missing_library_files() {
+    let f = Fixture::new();
+    let bare_library = Library::new(f.base.join("data/bare-resource-library"));
+    assert!(!bare_library.root().exists());
+    let src = f.root.join(".claude/skills/local-only");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(
+        src.join("SKILL.md"),
+        "---\nname: local-only\ndescription: x\n---\nbody\n",
+    )
+    .unwrap();
+    let r = assign_local(
+        &bare_library,
+        &f.root,
+        "skills",
+        ".claude/skills/local-only",
+        None,
+        &["codex".to_string()],
+        &initial_revision(&bare_library, &f.root),
+    )
+    .unwrap();
+    assert!(r.failures.is_empty() && r.applied == 1);
+    assert!(!bare_library.root().exists(), "直接本地管理不得创建资源库目录/索引文件");
+    assert!(f.root.join(".agents/skills/local-only/SKILL.md").is_file());
+    assert!(src.join("SKILL.md").is_file());
+}
+
+#[test]
+fn direct_local_mcp_cross_format_jsonc_and_source_preserved() {
+    let f = Fixture::new();
+    f.mcp();
+    let repo = git2::Repository::init(f.library.root()).unwrap();
+    let head = commit_library(&repo);
+    let lib_files = library_disk_snapshot(&f.library);
+
+    fs::create_dir_all(f.root.join(".zcode")).unwrap();
+    let source_text = json!({
+        "mcp": { "servers": {
+            "ctx": { "command": "node", "args": ["srv.js"], "env": { "A": "b" } },
+            "keep": { "url": "https://keep.example/mcp" }
+        } },
+        "otherSetting": true
+    })
+    .to_string();
+    fs::write(f.root.join(".zcode/config.json"), &source_text).unwrap();
+    fs::write(
+        f.root.join("opencode.jsonc"),
+        "// jsonc 注释读取容忍\n{\n  \"$schema\": \"https://opencode.ai/config.json\",\n  \"mcp\": { \"servers\": { \"existing\": { \"type\": \"local\", \"command\": [\"echo\"] } } }\n}\n",
+    )
+    .unwrap();
+    fs::create_dir_all(f.root.join(".codex")).unwrap();
+    fs::write(
+        f.root.join(".codex/config.toml"),
+        "# user toml comment\nmodel = \"gpt-5\"\n",
+    )
+    .unwrap();
+
+    let r = assign_local(
+        &f.library,
+        &f.root,
+        "mcp",
+        ".zcode/config.json",
+        Some("ctx"),
+        &["zcode".into(), "opencode".into(), "codex".into()],
+        &initial_revision(&f.library, &f.root),
+    )
+    .unwrap();
+    assert!(r.failures.is_empty());
+    assert_eq!(r.applied, 3);
+
+    assert_eq!(fs::read_to_string(f.root.join(".zcode/config.json")).unwrap(), source_text);
+    let jsonc = fs::read_to_string(f.root.join("opencode.jsonc")).unwrap();
+    assert!(jsonc.contains("existing"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&jsonc).unwrap()["$schema"],
+        json!("https://opencode.ai/config.json")
+    );
+    let opencode_target = MCP_TARGETS.iter().find(|t| t.path == "opencode.jsonc").unwrap();
+    let entry = McpDocument::read(&f.root, opencode_target)
+        .unwrap()
+        .entry(opencode_target, "ctx")
+        .unwrap()
+        .expect("ctx deployed to opencode");
+    assert_eq!(entry["command"], json!(["node", "srv.js"]));
+
+    let codex_target = MCP_TARGETS.iter().find(|t| t.path == ".codex/config.toml").unwrap();
+    let codex_entry = McpDocument::read(&f.root, codex_target)
+        .unwrap()
+        .entry(codex_target, "ctx")
+        .unwrap()
+        .expect("ctx deployed to codex toml");
+    assert_eq!(codex_entry["command"], json!("node"));
+    let codex_raw = fs::read_to_string(f.root.join(".codex/config.toml")).unwrap();
+    assert!(codex_raw.contains("# user toml comment") && codex_raw.contains("gpt-5"));
+    assert_library_untouched(&f.library, &repo, head, &lib_files);
+}
+
+#[test]
+fn direct_local_unassign_and_remove_preserve_origin_and_persist() {
+    let f = Fixture::new();
+    let src = f.root.join(".zcode/skills/keepme");
+    fs::create_dir_all(&src).unwrap();
+    let body = "---\nname: keepme\ndescription: d\n---\noriginal\n";
+    fs::write(src.join("SKILL.md"), body).unwrap();
+    let rev = initial_revision(&f.library, &f.root);
+    let r = assign_local(
+        &f.library,
+        &f.root,
+        "skills",
+        ".zcode/skills/keepme",
+        None,
+        &["zcode".into(), "claude".into()],
+        &rev,
+    )
+    .unwrap();
+    assert!(r.failures.is_empty() && r.applied == 2);
+
+    // 解除来源 Agent:只删托管记录,来源目录保留;另一个 Agent 部署保留
+    let rev = initial_revision(&f.library, &f.root);
+    let r = assign_local(
+        &f.library,
+        &f.root,
+        "skills",
+        ".zcode/skills/keepme",
+        None,
+        &["claude".into()],
+        &rev,
+    )
+    .unwrap();
+    assert!(r.failures.is_empty() && r.applied == 1);
+    assert!(src.join("SKILL.md").is_file());
+
+    // 模拟重启/重新 list:重新读盘 manifest 后状态一致,local 记录仍在且只有一个托管部署
+    let snap = snapshot(&f.library, &f.root, "skills").unwrap();
+    assert_eq!(snap.deployments.len(), 1);
+    assert_eq!(snap.deployments[0].entry.agent_id, "claude");
+    assert_eq!(snap.deployments[0].status, "configured");
+    assert_eq!(snap.resources.iter().filter(|r| r.local_source.is_some()).count(), 1);
+
+    // 再次读取(跨实例 manifest)不重复部署
+    let state = read_manifest(&manifest_file(&f.library, &f.root), &f.root).unwrap();
+    assert_eq!(state.entries.len(), 1);
+    assert_eq!(state.locals.len(), 1);
+
+    // 全部解除:目标副本删除,原始来源保留,local 清单记录清理
+    let rev = initial_revision(&f.library, &f.root);
+    let r = assign_local(
+        &f.library,
+        &f.root,
+        "skills",
+        ".zcode/skills/keepme",
+        None,
+        &[],
+        &rev,
+    )
+    .unwrap();
+    assert!(r.failures.is_empty() && r.applied == 1);
+    assert!(!f.root.join(".claude/skills/keepme").exists());
+    assert_eq!(fs::read_to_string(src.join("SKILL.md")).unwrap(), body);
+    let state = read_manifest(&manifest_file(&f.library, &f.root), &f.root).unwrap();
+    assert!(state.entries.is_empty() && state.locals.is_empty());
+    let snap = snapshot(&f.library, &f.root, "skills").unwrap();
+    assert!(snap.deployments.is_empty());
+
+    // MCP 直接只分配到非来源 Agent(来源 Agent 不进入托管记录),再全部解除
+    fs::create_dir_all(f.root.join(".zcode")).unwrap();
+    let mcp_src = json!({"mcp": {"servers": {"ctx": {"command": "node"}, "keep": {"command": "sh"}}}});
+    fs::write(f.root.join(".zcode/config.json"), mcp_src.to_string()).unwrap();
+    let rev = initial_revision(&f.library, &f.root);
+    let r = assign_local(
+        &f.library,
+        &f.root,
+        "mcp",
+        ".zcode/config.json",
+        Some("ctx"),
+        &["codex".into()],
+        &rev,
+    )
+    .unwrap();
+    assert!(r.failures.is_empty() && r.applied == 1);
+    let codex_toml = fs::read_to_string(f.root.join(".codex/config.toml")).unwrap();
+    assert!(codex_toml.contains("mcp_servers"));
+    let rev = initial_revision(&f.library, &f.root);
+    let r = assign_local(
+        &f.library,
+        &f.root,
+        "mcp",
+        ".zcode/config.json",
+        Some("ctx"),
+        &[],
+        &rev,
+    )
+    .unwrap();
+    assert!(r.failures.is_empty() && r.applied == 1);
+    let codex_toml_after = fs::read_to_string(f.root.join(".codex/config.toml")).unwrap();
+    assert!(!codex_toml_after.contains("mcp_servers.ctx"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            &fs::read_to_string(f.root.join(".zcode/config.json")).unwrap()
+        )
+        .unwrap(),
+        mcp_src
+    );
+
+    // MCP 来源 Agent 先纳入托管再停用:只删来源 Agent 的托管记录,原配置条目与无关项保留,
+    // 其他 Agent 的部署保留,重新 list 状态一致。
+    let rev = initial_revision(&f.library, &f.root);
+    let r = assign_local(
+        &f.library,
+        &f.root,
+        "mcp",
+        ".zcode/config.json",
+        Some("ctx"),
+        &["zcode".into(), "claude".into()],
+        &rev,
+    )
+    .unwrap();
+    assert!(r.failures.is_empty());
+    let rev = initial_revision(&f.library, &f.root);
+    let r = assign_local(
+        &f.library,
+        &f.root,
+        "mcp",
+        ".zcode/config.json",
+        Some("ctx"),
+        &["claude".into()],
+        &rev,
+    )
+    .unwrap();
+    assert!(r.failures.is_empty() && r.applied == 1);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(
+            &fs::read_to_string(f.root.join(".zcode/config.json")).unwrap()
+        )
+        .unwrap(),
+        mcp_src
+    );
+    let snap = snapshot(&f.library, &f.root, "mcp").unwrap();
+    let mcp_local_entries: Vec<_> = snap
+        .deployments
+        .iter()
+        .filter(|d| d.entry.resource_id.starts_with(LOCAL_PREFIX))
+        .collect();
+    assert_eq!(mcp_local_entries.len(), 1);
+    assert_eq!(mcp_local_entries[0].entry.agent_id, "claude");
+    assert_eq!(mcp_local_entries[0].status, "configured");
+}
+
+#[test]
+fn direct_local_conflict_modified_revision_and_path_safety() {
+    let f = Fixture::new();
+    let src = f.root.join(".claude/skills/foo");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("SKILL.md"), "---\nname: foo\n---\nsource body\n").unwrap();
+
+    // 过期 revision 拒绝且不产生任何文件
+    let err = assign_local(
+        &f.library,
+        &f.root,
+        "skills",
+        ".claude/skills/foo",
+        None,
+        &["codex".to_string()],
+        "stale-revision",
+    )
+    .unwrap_err();
+    assert!(err.message().contains("configuration changed"));
+    assert!(!f.root.join(".agents/skills/foo").exists());
+
+    // 目标已有未托管同名目录:不覆盖,报冲突,且不残留 local 认领记录
+    let target = f.root.join(".agents/skills/foo");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("SKILL.md"), "user unmanaged").unwrap();
+    let rev = initial_revision(&f.library, &f.root);
+    let r = assign_local(
+        &f.library,
+        &f.root,
+        "skills",
+        ".claude/skills/foo",
+        None,
+        &["codex".to_string()],
+        &rev,
+    )
+    .unwrap();
+    assert_eq!(r.failures.len(), 1);
+    assert_eq!(r.failures[0].code, "project_ai_conflict");
+    assert_eq!(
+        fs::read_to_string(target.join("SKILL.md")).unwrap(),
+        "user unmanaged"
+    );
+    let state = read_manifest(&manifest_file(&f.library, &f.root), &f.root).unwrap();
+    assert!(state.locals.is_empty() && state.entries.is_empty());
+
+    // 已部署副本被本地手改后,普通解除拒绝删除手改文件;detach 保留手改文件
+    let codex_dir = f.root.join(".zcode/skills/foo");
+    assert!(!codex_dir.exists());
+    let rev = initial_revision(&f.library, &f.root);
+    let r = assign_local(
+        &f.library,
+        &f.root,
+        "skills",
+        ".claude/skills/foo",
+        None,
+        &["zcode".to_string()],
+        &rev,
+    )
+    .unwrap();
+    assert!(r.failures.is_empty());
+    let zcode_file = f.root.join(".zcode/skills/foo/SKILL.md");
+    fs::write(&zcode_file, "manual edit").unwrap();
+    let rev = initial_revision(&f.library, &f.root);
+    let r = assign_local(
+        &f.library,
+        &f.root,
+        "skills",
+        ".claude/skills/foo",
+        None,
+        &[],
+        &rev,
+    )
+    .unwrap();
+    assert_eq!(r.failures.len(), 1);
+    assert_eq!(fs::read_to_string(&zcode_file).unwrap(), "manual edit");
+    let local_id = format!("{LOCAL_PREFIX}skills:.claude/skills/foo");
+    repair(
+        &f.library,
+        &f.root,
+        "skills",
+        &local_id,
+        "zcode",
+        "detach",
+    )
+    .unwrap();
+    assert_eq!(fs::read_to_string(&zcode_file).unwrap(), "manual edit");
+    assert_eq!(fs::read_to_string(src.join("SKILL.md")).unwrap(), "---\nname: foo\n---\nsource body\n");
+
+    // 越界/非法目录名拒绝
+    for bad in ["../outside/foo", ".claude/skills/../foo", ".claude/skills/.hidden", "skills/foo"] {
+        assert!(assign_local(
+            &f.library,
+            &f.root,
+            "skills",
+            bad,
+            None,
+            &["codex".to_string()],
+            &initial_revision(&f.library, &f.root),
+        )
+        .is_err(), "should reject {bad}");
+    }
+    assert!(assign_local(
+        &f.library,
+        &f.root,
+        "mcp",
+        ".claude/settings.json",
+        Some("x"),
+        &["codex".to_string()],
+        &initial_revision(&f.library, &f.root),
+    )
+    .is_err());
+
+    // 链接边界:源目录内符号链接被拒绝,链接源目录被拒绝
+    #[cfg(unix)]
+    {
+        let link_src = f.root.join(".zcode/skills/link-skill");
+        fs::create_dir_all(&link_src).unwrap();
+        fs::write(link_src.join("SKILL.md"), "---\nname: link-skill\n---\nx\n").unwrap();
+        std::os::unix::fs::symlink(src.join("SKILL.md"), link_src.join("link.md")).unwrap();
+        assert!(assign_local(
+            &f.library,
+            &f.root,
+            "skills",
+            ".zcode/skills/link-skill",
+            None,
+            &["codex".to_string()],
+            &initial_revision(&f.library, &f.root),
+        )
+        .is_err());
+        fs::create_dir_all(f.root.join(".cursor")).unwrap();
+        std::os::unix::fs::symlink(f.root.join(".claude/skills"), f.root.join(".cursor/skills")).unwrap();
+        assert!(assign_local(
+            &f.library,
+            &f.root,
+            "skills",
+            ".cursor/skills/foo",
+            None,
+            &["codex".to_string()],
+            &initial_revision(&f.library, &f.root),
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn direct_local_conflicting_copy_protected_and_origin_detach_same_batch() {
+    let f = Fixture::new();
+    let c = f.root.join(".claude/skills/twin");
+    let z = f.root.join(".zcode/skills/twin");
+    fs::create_dir_all(&c).unwrap();
+    fs::create_dir_all(&z).unwrap();
+    fs::write(c.join("SKILL.md"), "---\nname: twin\n---\nclaude user copy\n").unwrap();
+    fs::write(z.join("SKILL.md"), "---\nname: twin\n---\nzcode main\n").unwrap();
+    let rev = initial_revision(&f.library, &f.root);
+    let r = assign_local(
+        &f.library,
+        &f.root,
+        "skills",
+        ".zcode/skills/twin",
+        None,
+        &["zcode".into()],
+        &rev,
+    )
+    .unwrap();
+    assert!(r.failures.is_empty());
+
+    // 同一批解除 origin(zcode)并部署到 codex + 冲突的 claude:
+    // zcode 先解除记录也不会让批次内后续 codex 丢失本地来源;claude 手改/未托管目录不被覆盖。
+    let rev = initial_revision(&f.library, &f.root);
+    let r = assign_local(
+        &f.library,
+        &f.root,
+        "skills",
+        ".zcode/skills/twin",
+        None,
+        &["codex".into(), "claude".into()],
+        &rev,
+    )
+    .unwrap();
+    assert_eq!(r.applied, 2);
+    assert_eq!(r.failures.len(), 1);
+    assert_eq!(r.failures[0].agent_id, "claude");
+    assert_eq!(
+        fs::read_to_string(c.join("SKILL.md")).unwrap(),
+        "---\nname: twin\n---\nclaude user copy\n"
+    );
+    assert_eq!(
+        fs::read_to_string(f.root.join(".agents/skills/twin/SKILL.md")).unwrap(),
+        "---\nname: twin\n---\nzcode main\n"
+    );
+    assert_eq!(
+        fs::read_to_string(z.join("SKILL.md")).unwrap(),
+        "---\nname: twin\n---\nzcode main\n"
+    );
+    // zcode 来源目录仍在,但已无托管记录;部署清单仍能经 local_sources 解析到 codex 的来源
+    let snap = snapshot(&f.library, &f.root, "skills").unwrap();
+    assert_eq!(snap.deployments.len(), 1);
+    assert_eq!(snap.deployments[0].entry.agent_id, "codex");
+    assert_eq!(snap.deployments[0].status, "configured");
+}
