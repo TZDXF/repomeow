@@ -332,6 +332,14 @@ impl TrackedSeries {
         (added, removed)
     }
 
+    /// 自初始蜡烛起累计的净行数变化（只反映代码变动，不受 worktree 集合进出影响）。
+    fn cumulative_net_lines(&self) -> i64 {
+        match (self.candles.first(), self.candles.last()) {
+            (Some(first), Some(last)) => last.close - first.close,
+            _ => 0,
+        }
+    }
+
     fn to_public(&self) -> CodePulseSeries {
         CodePulseSeries {
             id: self.meta.id.clone(),
@@ -383,7 +391,6 @@ fn aggregate_label() -> String {
 #[derive(Default)]
 struct SeriesStore {
     aggregate: Option<TrackedSeries>,
-    aggregate_files: HashMap<String, u64>,
     worktrees: HashMap<String, TrackedSeries>,
     session_added: i64,
     session_removed: i64,
@@ -391,22 +398,32 @@ struct SeriesStore {
 
 impl SeriesStore {
     /// 返回本次合计序列的毛新增与毛删除行数。
+    /// 只对前后两次扫描都存在（按规范化 worktree path 匹配）的 worktree 逐目录 diff 求和，
+    /// 新建 worktree 以其当前存量建立初始基线、移除的 worktree 直接退出基线，均不计入增删。
     fn apply(&mut self, scans: &[WorktreeScan]) -> (i64, i64) {
         let now = now_ms();
+        let clean_paths: Vec<String> = scans
+            .iter()
+            .map(|scan| crate::path_util::clean_str(&scan.info.path))
+            .collect();
         let mut aggregate_churn = (0, 0);
-        let mut aggregate_files = HashMap::new();
-        for scan in scans {
-            for (rel, lines) in &scan.files {
-                aggregate_files.insert(format!("{}\0{rel}", scan.info.path), *lines);
-            }
-        }
 
         if let Some(series) = self.aggregate.as_mut() {
-            let (added, removed) = diff_file_lines(&self.aggregate_files, &aggregate_files);
+            let mut added = 0i64;
+            let mut removed = 0i64;
+            for (scan, path) in scans.iter().zip(clean_paths.iter()) {
+                if let Some(prev) = self.worktrees.get(path) {
+                    let (a, r) = diff_file_lines(&prev.files, &scan.files);
+                    added += a;
+                    removed += r;
+                }
+            }
             let total: u64 = scans.iter().map(|s| s.total_lines).sum();
             series.total_lines = total as i64;
             series.code_files = scans.iter().map(|s| s.code_files).sum();
             if added > 0 || removed > 0 {
+                // 汇总蜡烛 close 表达累计净行数口径：open + added - removed，
+                // 不直接写跨 worktree 的 total_lines 总和，避免集合变化导致跳空。
                 let open = series
                     .candles
                     .last()
@@ -415,7 +432,7 @@ impl SeriesStore {
                 series.candles.push(CodePulseCandle {
                     timestamp_ms: now,
                     open,
-                    close: series.total_lines,
+                    close: open + added - removed,
                     low: open - removed,
                     high: open + added,
                     added,
@@ -443,24 +460,22 @@ impl SeriesStore {
                 now,
             ));
         }
-        self.aggregate_files = aggregate_files;
-
-        let active_paths: HashSet<&str> = scans.iter().map(|s| s.info.path.as_str()).collect();
+        let active_paths: HashSet<&str> = clean_paths.iter().map(String::as_str).collect();
         self.worktrees
             .retain(|path, _| active_paths.contains(path.as_str()));
-        for scan in scans {
+        for (scan, path) in scans.iter().zip(clean_paths.iter()) {
             let label = worktree_label(&scan.info);
-            if let Some(series) = self.worktrees.get_mut(&scan.info.path) {
+            if let Some(series) = self.worktrees.get_mut(path) {
                 series.update(scan, label, now);
             } else {
                 self.worktrees.insert(
-                    scan.info.path.clone(),
+                    path.clone(),
                     TrackedSeries::new(
                         SeriesIdentity {
-                            id: scan.info.path.clone(),
+                            id: path.clone(),
                             label,
                             branch: scan.info.branch.clone(),
-                            path: Some(scan.info.path.clone()),
+                            path: Some(path.clone()),
                             is_main: scan.info.is_main,
                         },
                         scan.total_lines,
@@ -477,7 +492,9 @@ impl SeriesStore {
     fn snapshot(&self) -> Vec<CodePulseSeries> {
         let mut series = Vec::with_capacity(self.worktrees.len() + 1);
         if let Some(aggregate) = &self.aggregate {
-            series.push(aggregate.to_public());
+            let mut public = aggregate.to_public();
+            public.net_lines = aggregate.cumulative_net_lines();
+            series.push(public);
         }
         let mut worktrees: Vec<&TrackedSeries> = self.worktrees.values().collect();
         worktrees.sort_by(|a, b| {
@@ -917,11 +934,7 @@ fn build_snapshot(
             .as_ref()
             .map(|s| s.code_files)
             .unwrap_or_default(),
-        net_lines: store
-            .aggregate
-            .as_ref()
-            .map(|s| s.total_lines - s.initial_total)
-            .unwrap_or_default(),
+        net_lines: store.session_added - store.session_removed,
         session_added: store.session_added,
         session_removed: store.session_removed,
         worktrees,
@@ -1540,6 +1553,124 @@ mod tests {
         assert_eq!(series[0].candles[1].open, series[0].candles[1].close);
         assert_eq!(series[1].label, "main");
         assert_eq!(series[2].net_lines, -2);
+    }
+
+    #[test]
+    fn adding_worktree_does_not_inflate_aggregate_churn_or_candle() {
+        let mut store = SeriesStore::default();
+        assert_eq!(
+            store.apply(&[fake_scan("/repo", "main", &[("a.rs", 100)])]),
+            (0, 0)
+        );
+        // 新 worktree 带 1000 行存量代码加入：不计入 added，不生成跳空蜡烛。
+        assert_eq!(
+            store.apply(&[
+                fake_scan("/repo", "main", &[("a.rs", 100)]),
+                fake_scan(
+                    "/wt",
+                    "feat/new",
+                    &[("big.rs", 990), ("old.rs", 10)],
+                ),
+            ]),
+            (0, 0)
+        );
+        {
+            let aggregate = store.aggregate.as_ref().unwrap();
+            assert_eq!(aggregate.candles.len(), 1, "纯 worktree 新增不应产生净变动蜡烛");
+            assert_eq!(store.session_added, 0);
+            assert_eq!(store.session_removed, 0);
+        }
+        let snap = build_snapshot(0, "test", "/repo", &store, &[], &[]);
+        assert_eq!(snap.total_lines, 1100, "total_lines 保留当前存量总和语义");
+        assert_eq!(snap.net_lines, 0, "顶部净增不受新 worktree 存量影响");
+        assert_eq!(snap.session_added, 0);
+        let new_wt = snap
+            .series
+            .iter()
+            .find(|s| s.path.as_deref() == Some("/wt"))
+            .expect("new worktree series");
+        assert_eq!(new_wt.net_lines, 0, "新 worktree 自身 net_lines 从基线起算");
+
+        // 随后新 worktree 内部真实编辑 +10 / -2：正常计入汇总 churn。
+        assert_eq!(
+            store.apply(&[
+                fake_scan("/repo", "main", &[("a.rs", 100)]),
+                fake_scan(
+                    "/wt",
+                    "feat/new",
+                    &[("big.rs", 1000), ("old.rs", 8)],
+                ),
+            ]),
+            (10, 2)
+        );
+        let aggregate = store.aggregate.as_ref().unwrap();
+        let candle = aggregate.candles.last().unwrap();
+        assert_eq!(aggregate.candles.len(), 2);
+        assert_eq!(candle.added, 10);
+        assert_eq!(candle.removed, 2);
+        assert_eq!(candle.open, 100);
+        assert_eq!(candle.close, 108);
+        assert_eq!(candle.high, candle.open + 10);
+        assert_eq!(candle.low, candle.open - 2);
+        assert_eq!(store.session_added, 10);
+        assert_eq!(store.session_removed, 2);
+        let snap2 = build_snapshot(0, "test", "/repo", &store, &[], &[]);
+        assert_eq!(snap2.net_lines, 8);
+    }
+
+    #[test]
+    fn same_round_existing_edit_and_worktree_add_keeps_only_existing_churn() {
+        let mut store = SeriesStore::default();
+        store.apply(&[fake_scan("/repo", "main", &[("a.rs", 100)])]);
+        assert_eq!(
+            store.apply(&[
+                fake_scan("/repo", "main", &[("a.rs", 105)]),
+                fake_scan("/wt", "feat/new", &[("big.rs", 1000)]),
+            ]),
+            (5, 0)
+        );
+        let aggregate = store.aggregate.as_ref().unwrap();
+        let candle = aggregate.candles.last().unwrap();
+        assert_eq!(candle.added, 5);
+        assert_eq!(candle.removed, 0);
+        assert_eq!(candle.open, 100);
+        assert_eq!(candle.close, 105);
+        assert_eq!(store.session_added, 5);
+        assert_eq!(store.session_removed, 0);
+        assert_eq!(
+            build_snapshot(0, "test", "/repo", &store, &[], &[]).net_lines,
+            5
+        );
+    }
+
+    #[test]
+    fn removing_worktree_does_not_inflate_removed_or_drop_candle_close() {
+        let mut store = SeriesStore::default();
+        store.apply(&[
+            fake_scan("/repo", "main", &[("a.rs", 100)]),
+            fake_scan("/wt", "feat/x", &[("b.rs", 500)]),
+        ]);
+        // 主工作区同轮 +3，同时旧 worktree 被移除。
+        assert_eq!(
+            store.apply(&[fake_scan("/repo", "main", &[("a.rs", 103)])]),
+            (3, 0)
+        );
+        assert!(!store.worktrees.contains_key("/wt"));
+        let aggregate = store.aggregate.as_ref().unwrap();
+        assert_eq!(aggregate.candles.len(), 2);
+        let candle = aggregate.candles.last().unwrap();
+        assert_eq!(candle.open, 600);
+        assert_eq!(candle.close, 603);
+        assert_eq!(candle.removed, 0);
+        assert_eq!(store.session_added, 3);
+        assert_eq!(store.session_removed, 0);
+
+        // 单独再移除其它 worktree 或无存量退出也不产生删除跳空。
+        assert_eq!(store.apply(&[fake_scan("/repo", "main", &[("a.rs", 103)])]), (0, 0));
+        let snap = build_snapshot(0, "test", "/repo", &store, &[], &[]);
+        assert_eq!(snap.total_lines, 103);
+        assert_eq!(snap.net_lines, 3);
+        assert_eq!(snap.session_removed, 0);
     }
 
     #[test]

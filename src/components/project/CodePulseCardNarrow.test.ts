@@ -6,10 +6,18 @@ import { parse, compileScript, compileTemplate } from "vue/compiler-sfc";
 import ts from "typescript";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  DEFAULT_WINDOW_SPAN_MS,
   MARKER_COLORS,
-  buildMarkerPoints,
-  signedLines,
-  toCandlestickValues,
+  SERIES_COLORS,
+  WINDOW_SPAN_PRESETS_MS,
+  applyPanToViewport,
+  applySpanPreset,
+  buildCodePulseOption,
+  earliestPulseTimestamp,
+  filterActiveWorktrees,
+  latestPulseTimestamp,
+  resolvePulseWindow,
+  spanPresetLabel,
 } from "@/lib/code-pulse";
 import {
   CODE_PULSE_COMPACT_ACTION_BUTTON_PX,
@@ -116,10 +124,18 @@ function loadComponent(): Component {
         }),
       },
       "@/lib/code-pulse": {
+        DEFAULT_WINDOW_SPAN_MS,
         MARKER_COLORS,
-        buildMarkerPoints,
-        signedLines,
-        toCandlestickValues,
+        SERIES_COLORS,
+        WINDOW_SPAN_PRESETS_MS,
+        applyPanToViewport,
+        applySpanPreset,
+        buildCodePulseOption,
+        earliestPulseTimestamp,
+        filterActiveWorktrees,
+        latestPulseTimestamp,
+        resolvePulseWindow,
+        spanPresetLabel,
       },
       "@/lib/format": { formatTimeWithSeconds: () => "12:00:00" },
       "@/lib/platform": { isMacOS: () => env.macOS },

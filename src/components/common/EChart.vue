@@ -6,7 +6,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { init, registerLocale, use } from "echarts/core";
-import { CandlestickChart, HeatmapChart, LineChart } from "echarts/charts";
+import { CandlestickChart, HeatmapChart, LineChart, ScatterChart } from "echarts/charts";
 import {
   DataZoomInsideComponent,
   DataZoomSliderComponent,
@@ -23,6 +23,7 @@ use([
   CandlestickChart,
   HeatmapChart,
   LineChart,
+  ScatterChart,
   DataZoomInsideComponent,
   DataZoomSliderComponent,
   GridComponent,
@@ -36,6 +37,7 @@ registerLocale("ZH", langZH);
 const props = defineProps<{
     option: EChartsCoreOption;
   }>(),
+  emit = defineEmits<{ datazoom: [payload: unknown] }>(),
   el = ref<HTMLElement>();
 let chart: ReturnType<typeof init> | undefined, resizeObserver: ResizeObserver | undefined;
 
@@ -52,7 +54,10 @@ function createChart() {
     locale: chartLocale.value,
   });
   chart.setOption(props.option);
+  chart.on("datazoom", (payload: unknown) => emit("datazoom", payload));
 }
+
+defineExpose({ getChart: () => chart });
 
 onMounted(() => {
   createChart();

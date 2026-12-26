@@ -2197,16 +2197,24 @@ export default {
     updatedAt: "Updated {time}",
     open: "Open",
     close: "Close",
+    high: "High",
+    low: "Low",
+    backToLatest: "Back to latest",
+    noActiveWorktrees: "No active worktrees in this time range",
+    noActiveWorktreesHint:
+      "Only worktrees with recent code changes or git events are shown. Switch to merged view to see totals.",
+    switchToMerged: "Merged view",
     range: "Range",
     lastChurn: "Last churn",
-    ohlcHint: "Body = total line open/close · Wicks = gross additions/removals",
+    ohlcHint:
+      "Body = net line open/close vs baseline · Wicks = churn of surviving worktrees (excludes worktree add/remove)",
     pausedTitle: "Live monitoring is paused; candle history is kept",
     detached: "Detached HEAD",
     emptyTitle: "Give your codebase an ECG",
     emptyDescription:
       "Track source lines across all local worktree branches. Saving, deleting, or checking out code mints live red and green candles.",
     windowDragHint:
-      "Drag any non-button area to move (mouse wheel zooms candles) · Drag bottom-right corner to resize",
+      "Drag chart or scroll wheel to pan fixed time window · Top-right buttons switch span · Drag bottom-right corner to resize",
     dragWindow: "Drag the top edge or blank area of the hover toolbar to move",
     resizeWindow: "Resize window",
     loadingProject: "Loading project…",

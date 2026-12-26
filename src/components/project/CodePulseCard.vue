@@ -20,10 +20,18 @@ import { Button } from "@/components/ui/button";
 import { useChartTheme } from "@/composables/useChartTheme";
 import { useCodePulseMonitor } from "@/composables/useCodePulseMonitor";
 import {
+  DEFAULT_WINDOW_SPAN_MS,
   MARKER_COLORS,
-  buildMarkerPoints,
-  signedLines,
-  toCandlestickValues,
+  SERIES_COLORS,
+  WINDOW_SPAN_PRESETS_MS,
+  applyPanToViewport,
+  applySpanPreset,
+  buildCodePulseOption,
+  earliestPulseTimestamp,
+  filterActiveWorktrees,
+  latestPulseTimestamp,
+  resolvePulseWindow,
+  spanPresetLabel,
 } from "@/lib/code-pulse";
 import { formatTimeWithSeconds } from "@/lib/format";
 import {
@@ -32,13 +40,7 @@ import {
   isCodePulseCompactToolbar,
 } from "@/lib/titlebar";
 import { cmd } from "@/lib/tauri";
-import type {
-  CodePulseMarker,
-  CodePulseMarkerKind,
-  CodePulseSeries,
-  CodePulseSnapshot,
-  Project,
-} from "@/types";
+import type { CodePulseMarkerKind, CodePulseSeries, CodePulseSnapshot, Project } from "@/types";
 
 type PulseMode = "merged" | "split";
 
@@ -54,21 +56,8 @@ const props = withDefaults(
   ),
   { t } = useI18n(),
   { themeStamp } = useChartTheme(),
-  UP_COLOR = "#10b981",
-  DOWN_COLOR = "#f43f5e",
-  LINE_COLOR = "#6366f1",
   MIN_WINDOW_WIDTH = 280,
-  MIN_WINDOW_HEIGHT = 180,
-  SERIES_COLORS = [
-    "#10b981",
-    "#6366f1",
-    "#f59e0b",
-    "#ec4899",
-    "#06b6d4",
-    "#8b5cf6",
-    "#ef4444",
-    "#84cc16",
-  ];
+  MIN_WINDOW_HEIGHT = 180;
 
 const { enabled, snapshot, loading, errorMessage, toggleMonitoring } = useCodePulseMonitor({
     projectId: () => props.project.id,
@@ -76,6 +65,8 @@ const { enabled, snapshot, loading, errorMessage, toggleMonitoring } = useCodePu
     sameContent: sameChartContent,
   }),
   mode = ref<PulseMode>("merged"),
+  spanMs = ref<number>(DEFAULT_WINDOW_SPAN_MS),
+  followingLatest = ref(true),
   hiddenMarkerKinds = ref<CodePulseMarkerKind[]>([]),
   alwaysOnTop = ref(true),
   resizing = ref(false),
@@ -88,7 +79,9 @@ const { enabled, snapshot, loading, errorMessage, toggleMonitoring } = useCodePu
     }),
   );
 
-let toolbarResizeObserver: ResizeObserver | null = null;
+let toolbarResizeObserver: ResizeObserver | null = null,
+  browsingEndMs: number | null = null,
+  lastAxisDomain = { min: 0, max: 1 };
 
 function cyclePulseMode() {
   mode.value = mode.value === "merged" ? "split" : "merged";
@@ -100,7 +93,21 @@ function updateToolbarWidth() {
   toolbarWidthPx.value = measured;
 }
 
-/** 合并时仅合计序列；分 worktree 时全部工作区平铺展示，不做筛选。 */
+const pulseWindow = computed(() => {
+  const s = snapshot.value,
+    latest = s
+      ? Math.max(s.updatedAtMs, latestPulseTimestamp(s.series, s.markers, s.updatedAtMs))
+      : Date.now(),
+    earliest = earliestPulseTimestamp(s?.series ?? [], s?.markers ?? [], latest - spanMs.value);
+  return resolvePulseWindow(
+    latest,
+    earliest,
+    spanMs.value,
+    followingLatest.value ? null : browsingEndMs,
+  );
+});
+
+/** 合并时仅合计序列；分 worktree 时仅展示当前窗口或近期活跃的 worktree（纯时间轴）。 */
 const displayedSeries = computed<CodePulseSeries[]>(() => {
   const all = snapshot.value?.series ?? [];
   if (!all.length) {
@@ -109,8 +116,12 @@ const displayedSeries = computed<CodePulseSeries[]>(() => {
   if (mode.value === "merged") {
     return all.slice(0, 1);
   }
-  const worktrees = all.filter((series) => series.id !== "all");
-  return worktrees.length ? worktrees : all.slice(0, 1);
+  return filterActiveWorktrees(
+    all,
+    snapshot.value?.markers ?? [],
+    pulseWindow.value.start,
+    pulseWindow.value.end,
+  );
 });
 
 function resolveCssColor(name: string, fallback: string): string {
@@ -124,23 +135,6 @@ function resolveCssColor(name: string, fallback: string): string {
   }
   ctx.fillStyle = raw;
   return ctx.fillStyle;
-}
-
-function abbrev(value: number): string {
-  const rounded = Math.round(value),
-    abs = Math.abs(rounded);
-  if (abs >= 1_000) {
-    return `${Math.round(rounded / 1000)}k`;
-  }
-  return String(rounded);
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 const MARKER_KINDS: CodePulseMarkerKind[] = [
@@ -205,252 +199,102 @@ const visibleMarkers = computed(() =>
   ),
 );
 
-function tooltipMarker(data: unknown): CodePulseMarker | undefined {
-  if (data && typeof data === "object" && "marker" in data) {
-    return (data as { marker?: CodePulseMarker }).marker;
-  }
-  return undefined;
-}
-
-function markersTooltipHtml(
-  markers: CodePulseMarker[],
-  borderColor: string,
-  muted: string,
-): string {
-  if (!markers.length) {
-    return "";
-  }
-  const rows = markers
-    .map((marker) => {
-      const branch = marker.branch
-        ? ` <span style="color:${muted};font-size:10px">@${escapeHtml(marker.branch)}</span>`
-        : "";
-      return `<div style="margin:2px 0;line-height:1.35;overflow-wrap:anywhere"><span style="color:${MARKER_COLORS[marker.kind]}">●</span> <b>${escapeHtml(markerKindLabel(marker.kind))}</b> · ${escapeHtml(marker.detail)}${branch} <span style="color:${muted};font-size:10px">${formatTimeWithSeconds(marker.timestampMs)}</span></div>`;
-    })
-    .join("");
-  return `<div style="margin-top:4px;padding-top:3px;border-top:1px solid ${borderColor}">${rows}</div>`;
-}
-
-function makeChartOption(
-  list: CodePulseSeries[],
-  markers: CodePulseMarker[],
-  isSplit: boolean,
-  isCompact: boolean,
-): EChartsCoreOption {
-  void themeStamp.value;
-  const axisColor = resolveCssColor("--muted-foreground", "#888888"),
-    borderColor = resolveCssColor("--border", "#e5e5e5"),
-    mergedCandles = list[0]?.candles ?? [],
-    mergedBaseline = mergedCandles[0]?.close ?? 0,
-    surfaceColor = resolveCssColor("--background", "#ffffff"),
-    markerPoints = buildMarkerPoints(list, markers, isSplit).map((point) => ({
-      ...point,
-      itemStyle: { ...point.itemStyle, borderColor: surfaceColor },
-    })),
-    markerBadges: Record<CodePulseMarkerKind, string> = {
-      commit: markerBadge("commit"),
-      branch: markerBadge("branch"),
-      merge: markerBadge("merge"),
-      pull: markerBadge("pull"),
-      rebase: markerBadge("rebase"),
-      reset: markerBadge("reset"),
-      tag: markerBadge("tag"),
-      worktree_add: markerBadge("worktree_add"),
-      worktree_remove: markerBadge("worktree_remove"),
-      surge: markerBadge("surge"),
-    },
-    visibleCandles = 80,
-    maxPoints = isSplit ? Math.max(...list.map((s) => s.candles.length), 1) : mergedCandles.length,
-    startPercent = maxPoints > visibleCandles ? (1 - visibleCandles / maxPoints) * 100 : 0;
-
-  return {
-    animationDuration: 180,
-    grid: {
-      left: 6,
-      right: 10,
-      top: isCompact ? 8 : 14,
-      bottom: isCompact ? 4 : 22,
-      containLabel: true,
-    },
-    tooltip: {
-      trigger: "axis",
-      // 原生窗口外的内容无法绘制，限制在图表可视区内避免被窗口边缘裁掉。
-      confine: true,
-      // 允许移入 tooltip 滚动查看超出最大高度的长 worktree 列表。
-      enterable: true,
-      extraCssText:
-        "max-width:calc(100vw - 32px);max-height:calc(100% - 8px);overflow:auto;box-sizing:border-box",
-      axisPointer: { type: isSplit ? "line" : "cross", label: { show: false } },
-      backgroundColor: resolveCssColor("--popover", "#ffffff"),
-      borderColor,
-      textStyle: {
-        color: resolveCssColor("--popover-foreground", "#111111"),
-        fontSize: isCompact ? 11 : 12,
-      },
-      formatter: (params: unknown) => {
-        interface TooltipItem {
-          seriesName?: string;
-          marker?: string;
-          dataIndex?: number;
-          value?: unknown;
-          data?: unknown;
-        }
-        const items = (Array.isArray(params) ? params : [params]) as TooltipItem[],
-          uniqueMarkers = [
-            ...new Map(
-              items
-                .map((item) => tooltipMarker(item.data))
-                .filter((marker): marker is CodePulseMarker => !!marker)
-                .map((marker) => [marker.id, marker] as const),
-            ).values(),
-          ],
-          normalItems = items.filter((item) => !tooltipMarker(item.data)),
-          markerHtml = markersTooltipHtml(uniqueMarkers, borderColor, axisColor);
-        if (isSplit) {
-          const firstValue = normalItems[0]?.value,
-            ts = Array.isArray(firstValue)
-              ? Number(firstValue[0])
-              : (uniqueMarkers[0]?.timestampMs ?? 0),
-            rows = normalItems
-              .map((item) => {
-                const value = Array.isArray(item.value) ? Number(item.value[1]) : 0;
-                return `<div style="display:flex;align-items:baseline;justify-content:space-between;gap:10px"><span style="min-width:0;overflow-wrap:anywhere">${item.marker ?? ""}${escapeHtml(item.seriesName ?? "")}</span><b style="flex-shrink:0">${signedLines(value)}</b></div>`;
-              })
-              .join("");
-          if (!rows && !markerHtml) {
-            return "";
-          }
-          return `<div style="font-weight:600;margin-bottom:3px">${formatTimeWithSeconds(ts)}</div>${rows}${markerHtml}`;
-        }
-        const candleItem = normalItems.find((item) => typeof item.dataIndex === "number"),
-          index = candleItem?.dataIndex ?? -1,
-          c = mergedCandles[index];
-        if (!c && !markerHtml) {
-          return "";
-        }
-        const candleDelta = c ? c.close - c.open : 0;
-        let deltaColor: string | undefined;
-        if (candleDelta > 0) {
-          deltaColor = UP_COLOR;
-        } else if (candleDelta < 0) {
-          deltaColor = DOWN_COLOR;
-        }
-        const candleHtml = c
-          ? [
-              `<div style="font-weight:600">${formatTimeWithSeconds(c.timestampMs)}</div>`,
-              `<div>${t("codePulse.netChange")}: <b${deltaColor ? ` style="color:${deltaColor}"` : ""}>${signedLines(candleDelta)}</b></div>`,
-            ].join("")
-          : `<div style="font-weight:600">${formatTimeWithSeconds(uniqueMarkers[0]?.timestampMs ?? 0)}</div>`;
-        return `${candleHtml}${markerHtml}`;
-      },
-    },
-    xAxis: {
-      type: "time",
-      axisTick: { show: false },
-      axisLine: { lineStyle: { color: borderColor } },
-      axisLabel: { color: axisColor, hideOverlap: true },
-    },
-    yAxis: {
-      type: "value",
-      scale: true,
-      minInterval: 1,
-      axisLabel: {
-        color: axisColor,
-        formatter: (v: number) => `${v > 0 ? "+" : ""}${abbrev(v)}`,
-      },
-      splitLine: { lineStyle: { color: borderColor, type: "dashed" } },
-    },
-    dataZoom: isCompact
-      ? [{ type: "inside", start: startPercent, end: 100 }]
-      : [
-          { type: "inside", start: startPercent, end: 100 },
-          {
-            type: "slider",
-            start: startPercent,
-            end: 100,
-            height: 10,
-            bottom: 2,
-            borderColor: "transparent",
-            backgroundColor: "transparent",
-            fillerColor: "rgba(99,102,241,0.16)",
-            handleStyle: { color: LINE_COLOR },
-            moveHandleStyle: { color: LINE_COLOR },
-            dataBackground: { lineStyle: { color: axisColor }, areaStyle: { opacity: 0 } },
-            textStyle: { color: "transparent" },
-          },
-        ],
-    series: [
-      ...(isSplit
-        ? list.map((series, index) => {
-            const color = SERIES_COLORS[index % SERIES_COLORS.length],
-              candles = series.candles,
-              baseline = candles[0]?.close ?? 0;
-            return {
-              name: seriesTitle(series),
-              type: "line",
-              data: candles.map((c) => [c.timestampMs, c.close - baseline]),
-              showSymbol: false,
-              symbolSize: 5,
-              lineStyle: { color, width: isCompact ? 1.4 : 1.8 },
-              itemStyle: { color },
-              sampling: "lttb",
-              emphasis: { focus: "series" },
-            };
-          })
-        : [
-            {
-              type: "candlestick",
-              data: toCandlestickValues(mergedCandles),
-              barMaxWidth: 14,
-              itemStyle: {
-                color: UP_COLOR,
-                color0: DOWN_COLOR,
-                borderColor: UP_COLOR,
-                borderColor0: DOWN_COLOR,
-              },
-            },
-            {
-              type: "line",
-              data: mergedCandles.map((c) => [c.timestampMs, c.close - mergedBaseline]),
-              showSymbol: false,
-              lineStyle: { color: LINE_COLOR, width: 1.2, opacity: 0.65 },
-              itemStyle: { color: LINE_COLOR },
-              sampling: "lttb",
-              emphasis: { disabled: true },
-            },
-          ]),
-      {
-        name: t("codePulse.markers.label"),
-        type: "scatter",
-        data: markerPoints,
-        symbolSize: isCompact ? 10 : 17,
-        label: {
-          show: !isCompact,
-          formatter: (params: { data?: { marker?: CodePulseMarker } }) =>
-            params.data?.marker ? markerBadges[params.data.marker.kind] : "",
-          color: "#ffffff",
-          fontSize: 9,
-          fontWeight: 700,
-          lineHeight: 11,
-        },
-        emphasis: { focus: "none", scale: 1.2 },
-        z: 12,
-      },
-    ],
-  };
-}
-
-const chartOption = computed(() =>
-  makeChartOption(
-    displayedSeries.value,
-    visibleMarkers.value,
-    mode.value === "split",
-    props.compact,
-  ),
-);
-
 function seriesTitle(series: CodePulseSeries): string {
   return series.id === "all" ? t("codePulse.modeMerged") : series.branch || series.label;
+}
+
+const chartOption = computed<EChartsCoreOption>(() => {
+  void themeStamp.value;
+  const option = buildCodePulseOption({
+    series: displayedSeries.value,
+    markers: visibleMarkers.value,
+    isSplit: mode.value === "split",
+    isCompact: props.compact,
+    spanMs: spanMs.value,
+    window: pulseWindow.value,
+    theme: {
+      axis: resolveCssColor("--muted-foreground", "#888888"),
+      border: resolveCssColor("--border", "#e5e5e5"),
+      splitLine: resolveCssColor("--border", "#e5e5e5"),
+      surface: resolveCssColor("--background", "#ffffff"),
+      popover: resolveCssColor("--popover", "#ffffff"),
+      popoverForeground: resolveCssColor("--popover-foreground", "#111111"),
+    },
+    labels: {
+      open: t("codePulse.open"),
+      close: t("codePulse.close"),
+      high: t("codePulse.high"),
+      low: t("codePulse.low"),
+      netChange: t("codePulse.netChange"),
+      lastChurn: t("codePulse.lastChurn"),
+      ohlcHint: t("codePulse.ohlcHint"),
+      markersLabel: t("codePulse.markers.label"),
+      markerKind: markerKindLabel,
+      markerBadge,
+      formatTime: formatTimeWithSeconds,
+    },
+    seriesTitle,
+    seriesColors: SERIES_COLORS,
+  });
+  lastAxisDomain = {
+    min: option.xAxis.min,
+    max: option.xAxis.max,
+  };
+  return option as EChartsCoreOption;
+});
+
+function toFiniteNumber(value: unknown): number | undefined {
+  if (value === null || value === undefined || value === "") {
+    return undefined;
+  }
+  const num = Number(value);
+  return Number.isFinite(num) ? num : undefined;
+}
+
+/** 平移事件只更新非响应式历史锚点；仅在「跟随最新 / 浏览历史」状态切换时触发 option 重建。 */
+function onDataZoom(payload: unknown) {
+  const raw = (payload ?? {}) as Record<string, unknown>,
+    batch = Array.isArray(raw.batch)
+      ? (raw.batch[0] as Record<string, unknown> | undefined)
+      : undefined,
+    entry = batch ?? raw,
+    endValue = toFiniteNumber(entry.endValue),
+    endPercent = toFiniteNumber(entry.end);
+  let nextEndMs: number | undefined = endValue;
+  if (nextEndMs === undefined && endPercent !== undefined) {
+    nextEndMs = lastAxisDomain.min + (endPercent / 100) * (lastAxisDomain.max - lastAxisDomain.min);
+  }
+  if (nextEndMs === undefined) {
+    return;
+  }
+  const next = applyPanToViewport(
+    { spanMs: spanMs.value, endMs: browsingEndMs },
+    nextEndMs,
+    latestPulseTimestamp(
+      snapshot.value?.series ?? [],
+      snapshot.value?.markers ?? [],
+      snapshot.value?.updatedAtMs ?? Date.now(),
+    ),
+  );
+  browsingEndMs = next.endMs;
+  const isFollowing = next.endMs === null;
+  if (followingLatest.value !== isFollowing) {
+    followingLatest.value = isFollowing;
+  }
+}
+
+function selectSpanPreset(nextSpanMs: number) {
+  if (spanMs.value === nextSpanMs) {
+    return;
+  }
+  const next = applySpanPreset({ spanMs: spanMs.value, endMs: browsingEndMs }, nextSpanMs);
+  browsingEndMs = next.endMs;
+  spanMs.value = next.spanMs;
+}
+
+function backToLatest() {
+  browsingEndMs = null;
+  followingLatest.value = true;
 }
 
 /** 周期心跳内容未变时保留原对象，避免重置用户正在查看的缩放区间。 */
@@ -744,7 +588,6 @@ onBeforeUnmount(() => {
         </div>
 
         <div
-          v-if="displayedSeries.length"
           class="relative flex flex-col border bg-background/60"
           :class="[
             standalone ? 'code-pulse-chart' : 'rounded-xl',
@@ -757,24 +600,72 @@ onBeforeUnmount(() => {
                 : 'h-64 flex-none',
           ]"
         >
-          <div class="min-h-0 flex-1">
-            <EChart :option="chartOption" />
-          </div>
-          <div
-            v-if="mode === 'split'"
-            class="flex shrink-0 flex-nowrap items-center gap-2.5 overflow-x-auto px-2 pb-1.5 text-[10px] text-muted-foreground"
-          >
-            <span
-              v-for="(series, index) in displayedSeries"
-              :key="series.id"
-              class="inline-flex shrink-0 items-center gap-1"
+          <template v-if="displayedSeries.length">
+            <div
+              class="app-no-drag absolute right-2 top-1.5 z-10 flex items-center gap-0.5 rounded-md border border-border/60 bg-background/90 p-0.5 backdrop-blur-sm"
+            >
+              <button
+                v-if="!followingLatest"
+                type="button"
+                class="rounded px-1.5 py-0.5 font-medium text-primary transition-colors hover:bg-muted"
+                :class="compact ? 'text-[9px]' : 'text-[10px]'"
+                @click="backToLatest"
+              >
+                {{ t("codePulse.backToLatest") }}
+              </button>
+              <button
+                v-for="preset in WINDOW_SPAN_PRESETS_MS"
+                :key="preset"
+                type="button"
+                :aria-pressed="spanMs === preset"
+                :title="spanPresetLabel(preset)"
+                class="rounded tabular-nums transition-colors"
+                :class="[
+                  compact ? 'px-1 py-0.5 text-[9px]' : 'px-1.5 py-0.5 text-[10px]',
+                  spanMs === preset
+                    ? 'bg-muted font-semibold text-foreground shadow-sm'
+                    : 'text-muted-foreground hover:text-foreground',
+                ]"
+                @click="selectSpanPreset(preset)"
+              >
+                {{ spanPresetLabel(preset) }}
+              </button>
+            </div>
+            <div class="min-h-0 flex-1">
+              <EChart :option="chartOption" @datazoom="onDataZoom" />
+            </div>
+            <div
+              v-if="mode === 'split'"
+              class="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 px-2 pb-1.5 text-[10px] text-muted-foreground"
             >
               <span
-                class="size-1.5 rounded-full"
-                :style="{ backgroundColor: SERIES_COLORS[index % SERIES_COLORS.length] }"
-              />
-              {{ seriesTitle(series) }}
-            </span>
+                v-for="(series, index) in displayedSeries"
+                :key="series.id"
+                class="inline-flex min-w-0 max-w-full items-center gap-1"
+                :title="seriesTitle(series)"
+              >
+                <span
+                  class="size-1.5 shrink-0 rounded-full"
+                  :style="{ backgroundColor: SERIES_COLORS[index % SERIES_COLORS.length] }"
+                />
+                <span class="max-w-40 truncate">{{ seriesTitle(series) }}</span>
+              </span>
+            </div>
+          </template>
+          <div
+            v-else
+            class="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-3 text-center text-muted-foreground"
+          >
+            <GitBranch class="size-5 opacity-60" />
+            <p class="text-xs font-medium text-foreground">
+              {{ t("codePulse.noActiveWorktrees") }}
+            </p>
+            <p v-if="!compact" class="max-w-md text-[11px] leading-relaxed">
+              {{ t("codePulse.noActiveWorktreesHint") }}
+            </p>
+            <Button size="sm" variant="outline" @click="mode = 'merged'">
+              {{ t("codePulse.switchToMerged") }}
+            </Button>
           </div>
           <div
             v-if="!compact && availableMarkerKinds.length"
