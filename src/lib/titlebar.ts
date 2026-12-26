@@ -83,6 +83,60 @@ export function macosLeadInsetPx(zoomPercent: number): number {
 }
 
 /**
+ * 代码心跳浮窗悬浮工具栏切换到紧凑形态的容器宽度阈值(CSS px)。
+ * 浮窗全平台无边框(无交通灯),工具栏左内边距统一为 12px({@link TITLEBAR_EDGE_INSET_PX});
+ * 非紧凑双按钮文字模式组 + 居中拖拽小白条(w-8,32px) + 右侧置顶/关闭按钮需要约 360px 才不互相挤压,
+ * 更窄时切到单图标模式组(28px),文字模式下小白条居中显示也有充足净空。
+ */
+export const CODE_PULSE_TOOLBAR_COMPACT_BREAKPOINT_PX = 360;
+
+/** 紧凑工具栏右侧内边距（对应 pr-1 的 4px，与内联 paddingLeft 搭配）。 */
+export const CODE_PULSE_COMPACT_RIGHT_INSET_PX = 4;
+/** 紧凑模式单图标按钮组外框宽度（size-6 按钮 24px + 两侧 p-0.5 各 2px）。 */
+export const CODE_PULSE_COMPACT_MODE_WIDTH_PX = 28;
+/** 紧凑模式单个置顶/关闭按钮宽度（Button size="icon-xs" 为 size-6）。 */
+export const CODE_PULSE_COMPACT_ACTION_BUTTON_PX = 24;
+
+export function isCodePulseCompactToolbar(widthCssPx: number): boolean {
+  return !(widthCssPx >= CODE_PULSE_TOOLBAR_COMPACT_BREAKPOINT_PX);
+}
+
+export interface CodePulseCompactToolbarFit {
+  leadInsetPx: number;
+  rightInsetPx: number;
+  availableContentPx: number;
+  modeWidthPx: number;
+  actionsWidthPx: number;
+  /** 模式图标与右侧按钮组各自都能放进可用内容宽度（配合 flex-wrap 分行渲染）。 */
+  fits: boolean;
+}
+
+/**
+ * 核算紧凑工具栏在指定容器宽度下的单行/分行几何预算：
+ * 外层 .code-pulse-toolbar 开启 flex-wrap，模式组与右侧按钮组各自作为 flex item，
+ * 放不下时右侧按钮组（ml-auto）换到下一行并贴右对齐，所有行均从 leadInsetPx(12px) 之后开始，
+ * 因此既不溢出窗口左右边缘，也不会与小白条(紧凑窄宽下不渲染)抢位置。
+ */
+export function codePulseCompactToolbarFit(
+  containerWidthPx: number,
+  leadInsetPx: number,
+): CodePulseCompactToolbarFit {
+  const rightInsetPx = CODE_PULSE_COMPACT_RIGHT_INSET_PX,
+    width = Number.isFinite(containerWidthPx) ? Math.max(0, containerWidthPx) : 0,
+    availableContentPx = Math.max(0, width - leadInsetPx - rightInsetPx),
+    modeWidthPx = CODE_PULSE_COMPACT_MODE_WIDTH_PX,
+    actionsWidthPx = CODE_PULSE_COMPACT_ACTION_BUTTON_PX * 2;
+  return {
+    leadInsetPx,
+    rightInsetPx,
+    availableContentPx,
+    modeWidthPx,
+    actionsWidthPx,
+    fits: modeWidthPx <= availableContentPx && actionsWidthPx <= availableContentPx,
+  };
+}
+
+/**
  * macOS 标题栏在屏幕上的实际高度(pt):`--titlebar-height` 的 CSS px × 缩放倍率。
  * 后端 `sync_macos_traffic_lights` 用它设置交通灯容器高度并把按钮垂直居中。
  */

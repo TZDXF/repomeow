@@ -17,6 +17,14 @@ import {
 import { VueDraggable } from "vue-draggable-plus";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import Dialog from "@/components/common/ProjectDialog.vue";
+import {
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Switch } from "@/components/ui/switch";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import ScrollArea from "@/components/common/ScrollArea.vue";
@@ -28,7 +36,7 @@ import {
   type ProjectResourceKind,
 } from "@/lib/project-ai-resources";
 import { agentBrandIcon } from "@/lib/agent-icons";
-import { sortResourceAgents } from "@/lib/resource-agents";
+import { canImportLocalResource, sortResourceAgents } from "@/lib/resource-agents";
 import type { GlobalResourceDeployment, GlobalResourceTarget } from "@/lib/global-ai-resources";
 import { useGlobalResources } from "@/composables/use-global-resources";
 
@@ -42,10 +50,11 @@ const { t } = useI18n(),
   settings = useSettingsStore(),
   skills = useGlobalResources("skills"),
   mcp = useGlobalResources("mcp"),
+  pendingOverwrite = computed(() => skills.pendingOverwrite.value ?? mcp.pendingOverwrite.value),
   projectTargets = ref<ProjectAiTarget[]>([]),
   saving = ref(false),
   selectedAgentId = ref(""),
-  pendingRepair = ref<{
+  pendingChange = ref<{
     kind: ProjectResourceKind;
     agent: GlobalResourceTarget;
     deployment: GlobalResourceDeployment;
@@ -77,9 +86,6 @@ const { t } = useI18n(),
   }),
   selectedAgent = computed(
     () => targets.value.find((target) => target.id === selectedAgentId.value) ?? null,
-  ),
-  selectedEnabled = computed(
-    () => selectedAgent.value && !settings.hiddenResourceAgents.includes(selectedAgent.value.id),
   ),
   loading = computed(
     () =>
@@ -116,20 +122,19 @@ function resources(agentId: string, kind: ProjectResourceKind) {
     .filter((deployment) => deployment.agentId === agentId)
     .sort((a, b) => a.name.localeCompare(b.name));
 }
-function discoveredResources(agentId: string, kind: ProjectResourceKind) {
-  return (manager(kind).snapshot.value?.discovered ?? [])
-    .filter((resource) => resource.agentId === agentId)
-    .sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
-}
 function resourceCount(agentId: string, kind: ProjectResourceKind) {
-  return resources(agentId, kind).length + discoveredResources(agentId, kind).length;
+  return resources(agentId, kind).length;
 }
 function needsRepair(deployment: GlobalResourceDeployment) {
-  return !["configured", "missing", "sourceMissing"].includes(deployment.status);
+  return (
+    !deployment.local &&
+    !deployment.linked &&
+    !["configured", "missing", "sourceMissing"].includes(deployment.status)
+  );
 }
 function requestChange(agent: GlobalResourceTarget, deployment: GlobalResourceDeployment) {
-  if (needsRepair(deployment)) {
-    pendingRepair.value = { kind: deployment.kind, agent, deployment };
+  if (deployment.local || needsRepair(deployment)) {
+    pendingChange.value = { kind: deployment.kind, agent, deployment };
     return;
   }
   void applyToggle(deployment.kind, deployment.resourceId, deployment.name, agent);
@@ -142,21 +147,22 @@ async function applyToggle(
   force = false,
 ) {
   await manager(kind).toggle(resourceId, resourceName, agent, force);
-  // Skills / MCP 共用同一份部署清单 revision,任一类变更后另一边也必须刷新。
-  await (kind === "skills" ? mcp : skills).load();
 }
-async function confirmRepair() {
-  const pending = pendingRepair.value;
+async function importLocalResource(deployment: GlobalResourceDeployment) {
+  await manager(deployment.kind).importLocal(deployment);
+}
+async function confirmChange() {
+  const pending = pendingChange.value;
   if (!pending) {
     return;
   }
-  pendingRepair.value = null;
+  pendingChange.value = null;
   await applyToggle(
     pending.kind,
     pending.deployment.resourceId,
     pending.deployment.name,
     pending.agent,
-    true,
+    !pending.deployment.local || pending.deployment.status === "modified",
   );
 }
 function openAdd(agent: GlobalResourceTarget, kind: ProjectResourceKind) {
@@ -169,7 +175,6 @@ async function addResources(items: { id: string; name: string }[]) {
     return;
   }
   const applied = await manager(pending.kind).addToAgent(pending.agent, items);
-  await (pending.kind === "skills" ? mcp : skills).load();
   if (applied > 0) {
     addDialogOpen.value = false;
   }
@@ -298,13 +303,7 @@ async function toggleVisible(id: string, visible: boolean) {
             </Button>
           </header>
 
-          <p v-if="!selectedEnabled" class="py-10 text-center text-xs text-muted-foreground">
-            {{ t("settings.resources.agents.disabled") }}
-          </p>
-          <p
-            v-else-if="!selectedAgent.global"
-            class="py-10 text-center text-xs text-muted-foreground"
-          >
+          <p v-if="!selectedAgent.global" class="py-10 text-center text-xs text-muted-foreground">
             {{ t("settings.resources.agents.unsupported") }}
           </p>
           <template v-else>
@@ -341,7 +340,14 @@ async function toggleVisible(id: string, visible: boolean) {
                     class="group flex items-center gap-2 py-2"
                   >
                     <div class="min-w-0 flex-1">
-                      <p class="truncate text-xs" :title="deployment.name">{{ deployment.name }}</p>
+                      <p class="flex items-center gap-1 truncate text-xs" :title="deployment.name">
+                        <span class="truncate">{{ deployment.name }}</span>
+                        <Link2
+                          v-if="deployment.linked"
+                          class="size-3 shrink-0 text-muted-foreground"
+                          :aria-label="t('settings.resources.agents.linked')"
+                        />
+                      </p>
                       <code
                         class="block truncate text-[9px] text-muted-foreground"
                         :title="deployment.path"
@@ -357,9 +363,44 @@ async function toggleVisible(id: string, visible: boolean) {
                           : 'border-amber-500/40 text-amber-600 dark:text-amber-400'
                       "
                     >
-                      {{ t(`projectAi.states.${deployment.status}`) }}
+                      {{
+                        deployment.linked
+                          ? t("settings.resources.agents.readOnly")
+                          : t(`projectAi.states.${deployment.status}`)
+                      }}
                     </Badge>
                     <Button
+                      v-if="canImportLocalResource(deployment)"
+                      variant="outline"
+                      size="sm"
+                      class="h-6 shrink-0 gap-1 px-2 text-[10px]"
+                      :disabled="manager(kind).busy.value !== null"
+                      :title="t('settings.resources.agents.addToManagementHint')"
+                      @click="importLocalResource(deployment)"
+                    >
+                      <LoaderCircle
+                        v-if="
+                          manager(kind).busy.value ===
+                          `${deployment.resourceId}:${deployment.agentId}`
+                        "
+                        class="size-3 animate-spin"
+                      />
+                      <Plus v-else class="size-3" />
+                      {{ t("settings.resources.agents.addToManagement") }}
+                    </Button>
+                    <Button
+                      v-if="deployment.linked && !deployment.local"
+                      variant="outline"
+                      size="sm"
+                      class="h-6 shrink-0 px-2 text-[10px]"
+                      :disabled="manager(kind).busy.value !== null"
+                      :title="t('settings.resources.agents.detachHint')"
+                      @click="requestChange(selectedAgent.global!, deployment)"
+                    >
+                      {{ t("settings.resources.agents.detach") }}
+                    </Button>
+                    <Button
+                      v-else-if="!deployment.linked"
                       variant="ghost"
                       size="icon"
                       class="size-6 shrink-0"
@@ -368,7 +409,10 @@ async function toggleVisible(id: string, visible: boolean) {
                           ? ''
                           : 'text-muted-foreground hover:text-destructive'
                       "
-                      :disabled="manager(kind).busy.value !== null"
+                      :disabled="
+                        manager(kind).busy.value !== null ||
+                        (deployment.local && deployment.status === 'conflict')
+                      "
                       :title="
                         t(
                           needsRepair(deployment)
@@ -388,34 +432,6 @@ async function toggleVisible(id: string, visible: boolean) {
                       <RefreshCw v-else-if="needsRepair(deployment)" class="size-3" />
                       <Trash2 v-else class="size-3" />
                     </Button>
-                  </div>
-                  <div
-                    v-for="resource in discoveredResources(selectedAgent.id, kind)"
-                    :key="`${resource.agentId}:${resource.path}:${resource.name}`"
-                    class="flex items-center gap-2 py-2"
-                  >
-                    <div class="min-w-0 flex-1">
-                      <p class="flex items-center gap-1 truncate text-xs" :title="resource.name">
-                        <span class="truncate">{{ resource.name }}</span>
-                        <Link2
-                          v-if="resource.linked"
-                          class="size-3 shrink-0 text-muted-foreground"
-                          :aria-label="t('settings.resources.agents.linked')"
-                        />
-                      </p>
-                      <code
-                        class="block truncate text-[9px] text-muted-foreground"
-                        :title="resource.path"
-                        >{{ resource.path }}</code
-                      >
-                    </div>
-                    <Badge
-                      variant="outline"
-                      class="shrink-0 px-1.5 text-[9px]"
-                      :title="t('settings.resources.agents.unmanagedHint')"
-                    >
-                      {{ t("settings.resources.agents.unmanaged") }}
-                    </Badge>
                   </div>
                 </div>
                 <p v-else class="py-3 text-[10px] text-muted-foreground">
@@ -450,19 +466,65 @@ async function toggleVisible(id: string, visible: boolean) {
       :saving="adding"
       @save="addResources"
     />
+    <Dialog :open="!!pendingOverwrite" @update:open="!$event && pendingOverwrite?.decide(null)">
+      <DialogContent v-if="pendingOverwrite" class="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{{ t("settings.resources.global.overwriteTitle") }}</DialogTitle>
+          <DialogDescription>
+            {{
+              t("settings.resources.global.overwriteDescription", {
+                name: pendingOverwrite.resourceName,
+                agent: pendingOverwrite.agentName,
+              })
+            }}
+          </DialogDescription>
+        </DialogHeader>
+        <ul class="max-h-48 space-y-2 overflow-auto text-sm">
+          <li v-for="peer in pendingOverwrite.peers" :key="peer.id">
+            {{ peer.name }}
+            <code class="block break-all text-xs text-muted-foreground">~/{{ peer.path }}</code>
+          </li>
+        </ul>
+        <DialogFooter>
+          <Button @click="pendingOverwrite.decide(false)">
+            {{ t("settings.resources.global.currentOnly") }}
+          </Button>
+          <Button variant="destructive" @click="pendingOverwrite.decide(true)">
+            {{ t("settings.resources.global.overwriteOthers") }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
     <ConfirmDialog
-      :open="!!pendingRepair"
-      :title="t('settings.resources.global.repairTitle')"
-      :description="
-        t('settings.resources.global.repairDescription', {
-          name: pendingRepair?.deployment.name,
-          agent: pendingRepair?.agent.name,
-        })
+      :open="!!pendingChange"
+      :title="
+        t(
+          pendingChange?.deployment.local
+            ? 'settings.resources.agents.remove'
+            : 'settings.resources.global.repairTitle',
+        )
       "
-      :confirm-text="t('settings.resources.global.repairConfirm')"
+      :description="
+        t(
+          pendingChange?.deployment.local
+            ? 'settings.resources.agents.removeLocal'
+            : 'settings.resources.global.repairDescription',
+          {
+            name: pendingChange?.deployment.name,
+            agent: pendingChange?.agent.name,
+          },
+        )
+      "
+      :confirm-text="
+        t(
+          pendingChange?.deployment.local
+            ? 'settings.resources.agents.remove'
+            : 'settings.resources.global.repairConfirm',
+        )
+      "
       destructive
-      @update:open="pendingRepair = null"
-      @confirm="confirmRepair"
+      @update:open="pendingChange = null"
+      @confirm="confirmChange"
     />
   </section>
 </template>

@@ -81,6 +81,7 @@ const WINDOW_DECORATION_KEYS: readonly string[] = [
   "titleBarStyle",
   "hiddenTitle",
   "trafficLightPosition",
+  "shadow",
 ];
 
 const readWindows = (relativePath: string): WindowConfig[] =>
@@ -133,11 +134,54 @@ describe("平台覆盖配置与主配置的窗口一致性", () => {
   });
 
   it("macOS 覆盖文件必须保留原生装饰并覆盖装饰相关键", () => {
+    // 基础配置保持 decorations:false 给 Windows/Linux 自绘标题栏用,不得在主配置全局开启原生标题栏
+    expect(mainWindows[0].decorations).toBe(false);
     const macOSWindow = macOSWindows[0];
     expect(macOSWindow.decorations).toBe(true);
     expect(macOSWindow.titleBarStyle).toBe("Overlay");
     expect(macOSWindow.hiddenTitle).toBe(true);
+    expect(macOSWindow.shadow).toBe(true);
     // 前端给交通灯预留的左侧间距由该值推导(见 lib/titlebar.test.ts)
-    expect(macOSWindow.trafficLightPosition).toBeTypeOf("object");
+    expect(macOSWindow.trafficLightPosition).toEqual({ x: 16, y: 20 });
+  });
+});
+
+describe("代码心跳独立浮窗的平台窗口装饰", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src-tauri/src/commands/code_pulse.rs", import.meta.url)),
+    "utf8",
+  );
+  const builderStart = source.indexOf("pub async fn open_code_pulse_window"),
+    cornersCall = source.indexOf("configure_code_pulse_window_corners(&window);"),
+    builderBlock = source.slice(builderStart, cornersCall);
+
+  it("全平台统一无边框 decorations(false) + maximizable(false),无 macOS Overlay/交通灯分支", () => {
+    expect(builderStart).toBeGreaterThanOrEqual(0);
+    expect(cornersCall).toBeGreaterThan(builderStart);
+
+    // 装饰与缩放开关必须在公共 builder 链上,不允许再有平台 cfg 分支开启原生装饰或交通灯
+    expect(builderBlock).toContain(".decorations(false)");
+    expect(builderBlock).toContain(".maximizable(false)");
+    expect(builderBlock).not.toContain('cfg(target_os = "macos")');
+    expect(builderBlock).not.toContain(".decorations(true)");
+    expect(builderBlock).not.toContain("TitleBarStyle::Overlay");
+    expect(builderBlock).not.toContain("title_bar_style(");
+    expect(builderBlock).not.toContain("hidden_title(");
+    expect(builderBlock).not.toContain("traffic_light_position(");
+    expect(builderBlock).not.toContain("MACOS_TRAFFIC_LIGHT_");
+    expect(builderBlock).not.toContain(".maximizable(true)");
+  });
+
+  it("保留透明置顶、尺寸约束、圆角适配与窗口销毁清理", () => {
+    expect(builderBlock).toContain(".transparent(true)");
+    expect(builderBlock).toContain(".always_on_top(true)");
+    expect(builderBlock).toContain(".resizable(true)");
+    expect(builderBlock).toContain(".minimizable(true)");
+    expect(builderBlock).toContain(".inner_size(520.0, 340.0)");
+    expect(builderBlock).toContain(".min_inner_size(280.0, 180.0)");
+    expect(source.slice(cornersCall)).toContain("configure_code_pulse_window_corners(&window);");
+    expect(source.slice(cornersCall)).toContain(
+      "remove_window_subscribers(project_id, &close_label)",
+    );
   });
 });

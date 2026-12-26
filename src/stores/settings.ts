@@ -5,6 +5,7 @@ import { emit } from "@tauri-apps/api/event";
 import { load, type Store } from "@tauri-apps/plugin-store";
 import { join } from "@tauri-apps/api/path";
 import { cmd } from "@/lib/tauri";
+import { syncAppMenuLanguage } from "@/lib/app-menu";
 import { setI18nLocale, type SupportedLocale } from "@/i18n";
 import { isOpenWithId, normalizeOpenWithOrder } from "@/lib/open-with";
 import { DEFAULT_UI_ZOOM_PERCENT, clampUiZoomPercent, parseUiZoomPercent } from "@/lib/zoom";
@@ -85,7 +86,7 @@ export const useSettingsStore = defineStore("settings", () => {
      * (projects 表 wiki_auto_update)
      */
     wikiAutoUpdate = ref(false),
-    // 控制所有资源相关 Agent 列表的显隐与顺序,不影响 ACP 或已落盘配置。
+    // 仅控制资源列表/标签中 Agent 的显隐与排序,不限制在 Agent 页查看和管理其资源,不影响 ACP 或已落盘配置。
     hiddenResourceAgents = ref<string[]>([]),
     resourceAgentOrder = ref<string[]>([]),
     /** 关闭主窗口行为(默认最小化到托盘) */
@@ -572,6 +573,7 @@ export const useSettingsStore = defineStore("settings", () => {
     language.value = value;
     setI18nLocale(value);
     await persist("language", value);
+    await syncAppMenuLanguage(value);
   }
 
   /** 打开方式变更广播:带全量快照(自定义项 + 排序 + 默认项),接收方无需再读持久层 */

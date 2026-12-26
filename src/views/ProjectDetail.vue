@@ -620,18 +620,19 @@ async function saveDesc() {
                   <div class="segmented-control view-toggle flex gap-1 rounded-lg bg-muted p-1">
                     <button
                       type="button"
-                      class="view-toggle-btn flex items-center gap-1.5 rounded-md px-3 py-1 text-sm transition-colors"
+                      class="view-toggle-btn flex items-center justify-center rounded-md px-2.5 py-1 text-sm transition-colors"
                       :class="
                         detailView === 'intro'
                           ? 'bg-background shadow-sm'
                           : 'text-muted-foreground hover:text-foreground'
                       "
                       :data-active="detailView === 'intro' || undefined"
+                      :title="t('projects.detail.viewIntro')"
+                      :aria-label="t('projects.detail.viewIntro')"
                       :aria-pressed="detailView === 'intro'"
                       @click="detailView = 'intro'"
                     >
                       <BookMarked class="h-3.5 w-3.5" />
-                      {{ t("projects.detail.viewIntro") }}
                     </button>
                     <button
                       type="button"
@@ -761,20 +762,23 @@ async function saveDesc() {
             </template>
             <AiAssetsView v-else-if="detailView === 'ai'" :project="worktreeProject ?? project" />
             <template v-else-if="detailView === 'intro'">
-              <WorktreePanel
-                v-if="project.git?.is_repo"
-                :key="project.path"
-                :project="project"
-                :worktrees="worktrees"
-                :loading="worktreesLoading"
-                :active-path="activeWorktreePath"
-                @refresh="reloadWorktrees"
-                @changed="onWorktreeChanged"
-              />
               <ProjectIntro
                 :key="(worktreeProject ?? project).path"
                 :project="worktreeProject ?? project"
-              />
+              >
+                <template v-if="project.git?.is_repo" #worktree>
+                  <WorktreePanel
+                    :key="project.path"
+                    :project="project"
+                    :worktrees="worktrees"
+                    :loading="worktreesLoading"
+                    :active-path="activeWorktreePath"
+                    compact
+                    @refresh="reloadWorktrees"
+                    @changed="onWorktreeChanged"
+                  />
+                </template>
+              </ProjectIntro>
             </template>
           </ScrollArea>
           <!-- Hook 配置属于项目主工作区:后端校验/解析/触发都按 projects.path;
@@ -785,9 +789,11 @@ async function saveDesc() {
             :project="project"
             :disabled="!!activeWorktreePath"
           />
+          <!-- 介绍页与执行/AI 视图一样共用底部终端:ScrollArea 以 min-h-0 flex-1 让出高度,
+               四个 tab 切换均不卸载 TerminalPanel,已有终端会话与面板展开状态保持存活(与原先执行/AI/Hook 一致)。 -->
           <TerminalPanel
             ref="terminalPanel"
-            v-if="project.path_exists && detailView !== 'intro'"
+            v-if="project.path_exists"
             :project="worktreeProject ?? project"
           />
         </div>

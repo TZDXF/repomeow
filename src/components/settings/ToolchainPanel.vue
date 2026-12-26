@@ -38,6 +38,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cmd } from "@/lib/tauri";
+import { isMacOS } from "@/lib/platform";
+import { createToolchainStatusCache, initialToolchainItems } from "@/lib/toolchain-cache";
 import {
   groupToolchains,
   toolchainBadge,
@@ -54,10 +56,14 @@ import type {
 import JavaSection from "@/components/settings/JavaSection.vue";
 
 const { t } = useI18n(),
-  items = ref<ToolchainStatus[]>([]),
+  macOS = isMacOS(),
+  statusCache = createToolchainStatusCache(),
+  initialItems = initialToolchainItems(statusCache.load(macOS), macOS),
+  items = ref<ToolchainStatus[]>(initialItems.items),
+  /** 上次成功检测结果的行(或目录补齐的占位行)始终保留,重扫只刷新不置空 */
+  placeholderIds = ref<Set<string>>(initialItems.placeholderIds),
   scanning = ref(false),
-  /** 首扫是否已结束(区分「检测中」与「检测失败」两种空列表) */
-  scanned = ref(false),
+  scanFailed = ref(false),
   /** 分组图标;分组顺序与空组过滤在 lib/toolchain.ts(有单测),工具行顺序由后端 TOOLS 注册表决定 */
   GROUP_ICONS: Record<ToolchainKind, Component> = {
     rust: markRaw(Hammer),
@@ -124,19 +130,31 @@ async function scan(refresh = false) {
     return;
   }
   scanning.value = true;
+  scanFailed.value = false;
   try {
-    items.value = await cmd<ToolchainStatus[]>("detect_toolchains");
-    scanned.value = true;
+    const detected = await cmd<ToolchainStatus[]>("detect_toolchains");
+    items.value = detected;
+    placeholderIds.value = new Set();
+    statusCache.save(macOS, detected);
     checkAllUpdates(refresh);
   } catch (e) {
+    // 检测失败时保留上次结果(或占位目录),不清空列表
+    scanFailed.value = true;
     toast.error(e instanceof Error ? e.message : String(e));
   } finally {
     scanning.value = false;
   }
 }
 
+function actionDisabled(tool?: ToolchainStatus): boolean {
+  return scanning.value || (tool ? placeholderIds.value.has(tool.id) : false);
+}
+
 /** 执行工具链操作:后端解析出命令串并在系统终端新窗口执行 */
 async function run(tool: string, op: ToolchainOp, version?: string) {
+  if (actionDisabled()) {
+    return;
+  }
   try {
     await cmd("toolchain_op", { tool, op, ...(version ? { version } : {}) });
     toast.success(t("settings.devEnv.tools.opLaunched"));
@@ -206,12 +224,18 @@ function checkAllUpdates(refresh = false) {
 
 /** 「重试」:清掉旧结论并强制重查(绕过后端的失败缓存,必须真的发出请求) */
 async function retryCheck(tool: ToolchainStatus) {
+  if (actionDisabled(tool)) {
+    return;
+  }
   delete updateInfo.value[tool.id];
   await checkUpdate(tool, true);
 }
 
 /** 点击「更新」:已最新仅提示;无结论(检测失败/vp 等)时先补检一次,再决定是否执行 */
 async function update(tool: ToolchainStatus) {
+  if (actionDisabled(tool)) {
+    return;
+  }
   let info = updateInfo.value[tool.id];
   if (!info || info.state === "unknown" || info.state === "check_failed") {
     // 用户主动点「更新」时的补检也算显式重查:不能吃上一次的失败缓存
@@ -249,6 +273,9 @@ function updateAvailableText(tool: ToolchainStatus): string {
 }
 
 function install(tool: ToolchainStatus) {
+  if (actionDisabled(tool)) {
+    return;
+  }
   // dotnet 的 winget id 按大版本区分,先选目标大版本
   if (tool.id === "dotnet") {
     dotnetMajor.value = "10";
@@ -270,6 +297,9 @@ const pendingOp = ref<{ description: string; action: () => void } | null>(null),
   });
 
 function uninstall(tool: ToolchainStatus) {
+  if (actionDisabled(tool)) {
+    return;
+  }
   let message = t("settings.devEnv.tools.uninstallConfirm", { name: displayName(tool) });
   if (["git", "gh", "glab"].includes(tool.id)) {
     message += `\n${t("settings.devEnv.tools.uninstallGitWarn")}`;
@@ -285,14 +315,14 @@ function uninstall(tool: ToolchainStatus) {
 const versionInputs = ref<Record<string, string>>({});
 
 function useVersion(tool: ToolchainStatus, name: string) {
-  if (!tool.caps.can_switch) {
+  if (actionDisabled(tool) || !tool.caps.can_switch) {
     return;
   }
   void run(tool.id, "use", name);
 }
 
 function removeVersion(tool: ToolchainStatus, name: string) {
-  if (!tool.caps.can_switch) {
+  if (actionDisabled(tool) || !tool.caps.can_switch) {
     return;
   }
   pendingOp.value = {
@@ -302,10 +332,15 @@ function removeVersion(tool: ToolchainStatus, name: string) {
 }
 
 function confirmOp() {
-  pendingOp.value?.action();
+  if (!actionDisabled()) {
+    pendingOp.value?.action();
+  }
 }
 
 function addVersion(tool: ToolchainStatus) {
+  if (actionDisabled(tool)) {
+    return;
+  }
   const version = (versionInputs.value[tool.id] ?? "").trim();
   if (!version) {
     return;
@@ -324,6 +359,9 @@ const remoteOpen = ref<Record<string, boolean>>({}),
 
 /** 展开/收起远端列表;首次展开时拉取(list_toolchain_versions 走网络,按需加载) */
 async function toggleRemote(tool: ToolchainStatus) {
+  if (actionDisabled(tool)) {
+    return;
+  }
   const open = !remoteOpen.value[tool.id];
   remoteOpen.value[tool.id] = open;
   if (!open || remoteVersions.value[tool.id]) {
@@ -364,6 +402,9 @@ function onDotnetMajorChange(value: AcceptableValue) {
 }
 
 function confirmDotnetInstall() {
+  if (actionDisabled()) {
+    return;
+  }
   dotnetOpen.value = false;
   void run("dotnet", "install", dotnetMajor.value);
 }
@@ -389,10 +430,7 @@ onMounted(() => {
       </Button>
     </div>
 
-    <p v-if="scanning && !items.length" class="mt-4 text-sm text-muted-foreground">
-      {{ t("settings.devEnv.tools.rescanning") }}
-    </p>
-    <p v-else-if="!items.length" class="mt-4 text-sm text-muted-foreground">
+    <p v-if="scanFailed" class="mt-4 text-sm text-muted-foreground">
       {{ t("settings.devEnv.tools.scanFailed") }}
     </p>
 
@@ -423,7 +461,22 @@ onMounted(() => {
               「不可用」与「未检测到」必须分开 —— 前者是「文件在但跑不了」
               (macOS 未装 CLT 时的 /usr/bin/git),后者是「真的不在 PATH 上」。
             -->
-            <Badge v-if="toolchainBadge(tool) === 'version'" variant="secondary" class="font-mono">
+            <Badge
+              v-if="placeholderIds.has(tool.id)"
+              variant="outline"
+              class="text-muted-foreground"
+            >
+              {{
+                scanning
+                  ? t("settings.devEnv.tools.rescanning")
+                  : t("settings.devEnv.tools.pendingScan")
+              }}
+            </Badge>
+            <Badge
+              v-else-if="toolchainBadge(tool) === 'version'"
+              variant="secondary"
+              class="font-mono"
+            >
               {{ tool.version }}
             </Badge>
             <Badge v-else-if="toolchainBadge(tool) === 'installed'" variant="outline">
@@ -458,6 +511,7 @@ onMounted(() => {
                   variant="outline"
                   :title="t('settings.devEnv.tools.ghLoginHint', { cli: tool.id })"
                   @click="run(tool.id, 'login')"
+                  :disabled="actionDisabled(tool)"
                 >
                   {{ t("settings.devEnv.tools.ghLogin") }}
                 </Button>
@@ -502,6 +556,7 @@ onMounted(() => {
                 size="sm"
                 variant="outline"
                 @click="install(tool)"
+                :disabled="actionDisabled(tool)"
               >
                 {{ t("settings.devEnv.tools.install") }}
               </Button>
@@ -539,6 +594,7 @@ onMounted(() => {
                   size="sm"
                   variant="outline"
                   @click="tool.caps.can_update ? update(tool) : retryCheck(tool)"
+                  :disabled="actionDisabled(tool)"
                 >
                   {{
                     tool.caps.can_update
@@ -552,6 +608,7 @@ onMounted(() => {
                 size="sm"
                 variant="default"
                 @click="update(tool)"
+                :disabled="actionDisabled(tool)"
               >
                 {{ updateLabel(tool) }}
               </Button>
@@ -561,6 +618,7 @@ onMounted(() => {
                 size="sm"
                 variant="outline"
                 @click="update(tool)"
+                :disabled="actionDisabled(tool)"
               >
                 {{ t("settings.devEnv.tools.update") }}
               </Button>
@@ -569,6 +627,7 @@ onMounted(() => {
                 size="sm"
                 variant="outline"
                 @click="uninstall(tool)"
+                :disabled="actionDisabled(tool)"
               >
                 {{ t("settings.devEnv.tools.uninstall") }}
               </Button>
@@ -598,6 +657,7 @@ onMounted(() => {
                     variant="ghost"
                     class="h-6 px-2 text-xs"
                     @click="useVersion(tool, v.name)"
+                    :disabled="actionDisabled(tool)"
                   >
                     {{ t("settings.devEnv.tools.setDefault") }}
                   </Button>
@@ -606,6 +666,7 @@ onMounted(() => {
                     variant="ghost"
                     :title="t('settings.devEnv.tools.uninstall')"
                     @click="removeVersion(tool, v.name)"
+                    :disabled="actionDisabled(tool)"
                   >
                     <Trash2 class="h-3.5 w-3.5" />
                   </Button>
@@ -615,7 +676,12 @@ onMounted(() => {
             <!-- 添加版本:能拉远端列表的展开选择器,其余(rustup 工具链名、unix nvm)自由输入 -->
             <div v-if="tool.caps.can_switch" class="mt-1.5 flex flex-wrap items-center gap-1.5">
               <template v-if="tool.caps.can_list_remote">
-                <Button size="sm" variant="outline" @click="toggleRemote(tool)">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  @click="toggleRemote(tool)"
+                  :disabled="actionDisabled(tool)"
+                >
                   <Plus class="h-3.5 w-3.5" />
                   {{
                     remoteOpen[tool.id]
@@ -629,6 +695,7 @@ onMounted(() => {
                   v-model="versionInputs[tool.id]"
                   :placeholder="t('settings.devEnv.tools.installVersionPlaceholder')"
                   class="h-6 w-32 px-2 text-xs"
+                  :disabled="actionDisabled(tool)"
                   @keyup.enter="addVersion(tool)"
                 />
                 <Button
@@ -636,6 +703,7 @@ onMounted(() => {
                   variant="ghost"
                   :title="t('settings.devEnv.tools.installVersionBtn')"
                   @click="addVersion(tool)"
+                  :disabled="actionDisabled(tool)"
                 >
                   <Plus class="h-3.5 w-3.5" />
                 </Button>
@@ -660,6 +728,7 @@ onMounted(() => {
                       v-for="v in filteredRemote(tool).slice(0, 200)"
                       :key="v.name"
                       type="button"
+                      :disabled="actionDisabled(tool)"
                       class="flex items-center justify-between gap-2 rounded px-2 py-1 text-left font-mono text-xs hover:bg-accent"
                       @click="run(tool.id, 'install_version', v.name)"
                     >
@@ -708,7 +777,7 @@ onMounted(() => {
           </Select>
         </div>
         <DialogFooter>
-          <Button type="button" @click="confirmDotnetInstall">
+          <Button type="button" :disabled="scanning" @click="confirmDotnetInstall">
             {{ t("settings.devEnv.tools.install") }}
           </Button>
         </DialogFooter>
@@ -719,6 +788,7 @@ onMounted(() => {
       :title="t('settings.devEnv.tools.uninstall')"
       :description="pendingOp?.description ?? ''"
       :confirm-text="t('settings.devEnv.tools.uninstall')"
+      :confirm-disabled="scanning"
       destructive
       @confirm="confirmOp"
     />

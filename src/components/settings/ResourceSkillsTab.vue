@@ -702,7 +702,11 @@ async function confirmDelete() {
       :confirm-text="t('common.delete')"
       destructive
       @confirm="confirmDelete"
-    />
+    >
+      <ul class="max-h-48 overflow-auto text-xs text-muted-foreground">
+        <li v-for="label in global.removalSummary(pendingDelete?.id)" :key="label">{{ label }}</li>
+      </ul>
+    </ConfirmDialog>
 
     <Dialog :open="urlDialogOpen" @update:open="urlDialogOpen = $event">
       <DialogContent class="sm:max-w-md">

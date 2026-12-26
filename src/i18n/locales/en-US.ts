@@ -158,6 +158,13 @@ export default {
       "Invalid import source: pick a valid folder or zip archive",
     resource_library_skill_import_empty:
       "No skill folders with SKILL.md were found in the import source",
+    resource_library_global_link_read_only:
+      "Linked configurations are read-only. Stop managing the resource to keep the original configuration.",
+    resource_library_global_overwrite_required:
+      "Confirm whether to overwrite configurations for other agents.",
+    resource_library_global_import_conflict: "Cannot add to management: {context}",
+    resource_library_global_import_stale:
+      "Resources changed in another view. Refresh and try again",
     resource_library_archive_invalid: "The archive is not a valid zip file or is corrupted",
     resource_library_archive_too_large: "The archive exceeds the size limit",
     resource_library_url_invalid: "URL must start with http:// or https://",
@@ -1090,6 +1097,8 @@ export default {
       current: "Current",
       createFirst: "No worktrees yet — click to create one",
       create: "New worktree",
+      empty: "No worktrees found",
+      copyPath: "Copy path",
       sourceLabel: "Branch source",
       sourceNew: "New branch",
       sourceExisting: "Existing branch",
@@ -2164,6 +2173,7 @@ export default {
     title: "Code Pulse",
     modeMerged: "Merged",
     modeSplit: "By worktree",
+    switchMode: "Switch mode (current: {mode})",
     stopWatching: "Stop watching",
     subtitle:
       "Watch the main workspace and every local worktree, turning line-count changes into candlesticks",
@@ -2187,16 +2197,24 @@ export default {
     updatedAt: "Updated {time}",
     open: "Open",
     close: "Close",
+    high: "High",
+    low: "Low",
+    backToLatest: "Back to latest",
+    noActiveWorktrees: "No active worktrees in this time range",
+    noActiveWorktreesHint:
+      "Only worktrees with recent code changes or git events are shown. Switch to merged view to see totals.",
+    switchToMerged: "Merged view",
     range: "Range",
     lastChurn: "Last churn",
-    ohlcHint: "Body = total line open/close · Wicks = gross additions/removals",
+    ohlcHint:
+      "Body = net line open/close vs baseline · Wicks = churn of surviving worktrees (excludes worktree add/remove)",
     pausedTitle: "Live monitoring is paused; candle history is kept",
     detached: "Detached HEAD",
     emptyTitle: "Give your codebase an ECG",
     emptyDescription:
       "Track source lines across all local worktree branches. Saving, deleting, or checking out code mints live red and green candles.",
     windowDragHint:
-      "Drag any non-button area to move (mouse wheel zooms candles) · Drag bottom-right corner to resize",
+      "Drag chart or scroll wheel to pan fixed time window · Top-right buttons switch span · Drag bottom-right corner to resize",
     dragWindow: "Drag the top edge or blank area of the hover toolbar to move",
     resizeWindow: "Resize window",
     loadingProject: "Loading project…",
@@ -2383,6 +2401,7 @@ export default {
         hint: "Detects common dev CLIs on this machine; install/update/uninstall and version switching run in a new terminal window",
         rescan: "Rescan",
         rescanning: "Scanning...",
+        pendingScan: "Pending scan",
         scanFailed: 'Detection failed; click "Rescan" to retry',
         groups: {
           java: "Java",
@@ -2870,7 +2889,7 @@ export default {
         delete: "Delete",
         deleted: "Skill deleted.",
         deleteConfirm:
-          'Delete skill "{name}"? Its folder and global agent configurations will be removed; project deployments are kept.',
+          'Delete skill "{name}"? Its folder and the global deployments below will be removed. Linked resources will be detached. Project deployments will be kept.',
         groups: {
           title: "Skill groups",
           description:
@@ -2985,7 +3004,7 @@ export default {
         empty: 'No MCP servers yet. Click "New server" to add one.',
         deleted: "MCP server deleted.",
         deleteConfirm:
-          'Delete MCP server "{name}"? Its global agent configurations will also be disabled; project deployments are kept.',
+          'Delete MCP server "{name}"? The global configurations below will be removed. Linked resources will be detached. Project deployments will be kept.',
         transports: {
           stdio: "stdio",
           http: "HTTP",
@@ -3047,20 +3066,27 @@ export default {
       },
       agents: {
         description:
-          "Drag to reorder agents and control visibility on the left; manage the selected agent's Skills and MCP servers on the right. Turning an agent off never removes resources or changes Wiki ACP agents.",
+          "Drag to reorder agents and control their visibility in resource lists and badges on the left; the selected agent's Skills and MCP servers remain viewable and manageable on the right. Hiding an agent never removes resources or changes Wiki ACP agents.",
         dragHint:
           "Drag the handles to reorder agents. The order also applies to resource cards, add dialogs, and project resource lists.",
         dragHandle: "Reorder {name}",
-        disabled: "This agent is turned off. Turn it on to view and manage its resources.",
         unsupported:
           "This agent does not yet support user-level Skills and MCP resource management.",
         resourceCount: "Skills {skills} · MCP {mcp}",
         empty: "No resources added",
-        unmanaged: "Unmanaged",
-        unmanagedHint:
-          "Discovered in the agent's actual configuration. Read-only; the original configuration is never changed or removed automatically",
+        removeLocal:
+          "Remove “{name}” from {agent}? This permanently deletes the local skill directory or MCP entry, including local changes.",
         linked: "Symbolic link or reparse point",
+        readOnly: "Read-only link",
+        detach: "Stop managing",
+        detachHint:
+          "Keep the link and external configuration. The resource will still appear in the local list.",
+        detached: "Stopped managing {name} for {agent}. The original configuration was kept.",
         remove: "Remove from this agent",
+        addToManagement: "Add to Management",
+        addToManagementHint:
+          "Import into the resource library and manage this configuration. Reuses same-name library items and keeps the agent's existing files and settings.",
+        addedToManagement: 'Added "{name}" to resource management',
         addTitle: "Add {kind} to {agent}",
         addDescription:
           "Choose resources from the library. Resources already added to this agent are hidden.",
@@ -3089,8 +3115,13 @@ export default {
         failed: "Failed to sync {name} to {agent}: {error}",
         repairTitle: "Overwrite global configuration",
         repairDescription:
-          "{name} was changed locally in {agent} or has an update. Continue to overwrite only this resource with the current library version. Other agents are unaffected.",
+          "{name} was changed locally in {agent} or has an update. Continue to overwrite only this resource with the current library version. You’ll be asked separately before overwriting other agents’ configurations.",
         repairConfirm: "Overwrite from library",
+        overwriteTitle: "Overwrite other agents’ configurations too?",
+        overwriteDescription:
+          "These agents have versions of {name} that differ from the library. You can apply the change to {agent} only, or also replace the configurations below with the library version.",
+        currentOnly: "Current agent only",
+        overwriteOthers: "Overwrite listed configurations",
         removeFailed:
           "Cannot delete {name}: resolve locally modified global configurations first. {error}",
       },

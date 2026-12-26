@@ -11,7 +11,13 @@ import WorkspaceRouterView from "@/components/common/WorkspaceRouterView.vue";
 import TitleBar from "@/components/TitleBar.vue";
 import BatchProgressFloat from "@/components/report/BatchProgressFloat.vue";
 import { cmd, onListen } from "@/lib/tauri";
-import { applyCliRevisions, onCliDataChanged, type CliRevisions } from "@/lib/cli-sync";
+import { listenOpenSettingsMenu } from "@/lib/app-menu";
+import {
+  applyCliRevisions,
+  onCliDataChanged,
+  PROJECT_ASSET_CHANGED_DOMAINS,
+  type CliRevisions,
+} from "@/lib/cli-sync";
 import { scheduleHourly } from "@/lib/hourly-scheduler";
 import { useStreamMarkdownWheelZoom } from "@/composables/useStreamMarkdownWheelZoom";
 import { useUiZoom } from "@/composables/useUiZoom";
@@ -69,6 +75,8 @@ const overviewStore = useProjectOverviewStore(),
   assetsStore = useProjectAssetsStore();
 onCliDataChanged(["hidden", "script", "file"], () => {
   overviewStore.invalidate();
+});
+onCliDataChanged(PROJECT_ASSET_CHANGED_DOMAINS, () => {
   assetsStore.invalidate();
 });
 onCliDataChanged(["workbench"], () => bench.reload());
@@ -94,7 +102,8 @@ let stopHourlyUpdateCheck: (() => void) | undefined,
   unmounted = false,
   unlistenGit: UnlistenFn | undefined,
   unlistenBackgroundTasks: UnlistenFn | undefined,
-  unlistenConflictResolution: UnlistenFn | undefined;
+  unlistenConflictResolution: UnlistenFn | undefined,
+  unlistenOpenSettingsMenu: UnlistenFn | undefined;
 
 if (!isAuxiliaryWindow) {
   useEventListener(
@@ -239,6 +248,16 @@ onMounted(async () => {
   if (isAuxiliaryWindow) {
     return;
   }
+  // macOS 系统菜单「设置…」(Cmd+,):后端还原主窗口后发来事件,这里跳转设置路由
+  unlistenOpenSettingsMenu = await listenOpenSettingsMenu(() => {
+    if (router.currentRoute.value.name !== "settings") {
+      return router.push({ name: "settings" });
+    }
+  });
+  if (unmounted) {
+    unlistenOpenSettingsMenu();
+    unlistenOpenSettingsMenu = undefined;
+  }
   tagsStore.fetchTags();
   onListen<ReportGeneratedPayload>("report://generated", (payload) => {
     // 手动/批量生成的 scheduleName 为空:单条生成在对话框内展示结果,
@@ -282,6 +301,7 @@ onUnmounted(() => {
   unlistenGit?.();
   unlistenBackgroundTasks?.();
   unlistenConflictResolution?.();
+  unlistenOpenSettingsMenu?.();
 });
 </script>
 

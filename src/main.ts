@@ -21,7 +21,7 @@ import "./style.css";
 import "./styles/markdown/index.css";
 import "vue-sonner/style.css";
 
-// 代码心跳浮窗使用透明无边框窗口，首帧即应用圆角与透明背景，避免挂载前闪出方形底色。
+// 代码心跳浮窗(macOS 为 Overlay 原生装饰，Windows/Linux 为无边框)首帧即应用圆角与透明背景，避免挂载前闪出方形底色。
 if (window.location.hash.startsWith("#/code-pulse/")) {
   let surfaceClass = "code-pulse-linux";
   if (isMacOS()) {

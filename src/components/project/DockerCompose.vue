@@ -11,7 +11,6 @@ import ComposeActionMenu from "./ComposeActionMenu.vue";
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ChevronRight,
   Container,
@@ -41,6 +40,7 @@ import ScrollArea from "@/components/common/ScrollArea.vue";
 import { Switch } from "@/components/ui/switch";
 import { useCollapsibleOpen } from "@/composables/useCollapsibleOpen";
 import { cmd } from "@/lib/tauri";
+import { openComposePort } from "@/lib/docker-ports";
 import { usePinsStore } from "@/stores/pins";
 import { useTerminalStore } from "@/stores/terminal";
 import { useProjectOverviewStore } from "@/stores/project-overview";
@@ -240,11 +240,7 @@ function stateTitle(f: ComposeFile, name: string): string {
 
 /** 在浏览器访问服务暴露到宿主机的端口 */
 async function openPort(port: number) {
-  try {
-    await openUrl(`http://localhost:${port}`);
-  } catch (e) {
-    toast.error(String(e));
-  }
+  await openComposePort(port);
 }
 
 /** compose 标记存的 command 为基础前缀,执行动作在托盘弹窗中点击时拼接 */
@@ -576,6 +572,7 @@ onCliDataChanged(["hidden", "file"], () => load(false));
                     </span>
                     <button
                       v-for="p in s.ports"
+                      type="button"
                       :key="p.published"
                       class="shrink-0 rounded border border-border px-1 font-mono text-[10px] leading-4 text-sky-600 hover:bg-accent dark:text-sky-400"
                       :title="t('docker.openPort')"

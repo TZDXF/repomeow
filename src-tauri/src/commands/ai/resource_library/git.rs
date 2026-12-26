@@ -135,6 +135,25 @@ pub(super) fn auto_commit(lib: &Library, message: &str) -> RlResult<Option<Strin
     commit(lib, message)
 }
 
+/// 写事务回滚时清理未提交的暂存项:只把 index 重置回 HEAD(无提交时清空暂存区),
+/// 不改动工作区文件,由调用方自行恢复本次写入的索引文件与新增目录。
+/// 调用方须持有 `lock_op()` 以保证库内无并发写事务。
+pub(super) fn unstage_all(lib: &Library) -> RlResult<()> {
+    if !is_repo(lib) {
+        return Ok(());
+    }
+    let dir = dir_str(lib);
+    if has_commits(lib)? {
+        run_git(&dir, &["reset", "-q", "HEAD", "--", "."])?;
+    } else {
+        run_git(
+            &dir,
+            &["rm", "-r", "--cached", "--ignore-unmatch", "-q", "."],
+        )?;
+    }
+    Ok(())
+}
+
 // ── remote 配置 ────────────────────────────────────────────────────────
 
 pub(super) fn remote_get(lib: &Library) -> RlResult<Option<String>> {

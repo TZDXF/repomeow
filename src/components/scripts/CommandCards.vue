@@ -17,11 +17,16 @@ import { DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/compon
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useTerminalStore } from "@/stores/terminal";
+import { useProjectAssetsStore } from "@/stores/project-assets";
+import { onProjectPageReactivated } from "@/composables/useProjectPageState";
+import { onCliDataChanged, PROJECT_ASSET_CHANGED_DOMAINS } from "@/lib/cli-sync";
+import ComposePortList from "@/components/project/ComposePortList.vue";
+import { composePortsForPin } from "@/lib/docker-ports";
 import { cardSessionId, cardIcon, orderCards, composeCommand } from "@/lib/command-cards";
 import { COMMAND_ICONS, commandIcon } from "@/lib/command-icons";
 import { usePinnedRunner } from "@/composables/usePinnedRunner";
 import { usePinsStore } from "@/stores/pins";
-import type { Project, PinnedCommand } from "@/types";
+import type { ComposePort, Project, PinnedCommand } from "@/types";
 
 interface Appearance {
   name?: string;
@@ -32,6 +37,7 @@ const props = defineProps<{ project: Project }>(),
   { t } = useI18n(),
   pins = usePinsStore(),
   overview = useProjectOverviewStore(),
+  assetsStore = useProjectAssetsStore(),
   emit = defineEmits<{ selectTerminal: [id: number] }>(),
   terminal = useTerminalStore(),
   { runPinned, runCompose } = usePinnedRunner(props, (id) => emit("selectTerminal", id)),
@@ -85,6 +91,39 @@ watch(favorites, (items) => {
 function compose(p: PinnedCommand) {
   return p.kind === "composeService" || p.kind === "composeFile";
 }
+const composeFiles = computed(() => assetsStore.assetsOf(props.project)?.compose_files ?? []),
+  cardPortsMap = computed(
+    () => new Map(cards.value.map((p) => [p.id, composePortsForPin(p, composeFiles.value)])),
+  ),
+  hasComposeCards = computed(() => favorites.value.some(compose));
+
+function cardPorts(p: PinnedCommand): ComposePort[] {
+  return cardPortsMap.value.get(p.id) ?? [];
+}
+
+// 简化视图下 PackageScripts / DockerCompose 卡片未挂载,compose 端口数据需在此主动拉取;
+// assetsStore.refresh 内部合并进行中请求并保留旧数据,切回页面时再校验一次外部端口改动。
+watch(
+  () => [props.project.path, hasComposeCards.value] as const,
+  ([, has]) => {
+    if (has) {
+      void assetsStore.refresh(props.project);
+    }
+  },
+  { immediate: true },
+);
+onProjectPageReactivated(() => {
+  if (hasComposeCards.value) {
+    return assetsStore.refresh(props.project);
+  }
+});
+// 与 App.vue 的 assetsStore 失效域严格对齐(App.vue 先注册先执行),同步重扫以保持端口最新;
+// script 域(Hook/自定义命令)不影响磁盘扫描资产,既不触发目录重扫也不会清空缓存。
+onCliDataChanged(PROJECT_ASSET_CHANGED_DOMAINS, () => {
+  if (hasComposeCards.value) {
+    return assetsStore.refresh(props.project);
+  }
+});
 function defaults(p: PinnedCommand) {
   const known = p.kind === "packageScript" && ["dev", "start", "build"].includes(p.label),
     context = p.kind === "composeService" ? p.target_key.split("\n")[0] : p.cwd,
@@ -219,65 +258,72 @@ async function save() {
         <ContextMenu>
           <ContextMenuTrigger as-child>
             <div
-              class="group flex h-full min-w-0 items-center rounded-lg border bg-card text-card-foreground transition-colors hover:border-primary/40 hover:bg-accent/30"
+              class="group flex h-full min-w-0 flex-col rounded-lg border bg-card text-card-foreground transition-colors hover:border-primary/40 hover:bg-accent/30"
             >
-              <button
-                type="button"
-                class="flex cursor-default min-h-17 min-w-0 flex-1 select-none items-center gap-2.5 self-stretch rounded-lg py-2 pl-3 pr-1 text-left"
-                :aria-label="
-                  t(compose(pin) ? 'pins.runBuildUp' : 'pins.run', {
-                    name: appearances.get(pin.id)?.name,
-                  })
-                "
-                @click="selectExisting(pin)"
-                @dblclick="run(pin)"
-                @keydown.enter.prevent="!$event.repeat && run(pin)"
-              >
-                <span
-                  class="flex size-8 shrink-0 cursor-grab items-center justify-center rounded-lg bg-primary/10 text-primary active:cursor-grabbing"
-                  ><component
-                    :is="commandIcon(appearances.get(pin.id)?.icon ?? '') ?? Terminal"
-                    class="size-4"
-                /></span>
-                <span class="min-w-0 flex-1"
-                  ><span class="block truncate text-sm font-semibold">{{
-                    appearances.get(pin.id)?.name
-                  }}</span
-                  ><span
-                    class="mt-0.5 line-clamp-2 break-words text-xs leading-4 text-muted-foreground"
-                    >{{ appearances.get(pin.id)?.description }}</span
-                  ></span
+              <div class="flex min-w-0 flex-1 items-center">
+                <button
+                  type="button"
+                  class="flex cursor-default min-h-17 min-w-0 flex-1 select-none items-center gap-2.5 self-stretch rounded-lg py-2 pl-3 pr-1 text-left"
+                  :aria-label="
+                    t(compose(pin) ? 'pins.runBuildUp' : 'pins.run', {
+                      name: appearances.get(pin.id)?.name,
+                    })
+                  "
+                  @click="selectExisting(pin)"
+                  @dblclick="run(pin)"
+                  @keydown.enter.prevent="!$event.repeat && run(pin)"
                 >
-              </button>
-              <!-- 操作区横向排列:编辑仅悬停显示(占位不变,不会挤动常显按钮),
+                  <span
+                    class="flex size-8 shrink-0 cursor-grab items-center justify-center rounded-lg bg-primary/10 text-primary active:cursor-grabbing"
+                    ><component
+                      :is="commandIcon(appearances.get(pin.id)?.icon ?? '') ?? Terminal"
+                      class="size-4"
+                  /></span>
+                  <span class="min-w-0 flex-1"
+                    ><span class="block truncate text-sm font-semibold">{{
+                      appearances.get(pin.id)?.name
+                    }}</span
+                    ><span
+                      class="mt-0.5 line-clamp-2 break-words text-xs leading-4 text-muted-foreground"
+                      >{{ appearances.get(pin.id)?.description }}</span
+                    ></span
+                  >
+                </button>
+                <!-- 操作区横向排列:编辑仅悬停显示(占位不变,不会挤动常显按钮),
                    启动/构建并启动常显;compose 卡片不再提供三点菜单 -->
-              <div class="flex shrink-0 items-center gap-0.5 pr-1 text-muted-foreground">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="card-action size-7 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
-                  :aria-label="t('pins.edit')"
-                  @click="edit(pin)"
-                  ><Pencil class="size-3.5"
-                /></Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  class="card-action size-7 text-emerald-600"
-                  :aria-label="compose(pin) ? t('docker.up') : t('scripts.item.run')"
-                  @click="start(pin)"
-                  ><Play class="size-3.5"
-                /></Button>
-                <Button
-                  v-if="compose(pin)"
-                  variant="ghost"
-                  size="icon"
-                  class="card-action size-7 text-emerald-600"
-                  :aria-label="t('docker.buildUp')"
-                  @click="buildUp(pin)"
-                  ><Hammer class="size-3.5"
-                /></Button>
+                <div class="flex shrink-0 items-center gap-0.5 pr-1 text-muted-foreground">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="card-action size-7 opacity-0 pointer-events-none transition-opacity group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
+                    :aria-label="t('pins.edit')"
+                    @click="edit(pin)"
+                    ><Pencil class="size-3.5"
+                  /></Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    class="card-action size-7 text-emerald-600"
+                    :aria-label="compose(pin) ? t('docker.up') : t('scripts.item.run')"
+                    @click="start(pin)"
+                    ><Play class="size-3.5"
+                  /></Button>
+                  <Button
+                    v-if="compose(pin)"
+                    variant="ghost"
+                    size="icon"
+                    class="card-action size-7 text-emerald-600"
+                    :aria-label="t('docker.buildUp')"
+                    @click="buildUp(pin)"
+                    ><Hammer class="size-3.5"
+                  /></Button>
+                </div>
               </div>
+              <ComposePortList
+                v-if="cardPorts(pin).length"
+                :ports="cardPorts(pin)"
+                class="px-3 pb-2"
+              />
             </div>
           </ContextMenuTrigger>
           <ContextMenuContent class="w-44">

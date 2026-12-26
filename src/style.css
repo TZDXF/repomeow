@@ -794,8 +794,22 @@ body.code-pulse-window {
   corner-shape: squircle;
 }
 
-/* 独立浮窗的顶部拖拽带：占据文档流自身高度，位于图表上方，hover 工具栏不再覆盖图表。 */
-.code-pulse-titlebar {
-  flex: 0 0 auto;
-  height: 32px;
+/* 独立浮窗的顶部操作栏：绝对定位悬浮在图表上，不占文档流高度。
+   触发区与操作栏共用 .code-pulse-topbar hover 状态，避免移向按钮时闪烁消失；
+   拖拽由外层 drag 区域承担，按钮组通过 data-tauri-drag-region="false" + app-no-drag 排除。 */
+.code-pulse-toolbar {
+  pointer-events: none;
+  opacity: 0;
+}
+
+.code-pulse-topbar:hover .code-pulse-toolbar,
+.code-pulse-topbar:focus-within .code-pulse-toolbar,
+[data-pointer="touch"] .code-pulse-toolbar {
+  pointer-events: auto;
+  opacity: 1;
+}
+
+/* macOS 无边框透明浮窗：外壳圆角与系统圆角半径靠拢，避免四角露出透明缝隙。 */
+.code-pulse-macos .code-pulse-shell {
+  --code-pulse-window-radius: 10px;
 }

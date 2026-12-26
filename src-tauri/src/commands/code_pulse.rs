@@ -21,7 +21,12 @@ use crate::models::{GitWorktree, Project};
 use crate::time_util::now_ms;
 
 pub const CODE_PULSE_EVENT: &str = "code-pulse://snapshot";
-const MAX_CANDLES: usize = 240;
+
+/// 悬浮窗已存在而被再次打开/聚焦时，定向发给该悬浮窗 label 以恢复监听的事件。
+pub const CODE_PULSE_OPEN_EVENT: &str = "code-pulse://open-window";
+/// 基础桶周期：1 分钟；360 桶可保留约 6 小时连续活跃历史。
+const BUCKET_PERIOD_MS: i64 = 60_000;
+const MAX_CANDLES: usize = 360;
 const MAX_MARKERS: usize = 160;
 const MAX_REFLOG_SCAN: usize = 500;
 const MAX_REFLOG_MARKERS_PER_SCAN: usize = 50;
@@ -290,7 +295,7 @@ impl TrackedSeries {
             code_files,
             files,
             candles: vec![CodePulseCandle {
-                timestamp_ms: now,
+                timestamp_ms: bucket_start_ms(now),
                 open: total,
                 close: total,
                 low: total,
@@ -310,20 +315,8 @@ impl TrackedSeries {
         self.code_files = scan.code_files;
         self.files.clone_from(&scan.files);
         if added > 0 || removed > 0 {
-            let open = self
-                .candles
-                .last()
-                .map(|c| c.close)
-                .unwrap_or(self.total_lines);
-            self.candles.push(CodePulseCandle {
-                timestamp_ms: now,
-                open,
-                close: self.total_lines,
-                low: open - removed,
-                high: open + added,
-                added,
-                removed,
-            });
+            let bucket_ts = bucket_start_ms(now);
+            push_or_merge_candle(&mut self.candles, bucket_ts, self.total_lines, added, removed);
             trim_candles(&mut self.candles);
         }
         (added, removed)
@@ -358,6 +351,43 @@ fn diff_file_lines(old: &HashMap<String, u64>, new: &HashMap<String, u64>) -> (i
     (added, removed)
 }
 
+fn bucket_start_ms(timestamp_ms: i64) -> i64 {
+    timestamp_ms.div_euclid(BUCKET_PERIOD_MS) * BUCKET_PERIOD_MS
+}
+
+/// 固定周期 OHLC 桶：同一桶内原地更新 close/累计增删并扩展高低极值（保留桶内瞬时高低点），跨桶才新建。
+fn push_or_merge_candle(
+    candles: &mut Vec<CodePulseCandle>,
+    bucket_ts: i64,
+    close: i64,
+    added: i64,
+    removed: i64,
+) {
+    if let Some(last) = candles.last_mut() {
+        if last.timestamp_ms == bucket_ts {
+            last.added += added;
+            last.removed += removed;
+            last.close = close;
+            last.high = last.high.max(last.open + last.added).max(last.close);
+            last.low = last.low.min(last.open - last.removed).min(last.close);
+            return;
+        }
+    }
+    let open = candles
+        .last()
+        .map(|c| c.close)
+        .unwrap_or(close);
+    candles.push(CodePulseCandle {
+        timestamp_ms: bucket_ts,
+        open,
+        close,
+        low: (open - removed).min(close),
+        high: (open + added).max(close),
+        added,
+        removed,
+    });
+}
+
 fn trim_candles(candles: &mut Vec<CodePulseCandle>) {
     if candles.len() > MAX_CANDLES {
         candles.drain(..candles.len() - MAX_CANDLES);
@@ -380,7 +410,6 @@ fn aggregate_label() -> String {
 #[derive(Default)]
 struct SeriesStore {
     aggregate: Option<TrackedSeries>,
-    aggregate_files: HashMap<String, u64>,
     worktrees: HashMap<String, TrackedSeries>,
     session_added: i64,
     session_removed: i64,
@@ -388,36 +417,48 @@ struct SeriesStore {
 
 impl SeriesStore {
     /// 返回本次合计序列的毛新增与毛删除行数。
+    /// 只对前后两次扫描都存在（按规范化 worktree path 匹配）的 worktree 逐目录 diff 求和，
+    /// 新建 worktree 以其当前存量建立初始基线、移除的 worktree 直接退出基线，均不计入增删。
     fn apply(&mut self, scans: &[WorktreeScan]) -> (i64, i64) {
-        let now = now_ms();
+        self.apply_at(scans, now_ms())
+    }
+
+    fn apply_at(&mut self, scans: &[WorktreeScan], now: i64) -> (i64, i64) {
+        let clean_paths: Vec<String> = scans
+            .iter()
+            .map(|scan| crate::path_util::clean_str(&scan.info.path))
+            .collect();
         let mut aggregate_churn = (0, 0);
-        let mut aggregate_files = HashMap::new();
-        for scan in scans {
-            for (rel, lines) in &scan.files {
-                aggregate_files.insert(format!("{}\0{rel}", scan.info.path), *lines);
-            }
-        }
 
         if let Some(series) = self.aggregate.as_mut() {
-            let (added, removed) = diff_file_lines(&self.aggregate_files, &aggregate_files);
+            let mut added = 0i64;
+            let mut removed = 0i64;
+            for (scan, path) in scans.iter().zip(clean_paths.iter()) {
+                if let Some(prev) = self.worktrees.get(path) {
+                    let (a, r) = diff_file_lines(&prev.files, &scan.files);
+                    added += a;
+                    removed += r;
+                }
+            }
             let total: u64 = scans.iter().map(|s| s.total_lines).sum();
             series.total_lines = total as i64;
             series.code_files = scans.iter().map(|s| s.code_files).sum();
             if added > 0 || removed > 0 {
-                let open = series
+                // 汇总蜡烛 close 表达累计净行数口径，按 1 分钟桶原地合并，
+                // 不直接写跨 worktree 的 total_lines 总和，避免集合变化导致跳空。
+                let prev_close = series
                     .candles
                     .last()
                     .map(|c| c.close)
                     .unwrap_or(series.total_lines);
-                series.candles.push(CodePulseCandle {
-                    timestamp_ms: now,
-                    open,
-                    close: series.total_lines,
-                    low: open - removed,
-                    high: open + added,
+                let bucket_ts = bucket_start_ms(now);
+                push_or_merge_candle(
+                    &mut series.candles,
+                    bucket_ts,
+                    prev_close + added - removed,
                     added,
                     removed,
-                });
+                );
                 trim_candles(&mut series.candles);
             }
             self.session_added += added;
@@ -440,24 +481,22 @@ impl SeriesStore {
                 now,
             ));
         }
-        self.aggregate_files = aggregate_files;
-
-        let active_paths: HashSet<&str> = scans.iter().map(|s| s.info.path.as_str()).collect();
+        let active_paths: HashSet<&str> = clean_paths.iter().map(String::as_str).collect();
         self.worktrees
             .retain(|path, _| active_paths.contains(path.as_str()));
-        for scan in scans {
+        for (scan, path) in scans.iter().zip(clean_paths.iter()) {
             let label = worktree_label(&scan.info);
-            if let Some(series) = self.worktrees.get_mut(&scan.info.path) {
+            if let Some(series) = self.worktrees.get_mut(path) {
                 series.update(scan, label, now);
             } else {
                 self.worktrees.insert(
-                    scan.info.path.clone(),
+                    path.clone(),
                     TrackedSeries::new(
                         SeriesIdentity {
-                            id: scan.info.path.clone(),
+                            id: path.clone(),
                             label,
                             branch: scan.info.branch.clone(),
-                            path: Some(scan.info.path.clone()),
+                            path: Some(path.clone()),
                             is_main: scan.info.is_main,
                         },
                         scan.total_lines,
@@ -474,7 +513,10 @@ impl SeriesStore {
     fn snapshot(&self) -> Vec<CodePulseSeries> {
         let mut series = Vec::with_capacity(self.worktrees.len() + 1);
         if let Some(aggregate) = &self.aggregate {
-            series.push(aggregate.to_public());
+            let mut public = aggregate.to_public();
+            // 汇总 net_lines 与顶层 snapshot.net_lines 统一为会话净变化口径；蜡烛 open/close 仍只描述当前保留窗口的开收盘。
+            public.net_lines = self.session_added - self.session_removed;
+            series.push(public);
         }
         let mut worktrees: Vec<&TrackedSeries> = self.worktrees.values().collect();
         worktrees.sort_by(|a, b| {
@@ -885,18 +927,21 @@ fn build_snapshot(
         .collect();
     let worktrees = scans
         .iter()
-        .map(|scan| CodePulseWorktree {
-            path: scan.info.path.clone(),
-            branch: scan.info.branch.clone(),
-            head: scan.info.head.clone(),
-            is_main: scan.info.is_main,
-            total_lines: scan.total_lines,
-            code_files: scan.code_files,
-            net_lines: scan.total_lines as i64
-                - initial_by_path
-                    .get(scan.info.path.as_str())
-                    .copied()
-                    .unwrap_or(scan.total_lines as i64),
+        .map(|scan| {
+            let clean_path = crate::path_util::clean_str(&scan.info.path);
+            CodePulseWorktree {
+                path: scan.info.path.clone(),
+                branch: scan.info.branch.clone(),
+                head: scan.info.head.clone(),
+                is_main: scan.info.is_main,
+                total_lines: scan.total_lines,
+                code_files: scan.code_files,
+                net_lines: scan.total_lines as i64
+                    - initial_by_path
+                        .get(clean_path.as_str())
+                        .copied()
+                        .unwrap_or(scan.total_lines as i64),
+            }
         })
         .collect();
     CodePulseSnapshot {
@@ -914,11 +959,7 @@ fn build_snapshot(
             .as_ref()
             .map(|s| s.code_files)
             .unwrap_or_default(),
-        net_lines: store
-            .aggregate
-            .as_ref()
-            .map(|s| s.total_lines - s.initial_total)
-            .unwrap_or_default(),
+        net_lines: store.session_added - store.session_removed,
         session_added: store.session_added,
         session_removed: store.session_removed,
         worktrees,
@@ -933,10 +974,27 @@ struct PulseSession {
     stop: AtomicBool,
 }
 
-static SESSIONS: OnceLock<Mutex<HashMap<i64, Arc<PulseSession>>>> = OnceLock::new();
+/// 首次全量扫描期间的待确认订阅。`token` 用于区分同一 subscriber 的先后两次尝试，
+/// 避免旧扫描完成后误删或顶替新订阅的 pending 记录。
+struct PendingSubscription {
+    project_id: i64,
+    token: u64,
+}
 
-fn sessions() -> &'static Mutex<HashMap<i64, Arc<PulseSession>>> {
-    SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+#[derive(Default)]
+struct PulseRegistry {
+    sessions: HashMap<i64, Arc<PulseSession>>,
+    pending: HashMap<String, PendingSubscription>,
+    next_token: u64,
+}
+
+static REGISTRY: OnceLock<Mutex<PulseRegistry>> = OnceLock::new();
+
+/// 全局订阅注册表：sessions 与 pending 共用同一把外层锁，保证登记 pending、窗口销毁清理、
+/// 扫描完成核验并插入 sessions 都在同一临界区内互斥，不存在「清理时表空、清理后又插入」的缝隙。
+/// 锁顺序恒为 registry → session.subscribers / session.data；worker 只拿 session.data 不碰 registry。
+fn registry() -> &'static Mutex<PulseRegistry> {
+    REGISTRY.get_or_init(|| Mutex::new(PulseRegistry::default()))
 }
 
 fn project_for(app: &AppHandle, project_id: i64) -> AppResult<Project> {
@@ -958,14 +1016,21 @@ fn insert_subscriber(session: &PulseSession, subscriber: &str) {
 }
 
 fn remove_subscriber(project_id: i64, subscriber: &str) {
-    let mut map = sessions().lock().unwrap();
-    let should_remove = map.get(&project_id).is_some_and(|session| {
+    let mut reg = registry().lock().unwrap();
+    if reg
+        .pending
+        .get(subscriber)
+        .is_some_and(|pending| pending.project_id == project_id)
+    {
+        reg.pending.remove(subscriber);
+    }
+    let should_remove = reg.sessions.get(&project_id).is_some_and(|session| {
         let mut subscribers = session.subscribers.lock().unwrap();
         subscribers.remove(subscriber);
         subscribers.is_empty()
     });
     if should_remove {
-        if let Some(session) = map.remove(&project_id) {
+        if let Some(session) = reg.sessions.remove(&project_id) {
             session.stop.store(true, Ordering::SeqCst);
         }
     }
@@ -973,14 +1038,16 @@ fn remove_subscriber(project_id: i64, subscriber: &str) {
 
 fn remove_window_subscribers(project_id: i64, window_label: &str) {
     let prefix = format!("{window_label}:");
-    let mut map = sessions().lock().unwrap();
-    let should_remove = map.get(&project_id).is_some_and(|session| {
+    let mut reg = registry().lock().unwrap();
+    reg.pending
+        .retain(|id, pending| !(pending.project_id == project_id && id.starts_with(&prefix)));
+    let should_remove = reg.sessions.get(&project_id).is_some_and(|session| {
         let mut subscribers = session.subscribers.lock().unwrap();
         subscribers.retain(|id| !id.starts_with(&prefix));
         subscribers.is_empty()
     });
     if should_remove {
-        if let Some(session) = map.remove(&project_id) {
+        if let Some(session) = reg.sessions.remove(&project_id) {
             session.stop.store(true, Ordering::SeqCst);
         }
     }
@@ -1128,6 +1195,9 @@ fn sync_watchers(
 }
 
 fn run_worker(app: AppHandle, session: Arc<PulseSession>) {
+    if session.stop.load(Ordering::SeqCst) {
+        return;
+    }
     let (tx, rx) = mpsc::sync_channel::<()>(1_024);
     let mut watchers: HashMap<String, RecommendedWatcher> = HashMap::new();
     let mut git_watchers: HashMap<String, RecommendedWatcher> = HashMap::new();
@@ -1198,58 +1268,193 @@ fn run_worker(app: AppHandle, session: Arc<PulseSession>) {
     }
 }
 
-fn subscribe_sync(
-    app: &AppHandle,
+enum SubscribeStart {
+    AlreadyActive(CodePulseSnapshot),
+    Pending(u64),
+}
+
+/// 在锁内检查现有活跃会话；没有则先登记可取消的 pending 订阅，把耗时扫描放到锁外执行。
+fn start_subscription(project_id: i64, subscriber: &str) -> SubscribeStart {
+    let mut reg = registry().lock().unwrap();
+    if let Some(session) = reg.sessions.get(&project_id) {
+        if !session.stop.load(Ordering::SeqCst) {
+            insert_subscriber(session, subscriber);
+            let snapshot = session.data.lock().unwrap().snapshot.clone();
+            return SubscribeStart::AlreadyActive(snapshot);
+        }
+    }
+    reg.next_token = reg.next_token.wrapping_add(1);
+    let token = reg.next_token;
+    reg.pending.insert(
+        subscriber.to_string(),
+        PendingSubscription {
+            project_id,
+            token,
+        },
+    );
+    SubscribeStart::Pending(token)
+}
+
+fn cancel_pending(project_id: i64, subscriber: &str, token: u64) {
+    let mut reg = registry().lock().unwrap();
+    if reg
+        .pending
+        .get(subscriber)
+        .is_some_and(|pending| pending.project_id == project_id && pending.token == token)
+    {
+        reg.pending.remove(subscriber);
+    }
+}
+
+/// 扫描结束后调用：在同一把 registry 锁内核验 pending 仍然存活且 token 匹配，
+/// 然后才移除 pending、插入/并入有效 session。已作废的订阅直接返回 Err，绝不启动 worker。
+fn finish_pending_subscription(
     project_id: i64,
     subscriber: &str,
-) -> AppResult<CodePulseSnapshot> {
-    if subscriber.trim().is_empty() {
-        return Err(AppError::coded(
-            ErrorCode::InvalidPath,
-            "empty code pulse subscriber",
-        ));
+    token: u64,
+    data: PulseData,
+) -> AppResult<(Arc<PulseSession>, bool, CodePulseSnapshot)> {
+    let mut reg = registry().lock().unwrap();
+    let alive = reg
+        .pending
+        .get(subscriber)
+        .is_some_and(|pending| pending.project_id == project_id && pending.token == token);
+    if !alive {
+        return Err(cancelled_subscription_error());
     }
-    if let Some(session) = sessions().lock().unwrap().get(&project_id).cloned() {
-        if !session.stop.load(Ordering::SeqCst) {
-            insert_subscriber(&session, subscriber);
-            return Ok(session.data.lock().unwrap().snapshot.clone());
+    reg.pending.remove(subscriber);
+
+    if let Some(existing) = reg.sessions.get(&project_id) {
+        if !existing.stop.load(Ordering::SeqCst) {
+            insert_subscriber(existing, subscriber);
+            let snapshot = existing.data.lock().unwrap().snapshot.clone();
+            return Ok((existing.clone(), false, snapshot));
         }
     }
 
-    let project = project_for(app, project_id)?;
-    if !Path::new(&project.path).is_dir() {
-        return Err(AppError::coded(ErrorCode::InvalidPath, project.path));
-    }
-    let root_path = crate::path_util::clean_str(&project.path);
-    let data = PulseData::initial(&project, root_path);
     let snapshot = data.snapshot.clone();
     let session = Arc::new(PulseSession {
         subscribers: Mutex::new(HashSet::from([subscriber.to_string()])),
         data: Mutex::new(data),
         stop: AtomicBool::new(false),
     });
+    reg.sessions.insert(project_id, session.clone());
+    Ok((session, true, snapshot))
+}
 
-    {
-        let mut map = sessions().lock().unwrap();
-        if let Some(existing) = map.get(&project_id).cloned() {
-            if !existing.stop.load(Ordering::SeqCst) {
-                insert_subscriber(&existing, subscriber);
-                return Ok(existing.data.lock().unwrap().snapshot.clone());
-            }
+struct SubscribeOutcome {
+    snapshot: CodePulseSnapshot,
+    /// 仅当本次新建了有效 session 时返回，调用方据此启动唯一的后台 worker。
+    new_session: Option<Arc<PulseSession>>,
+}
+
+fn cancelled_subscription_error() -> AppError {
+    AppError::coded(
+        ErrorCode::IoError,
+        "code pulse subscription cancelled before scan completed",
+    )
+}
+
+fn pending_subscription_active(project_id: i64, subscriber: &str, token: u64) -> bool {
+    let reg = registry().lock().unwrap();
+    reg.pending
+        .get(subscriber)
+        .is_some_and(|pending| pending.project_id == project_id && pending.token == token)
+}
+
+fn prepare_subscription(project_id: i64, subscriber: &str) -> AppResult<SubscribeStart> {
+    if subscriber.trim().is_empty() {
+        return Err(AppError::coded(
+            ErrorCode::InvalidPath,
+            "empty code pulse subscriber",
+        ));
+    }
+    Ok(start_subscription(project_id, subscriber))
+}
+
+/// 使用调用线程预先登记的 token 执行扫描与提交。若任务在阻塞队列排队期间窗口已关闭，
+/// pending token 已被作废，这里在开始昂贵扫描前直接拒绝；扫描完成提交时还会在同一把 registry 锁下复核。
+fn subscribe_pending_with<F>(
+    project_id: i64,
+    subscriber: &str,
+    token: u64,
+    scan: F,
+) -> AppResult<SubscribeOutcome>
+where
+    F: FnOnce() -> AppResult<PulseData>,
+{
+    if !pending_subscription_active(project_id, subscriber, token) {
+        return Err(cancelled_subscription_error());
+    }
+    // 耗时扫描期间不持有 registry 锁，窗口 Destroyed / CloseRequested 与 unsubscribe 可随时作废 pending。
+    let data = match scan() {
+        Ok(data) => data,
+        Err(err) => {
+            cancel_pending(project_id, subscriber, token);
+            return Err(err);
         }
-        map.insert(project_id, session.clone());
-    }
+    };
+    let (session, is_new, snapshot) =
+        finish_pending_subscription(project_id, subscriber, token, data)?;
+    Ok(SubscribeOutcome {
+        snapshot,
+        new_session: is_new.then_some(session),
+    })
+}
 
-    let app_handle = app.clone();
-    if let Err(err) = std::thread::Builder::new()
-        .name(format!("code-pulse-{project_id}"))
-        .spawn(move || run_worker(app_handle, session.clone()))
-    {
-        remove_subscriber(project_id, subscriber);
-        return Err(AppError::coded(ErrorCode::IoError, err.to_string()));
+#[cfg(test)]
+fn subscribe_with<F>(project_id: i64, subscriber: &str, scan: F) -> AppResult<SubscribeOutcome>
+where
+    F: FnOnce() -> AppResult<PulseData>,
+{
+    match prepare_subscription(project_id, subscriber)? {
+        SubscribeStart::AlreadyActive(snapshot) => Ok(SubscribeOutcome {
+            snapshot,
+            new_session: None,
+        }),
+        SubscribeStart::Pending(token) => {
+            subscribe_pending_with(project_id, subscriber, token, scan)
+        }
     }
-    emit_snapshot(app, &snapshot);
-    Ok(snapshot)
+}
+
+fn finalize_subscribe_outcome(
+    app: &AppHandle,
+    project_id: i64,
+    subscriber: &str,
+    outcome: SubscribeOutcome,
+) -> AppResult<CodePulseSnapshot> {
+    if let Some(session) = outcome.new_session {
+        // 扫描刚提交完窗口就关闭时，session.stop 已被置位，worker 启动即退出，不会遗留监听。
+        let worker_session = session.clone();
+        let app_handle = app.clone();
+        if let Err(err) = std::thread::Builder::new()
+            .name(format!("code-pulse-{project_id}"))
+            .spawn(move || run_worker(app_handle, worker_session))
+        {
+            remove_subscriber(project_id, subscriber);
+            return Err(AppError::coded(ErrorCode::IoError, err.to_string()));
+        }
+    }
+    emit_snapshot(app, &outcome.snapshot);
+    Ok(outcome.snapshot)
+}
+
+fn subscribe_pending_sync(
+    app: &AppHandle,
+    project_id: i64,
+    subscriber: &str,
+    token: u64,
+) -> AppResult<CodePulseSnapshot> {
+    let outcome = subscribe_pending_with(project_id, subscriber, token, || {
+        let project = project_for(app, project_id)?;
+        if !Path::new(&project.path).is_dir() {
+            return Err(AppError::coded(ErrorCode::InvalidPath, project.path));
+        }
+        let root_path = crate::path_util::clean_str(&project.path);
+        Ok(PulseData::initial(&project, root_path))
+    })?;
+    finalize_subscribe_outcome(app, project_id, subscriber, outcome)
 }
 
 #[tauri::command]
@@ -1258,9 +1463,29 @@ pub async fn subscribe_code_pulse(
     project_id: i64,
     subscriber: String,
 ) -> AppResult<CodePulseSnapshot> {
-    tauri::async_runtime::spawn_blocking(move || subscribe_sync(&app, project_id, &subscriber))
-        .await
-        .map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?
+    // 必须在投递 spawn_blocking 之前在调用线程登记 pending token：否则窗口在任务排队期间关闭时，
+    // 关闭清理看不到尚未登记的订阅，迟到任务会在窗口消失后才登记并遗留无订阅者的会话。
+    match prepare_subscription(project_id, &subscriber)? {
+        SubscribeStart::AlreadyActive(snapshot) => {
+            emit_snapshot(&app, &snapshot);
+            Ok(snapshot)
+        }
+        SubscribeStart::Pending(token) => {
+            let cleanup_subscriber = subscriber.clone();
+            let task_subscriber = subscriber;
+            match tauri::async_runtime::spawn_blocking(move || {
+                subscribe_pending_sync(&app, project_id, &task_subscriber, token)
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(err) => {
+                    cancel_pending(project_id, &cleanup_subscriber, token);
+                    Err(AppError::coded(ErrorCode::IoError, err.to_string()))
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -1269,7 +1494,7 @@ pub fn unsubscribe_code_pulse(project_id: i64, subscriber: String) -> AppResult<
     Ok(())
 }
 
-/// 打开（或聚焦已有的）无边框代码心跳悬浮窗。
+/// 打开（或聚焦已有的）代码心跳悬浮窗（全平台无边框透明置顶，无原生交通灯）。
 ///
 /// 必须是 async 命令:同步命令在主线程 WebView2 IPC 回调内同步 build(),
 /// 会与控制器初始化内部的消息泵冲突,导致 Chrome_WidgetWin 子窗口停在 0x0 不可见(白屏)。
@@ -1278,13 +1503,20 @@ pub async fn open_code_pulse_window(app: AppHandle, project_id: i64) -> AppResul
     let project = project_for(&app, project_id)?;
     let label = format!("code-pulse-{project_id}");
     if let Some(window) = app.get_webview_window(&label) {
-        window
+        let focus_result = window
             .show()
             .and_then(|_| window.unminimize())
-            .and_then(|_| window.set_focus())
-            .map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?;
+            .and_then(|_| window.set_focus());
+        // 已存在的悬浮窗不会重新挂载前端：显式通知它恢复监听，不依赖 DOM focus 是否触发。
+        let _ = app.emit_to(
+            &label,
+            CODE_PULSE_OPEN_EVENT,
+            serde_json::json!({ "projectId": project_id }),
+        );
+        focus_result.map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?;
         return Ok(());
     }
+    // 全平台无边框透明浮窗：顶栏拖拽与圆角由前端和窗口圆角适配承担，不启用原生交通灯。
     let window = WebviewWindowBuilder::new(
         &app,
         &label,
@@ -1307,7 +1539,10 @@ pub async fn open_code_pulse_window(app: AppHandle, project_id: i64) -> AppResul
 
     let close_label = label.clone();
     window.on_window_event(move |event| {
-        if matches!(event, WindowEvent::Destroyed) {
+        if matches!(
+            event,
+            WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }
+        ) {
             remove_window_subscribers(project_id, &close_label);
         }
     });
@@ -1362,16 +1597,24 @@ mod tests {
         }
     }
 
+    fn aligned_base_ms() -> i64 {
+        bucket_start_ms(1_700_000_000_000)
+    }
+
     #[test]
     fn candle_uses_net_body_and_gross_wicks() {
+        let t0 = aligned_base_ms();
         let mut store = SeriesStore::default();
-        store.apply(&[fake_scan("/repo", "main", &[("a.rs", 10), ("b.ts", 5)])]);
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 10), ("b.ts", 5)])], t0);
         assert_eq!(store.session_added, 0);
-        store.apply(&[fake_scan(
-            "/repo",
-            "main",
-            &[("a.rs", 14), ("b.ts", 2), ("c.py", 3)],
-        )]);
+        store.apply_at(
+            &[fake_scan(
+                "/repo",
+                "main",
+                &[("a.rs", 14), ("b.ts", 2), ("c.py", 3)],
+            )],
+            t0 + BUCKET_PERIOD_MS,
+        );
         let aggregate = store.aggregate.as_ref().unwrap();
         assert_eq!(aggregate.candles.len(), 2);
         let candle = aggregate.candles.last().unwrap();
@@ -1385,15 +1628,22 @@ mod tests {
 
     #[test]
     fn multiple_worktrees_form_independent_and_aggregate_series() {
+        let t0 = aligned_base_ms();
         let mut store = SeriesStore::default();
-        store.apply(&[
-            fake_scan("/repo", "main", &[("a.rs", 10)]),
-            fake_scan("/wt", "feat/x", &[("a.rs", 20)]),
-        ]);
-        store.apply(&[
-            fake_scan("/repo", "main", &[("a.rs", 12)]),
-            fake_scan("/wt", "feat/x", &[("a.rs", 18)]),
-        ]);
+        store.apply_at(
+            &[
+                fake_scan("/repo", "main", &[("a.rs", 10)]),
+                fake_scan("/wt", "feat/x", &[("a.rs", 20)]),
+            ],
+            t0,
+        );
+        store.apply_at(
+            &[
+                fake_scan("/repo", "main", &[("a.rs", 12)]),
+                fake_scan("/wt", "feat/x", &[("a.rs", 18)]),
+            ],
+            t0 + BUCKET_PERIOD_MS,
+        );
         let series = store.snapshot();
         assert_eq!(series.len(), 3);
         assert_eq!(series[0].total_lines, 30);
@@ -1403,6 +1653,356 @@ mod tests {
         assert_eq!(series[0].candles[1].open, series[0].candles[1].close);
         assert_eq!(series[1].label, "main");
         assert_eq!(series[2].net_lines, -2);
+    }
+
+    #[test]
+    fn same_bucket_merges_in_place_preserving_open_extremes_and_net_lines() {
+        let t0 = aligned_base_ms();
+        let mut store = SeriesStore::default();
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 100)])], t0);
+        // 首桶内第一次变更：合并进首桶，open 保持 100。
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 120)])], t0 + 5_000);
+        assert_eq!(store.aggregate.as_ref().unwrap().candles.len(), 1);
+        // 同桶内第二次变更回落到 95：open 不变，close=95，added/removed 累加，high 保留 120。
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 95)])], t0 + 40_000);
+
+        let aggregate = store.aggregate.as_ref().unwrap();
+        assert_eq!(aggregate.candles.len(), 1);
+        let candle = &aggregate.candles[0];
+        assert_eq!(candle.timestamp_ms, t0);
+        assert_eq!(candle.open, 100);
+        assert_eq!(candle.close, 95);
+        assert_eq!(candle.added, 20);
+        assert_eq!(candle.removed, 25);
+        assert_eq!(candle.high, 120);
+        assert_eq!(candle.low, 75);
+        assert_eq!(
+            aggregate.candles.last().unwrap().close - aggregate.candles.first().unwrap().open,
+            -5,
+            "蜡烛窗口开收盘净差保持窗口口径"
+        );
+        assert_eq!(aggregate.to_public().net_lines, -5);
+        let snap = build_snapshot(0, "test", "/repo", &store, &[], &[]);
+        assert_eq!(snap.net_lines, -5);
+        assert_eq!(snap.series[0].net_lines, -5);
+        assert_eq!(snap.session_added, 20);
+        assert_eq!(snap.session_removed, 25);
+    }
+
+    #[test]
+    fn cross_bucket_creates_aligned_candle_and_resets_bucket_churn() {
+        let t0 = aligned_base_ms();
+        let mut store = SeriesStore::default();
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 100)])], t0);
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 110)])], t0 + 10_000);
+        store.apply_at(
+            &[fake_scan("/repo", "main", &[("a.rs", 106)])],
+            t0 + BUCKET_PERIOD_MS + 3_000,
+        );
+        let aggregate = store.aggregate.as_ref().unwrap();
+        assert_eq!(aggregate.candles.len(), 2);
+        assert_eq!(aggregate.candles[0].timestamp_ms, t0);
+        assert_eq!(aggregate.candles[1].timestamp_ms, t0 + BUCKET_PERIOD_MS);
+        assert_eq!(aggregate.candles[0].added, 10);
+        assert_eq!(aggregate.candles[1].open, 110);
+        assert_eq!(aggregate.candles[1].close, 106);
+        assert_eq!(aggregate.candles[1].added, 0);
+        assert_eq!(aggregate.candles[1].removed, 4);
+        assert_eq!(aggregate.candles[1].high, 110);
+        assert_eq!(aggregate.candles[1].low, 106);
+        assert!(aggregate
+            .candles
+            .iter()
+            .all(|c| c.timestamp_ms % BUCKET_PERIOD_MS == 0));
+    }
+
+    #[test]
+    fn high_frequency_scans_retain_hours_of_buckets_and_30m_window_count() {
+        let t0 = aligned_base_ms();
+        let mut store = SeriesStore::default();
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 100)])], t0);
+        // 模拟每秒一次扫描持续 65 分钟（3900 次高频变更）：应保留约 65 个 1m 桶。
+        for sec in 1..=(65 * 60) {
+            let lines = if sec % 2 == 0 { 103 } else { 100 };
+            store.apply_at(
+                &[fake_scan("/repo", "main", &[("a.rs", lines)])],
+                t0 + sec * 1_000,
+            );
+        }
+        let candles = &store.aggregate.as_ref().unwrap().candles;
+        let last_ts = candles.last().unwrap().timestamp_ms;
+        let in_30m = candles
+            .iter()
+            .filter(|c| c.timestamp_ms > last_ts - 30 * 60_000)
+            .count();
+        assert!((65..=67).contains(&candles.len()), "expected ~65 buckets, got {}", candles.len());
+        assert!((29..=31).contains(&in_30m), "30m window buckets: {in_30m}");
+        assert!(last_ts - candles[0].timestamp_ms >= 60 * 60_000);
+        for pair in candles.windows(2) {
+            let step = pair[1].timestamp_ms - pair[0].timestamp_ms;
+            assert!(step > 0 && step % BUCKET_PERIOD_MS == 0);
+        }
+
+        // 再模拟到 7 小时高频变更：受 MAX_CANDLES 截断后仍保留 ≥ 5.5 小时（远超 4h 需求）。
+        for sec in (65 * 60 + 1)..=(7 * 60 * 60) {
+            let lines = if sec % 3 == 0 { 104 } else { 100 };
+            store.apply_at(
+                &[fake_scan("/repo", "main", &[("a.rs", lines)])],
+                t0 + sec * 1_000,
+            );
+        }
+        let candles = &store.aggregate.as_ref().unwrap().candles;
+        assert_eq!(candles.len(), MAX_CANDLES);
+        let span = candles.last().unwrap().timestamp_ms - candles[0].timestamp_ms;
+        assert!(span >= 350 * BUCKET_PERIOD_MS, "retained span too short: {span}");
+    }
+
+    #[test]
+    fn adding_worktree_does_not_inflate_aggregate_churn_or_candle() {
+        let t0 = aligned_base_ms();
+        let mut store = SeriesStore::default();
+        assert_eq!(
+            store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 100)])], t0),
+            (0, 0)
+        );
+        // 新 worktree 带 1000 行存量代码加入：不计入 added，不生成跳空蜡烛。
+        assert_eq!(
+            store.apply_at(
+                &[
+                    fake_scan("/repo", "main", &[("a.rs", 100)]),
+                    fake_scan(
+                        "/wt",
+                        "feat/new",
+                        &[("big.rs", 990), ("old.rs", 10)],
+                    ),
+                ],
+                t0 + 10_000,
+            ),
+            (0, 0)
+        );
+        {
+            let aggregate = store.aggregate.as_ref().unwrap();
+            assert_eq!(aggregate.candles.len(), 1, "纯 worktree 新增不应产生净变动蜡烛");
+            assert_eq!(store.session_added, 0);
+            assert_eq!(store.session_removed, 0);
+        }
+        let snap = build_snapshot(0, "test", "/repo", &store, &[], &[]);
+        assert_eq!(snap.total_lines, 1100, "total_lines 保留当前存量总和语义");
+        assert_eq!(snap.net_lines, 0, "顶部净增不受新 worktree 存量影响");
+        assert_eq!(snap.session_added, 0);
+        let wt_path = crate::path_util::clean_str("/wt");
+        let new_wt = snap
+            .series
+            .iter()
+            .find(|s| s.path.as_deref() == Some(wt_path.as_str()))
+            .expect("new worktree series");
+        assert_eq!(new_wt.net_lines, 0, "新 worktree 自身 net_lines 从基线起算");
+
+        // 同一桶内再发生真实编辑：累计进首桶 added/removed，首桶 close 更新而 open 不变。
+        assert_eq!(
+            store.apply_at(
+                &[
+                    fake_scan("/repo", "main", &[("a.rs", 100)]),
+                    fake_scan(
+                        "/wt",
+                        "feat/new",
+                        &[("big.rs", 1000), ("old.rs", 8)],
+                    ),
+                ],
+                t0 + 20_000,
+            ),
+            (10, 2)
+        );
+        // 跨入下一桶再编辑：新桶独立累计，open 接上一桶 close。
+        assert_eq!(
+            store.apply_at(
+                &[
+                    fake_scan("/repo", "main", &[("a.rs", 100)]),
+                    fake_scan(
+                        "/wt",
+                        "feat/new",
+                        &[("big.rs", 1005), ("old.rs", 8)],
+                    ),
+                ],
+                t0 + BUCKET_PERIOD_MS,
+            ),
+            (5, 0)
+        );
+        let aggregate = store.aggregate.as_ref().unwrap();
+        assert_eq!(aggregate.candles.len(), 2);
+        let first = &aggregate.candles[0];
+        assert_eq!((first.open, first.close, first.added, first.removed), (100, 108, 10, 2));
+        let candle = aggregate.candles.last().unwrap();
+        assert_eq!(candle.added, 5);
+        assert_eq!(candle.removed, 0);
+        assert_eq!(candle.open, 108);
+        assert_eq!(candle.close, 113);
+        assert_eq!(candle.high, candle.open + 5);
+        assert_eq!(candle.low, candle.open);
+        assert_eq!(store.session_added, 15);
+        assert_eq!(store.session_removed, 2);
+        let snap2 = build_snapshot(0, "test", "/repo", &store, &[], &[]);
+        assert_eq!(snap2.net_lines, 13);
+    }
+
+    #[test]
+    fn same_round_existing_edit_and_worktree_add_keeps_only_existing_churn() {
+        let t0 = aligned_base_ms();
+        let mut store = SeriesStore::default();
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 100)])], t0);
+        assert_eq!(
+            store.apply_at(
+                &[
+                    fake_scan("/repo", "main", &[("a.rs", 105)]),
+                    fake_scan("/wt", "feat/new", &[("big.rs", 1000)]),
+                ],
+                t0 + 10_000,
+            ),
+            (5, 0)
+        );
+        let aggregate = store.aggregate.as_ref().unwrap();
+        let candle = aggregate.candles.last().unwrap();
+        assert_eq!(candle.added, 5);
+        assert_eq!(candle.removed, 0);
+        assert_eq!(candle.open, 100);
+        assert_eq!(candle.close, 105);
+        assert_eq!(store.session_added, 5);
+        assert_eq!(store.session_removed, 0);
+        assert_eq!(
+            build_snapshot(0, "test", "/repo", &store, &[], &[]).net_lines,
+            5
+        );
+    }
+
+    #[test]
+    fn removing_worktree_does_not_inflate_removed_or_drop_candle_close() {
+        let t0 = aligned_base_ms();
+        let mut store = SeriesStore::default();
+        store.apply_at(
+            &[
+                fake_scan("/repo", "main", &[("a.rs", 100)]),
+                fake_scan("/wt", "feat/x", &[("b.rs", 500)]),
+            ],
+            t0,
+        );
+        // 主工作区在下一桶 +3，同时旧 worktree 被移除。
+        assert_eq!(
+            store.apply_at(
+                &[fake_scan("/repo", "main", &[("a.rs", 103)])],
+                t0 + BUCKET_PERIOD_MS,
+            ),
+            (3, 0)
+        );
+        assert!(
+            !store
+                .worktrees
+                .contains_key(&crate::path_util::clean_str("/wt"))
+        );
+        let aggregate = store.aggregate.as_ref().unwrap();
+        assert_eq!(aggregate.candles.len(), 2);
+        let candle = aggregate.candles.last().unwrap();
+        assert_eq!(candle.open, 600);
+        assert_eq!(candle.close, 603);
+        assert_eq!(candle.removed, 0);
+        assert_eq!(store.session_added, 3);
+        assert_eq!(store.session_removed, 0);
+
+        // 无存量退出也不产生删除跳空。
+        assert_eq!(
+            store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 103)])], t0 + BUCKET_PERIOD_MS + 5_000),
+            (0, 0)
+        );
+        let snap = build_snapshot(0, "test", "/repo", &store, &[], &[]);
+        assert_eq!(snap.total_lines, 103);
+        assert_eq!(snap.net_lines, 3);
+        assert_eq!(snap.session_removed, 0);
+    }
+
+    #[test]
+    fn candle_truncation_keeps_summary_net_lines_on_session_basis() {
+        let t0 = aligned_base_ms();
+        let mut store = SeriesStore::default();
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 100)])], t0);
+        // 初始占位桶 + 361 个连续 +1 桶 = 362 桶，触发 MAX_CANDLES=360 截断最旧 2 桶。
+        for minute in 1..=361 {
+            store.apply_at(
+                &[fake_scan("/repo", "main", &[("a.rs", 100 + minute)])],
+                t0 + minute as i64 * BUCKET_PERIOD_MS,
+            );
+        }
+        let aggregate = store.aggregate.as_ref().unwrap();
+        assert_eq!(aggregate.candles.len(), MAX_CANDLES);
+        let first = aggregate.candles.first().unwrap();
+        let last = aggregate.candles.last().unwrap();
+        assert_eq!((first.open, last.close), (101, 461));
+        assert_eq!(
+            last.close - first.open,
+            360,
+            "保留窗口内的首尾净差仅为窗口口径"
+        );
+
+        let snap = build_snapshot(0, "test", "/repo", &store, &[], &[]);
+        assert_eq!(snap.series[0].id, aggregate_label());
+        assert_eq!(snap.series[0].net_lines, 361);
+        assert_eq!(snap.net_lines, 361);
+        assert_eq!(snap.session_added, 361);
+        assert_eq!(snap.session_removed, 0);
+
+        // 再混入 -20 行删除，会话净变化为 341，汇总序列与顶层仍保持一致。
+        store.apply_at(
+            &[fake_scan("/repo", "main", &[("a.rs", 100 + 361 - 20)])],
+            t0 + 362 * BUCKET_PERIOD_MS,
+        );
+        let snap_after_remove = build_snapshot(0, "test", "/repo", &store, &[], &[]);
+        assert_eq!(snap_after_remove.net_lines, 341);
+        assert_eq!(snap_after_remove.series[0].net_lines, 341);
+        assert_eq!(snap_after_remove.session_removed, 20);
+    }
+
+    #[test]
+    fn subscription_cancelled_while_queued_before_scan_never_scans_or_creates_session() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Barrier;
+
+        let project_id = -98_410_020;
+        let window_label = "code-pulse-9420";
+        let subscriber = "code-pulse-9420:queued-close";
+
+        // 模拟 async 命令调用线程在投递 spawn_blocking 前完成 pending 登记。
+        let token = match prepare_subscription(project_id, subscriber).unwrap() {
+            SubscribeStart::Pending(token) => token,
+            SubscribeStart::AlreadyActive(_) => panic!("expected pending subscription"),
+        };
+        assert!(registry().lock().unwrap().pending.contains_key(subscriber));
+
+        // 阻塞 barrier 模拟已投递但尚未开始执行扫描的排队任务：只有主线程放行后 worker 才能继续。
+        let release_barrier = Arc::new(Barrier::new(2));
+        let scanned_count = Arc::new(AtomicUsize::new(0));
+        let worker_barrier = release_barrier.clone();
+        let worker_scans = scanned_count.clone();
+        let worker = std::thread::spawn(move || {
+            worker_barrier.wait();
+            subscribe_pending_with(project_id, subscriber, token, || {
+                worker_scans.fetch_add(1, Ordering::SeqCst);
+                Ok(dummy_pulse_data())
+            })
+        });
+
+        // worker 正停在 barrier 上（任务尚未开始）：此时窗口 CloseRequested / Destroyed 触发清理。
+        remove_window_subscribers(project_id, window_label);
+        assert!(!registry().lock().unwrap().pending.contains_key(subscriber));
+
+        release_barrier.wait();
+        let outcome = worker.join().unwrap();
+        assert!(outcome.is_err());
+        assert_eq!(
+            scanned_count.load(Ordering::SeqCst),
+            0,
+            "作废 token 的迟到排队任务不得再执行全量扫描"
+        );
+        let reg = registry().lock().unwrap();
+        assert!(!reg.sessions.contains_key(&project_id));
+        assert!(!reg.pending.contains_key(subscriber));
     }
 
     #[test]
@@ -1485,6 +2085,312 @@ mod tests {
         assert_eq!(scan.total_lines, 2);
         assert_eq!(scan.code_files, 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn dummy_pulse_session(subscribers: &[&str]) -> Arc<PulseSession> {
+        let mut store = SeriesStore::default();
+        store.apply(&[]);
+        let snapshot = build_snapshot(0, "test", "", &store, &[], &[]);
+        Arc::new(PulseSession {
+            subscribers: Mutex::new(subscribers.iter().map(|s| (*s).to_string()).collect()),
+            data: Mutex::new(PulseData {
+                project_id: 0,
+                project_name: "test".to_string(),
+                root_path: String::new(),
+                store,
+                snapshot,
+                markers: Vec::new(),
+                reflog_tips: HashMap::new(),
+                tags: HashMap::new(),
+                worktree_labels: HashMap::new(),
+                marker_seq: 0,
+            }),
+            stop: AtomicBool::new(false),
+        })
+    }
+
+    fn session_subscribers(session: &Arc<PulseSession>) -> HashSet<String> {
+        session.subscribers.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn window_close_only_removes_matching_window_subscribers_and_keeps_main_card_alive() {
+        // 使用独立负数 project_id 避免与并行测试或真实项目 id 冲突。
+        let project_id = -98_410_001;
+        let window_session = dummy_pulse_session(&[
+            "code-pulse-7:floating-a",
+            "code-pulse-7:floating-b",
+            "code-pulse-17:other-project-window",
+            "main:compact-card",
+        ]);
+        registry()
+            .lock()
+            .unwrap()
+            .sessions
+            .insert(project_id, window_session.clone());
+
+        // 悬浮窗销毁清理：只移除 "code-pulse-7:" 前缀的订阅，保留同窗口其它订阅规则外的会话与主窗口订阅。
+        remove_window_subscribers(project_id, "code-pulse-7");
+
+        assert!(!window_session.stop.load(Ordering::SeqCst));
+        assert!(registry().lock().unwrap().sessions.contains_key(&project_id));
+        assert_eq!(
+            session_subscribers(&window_session),
+            HashSet::from([
+                "code-pulse-17:other-project-window".to_string(),
+                "main:compact-card".to_string(),
+            ])
+        );
+
+        // 主窗口卡片退订后才真正停止并移除会话。
+        remove_subscriber(project_id, "code-pulse-17:other-project-window");
+        assert!(!window_session.stop.load(Ordering::SeqCst));
+        remove_subscriber(project_id, "main:compact-card");
+        assert!(window_session.stop.load(Ordering::SeqCst));
+        assert!(!registry().lock().unwrap().sessions.contains_key(&project_id));
+    }
+
+    #[test]
+    fn duplicate_unsubscribe_and_window_cleanup_are_idempotent_and_isolated() {
+        let project_id = -98_410_002;
+        let session = dummy_pulse_session(&["code-pulse-3:float", "main:compact"]);
+        registry()
+            .lock()
+            .unwrap()
+            .sessions
+            .insert(project_id, session.clone());
+
+        // 悬浮窗先退订自身（组件卸载与窗口销毁重复触发也不影响主窗口）。
+        remove_subscriber(project_id, "code-pulse-3:float");
+        remove_subscriber(project_id, "code-pulse-3:float");
+        remove_window_subscribers(project_id, "code-pulse-3");
+
+        assert!(!session.stop.load(Ordering::SeqCst));
+        assert_eq!(
+            session_subscribers(&session),
+            HashSet::from(["main:compact".to_string()])
+        );
+
+        // 主窗口 compact 卡片仍可正常退订并停止后端 watcher 线程。
+        remove_subscriber(project_id, "main:compact");
+        assert!(session.stop.load(Ordering::SeqCst));
+        assert!(!registry()
+            .lock()
+            .unwrap()
+            .sessions
+            .contains_key(&project_id));
+
+        // 窗口 label 相近的项目互不串扰（"code-pulse-1:" 不匹配 "code-pulse-11:..."）。
+        let prefix_project_id = -98_410_003;
+        let prefix_session = dummy_pulse_session(&["code-pulse-1:one", "code-pulse-11:eleven"]);
+        registry()
+            .lock()
+            .unwrap()
+            .sessions
+            .insert(prefix_project_id, prefix_session.clone());
+        remove_window_subscribers(prefix_project_id, "code-pulse-1");
+        assert_eq!(
+            session_subscribers(&prefix_session),
+            HashSet::from(["code-pulse-11:eleven".to_string()])
+        );
+        remove_subscriber(prefix_project_id, "code-pulse-11:eleven");
+        assert!(prefix_session.stop.load(Ordering::SeqCst));
+    }
+
+    fn dummy_pulse_data() -> PulseData {
+        let mut store = SeriesStore::default();
+        store.apply(&[]);
+        let snapshot = build_snapshot(0, "test", "", &store, &[], &[]);
+        PulseData {
+            project_id: 0,
+            project_name: "test".to_string(),
+            root_path: String::new(),
+            store,
+            snapshot,
+            markers: Vec::new(),
+            reflog_tips: HashMap::new(),
+            tags: HashMap::new(),
+            worktree_labels: HashMap::new(),
+            marker_seq: 0,
+        }
+    }
+
+    #[test]
+    fn initial_scan_cancelled_by_window_destroy_never_registers_or_starts_worker() {
+        let project_id = -98_410_010;
+        let window_label = "code-pulse-9410";
+        let subscriber = "code-pulse-9410:early-close";
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+
+        let handle = std::thread::spawn(move || {
+            subscribe_with(project_id, subscriber, || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(dummy_pulse_data())
+            })
+        });
+
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(registry().lock().unwrap().pending.contains_key(subscriber));
+
+        // 窗口在首次扫描尚未写入 sessions 前销毁：pending 被作废，sessions 仍为空。
+        remove_window_subscribers(project_id, window_label);
+        {
+            let reg = registry().lock().unwrap();
+            assert!(!reg.pending.contains_key(subscriber));
+            assert!(!reg.sessions.contains_key(&project_id));
+        }
+
+        release_tx.send(()).unwrap();
+        let outcome = handle.join().unwrap();
+        assert!(outcome.is_err());
+
+        // 模拟窗口关闭后 WebView 迟到到达的 unsubscribe（多次）也必须幂等、无副作用。
+        remove_subscriber(project_id, subscriber);
+        remove_subscriber(project_id, subscriber);
+        remove_window_subscribers(project_id, window_label);
+
+        let reg = registry().lock().unwrap();
+        assert!(!reg.sessions.contains_key(&project_id));
+        assert!(!reg.pending.contains_key(subscriber));
+    }
+
+    #[test]
+    fn pending_unsubscribe_without_destroy_also_aborts_commit_and_preserves_other_windows() {
+        let project_id = -98_410_011;
+        let window_label = "code-pulse-9411";
+        let subscriber = "code-pulse-9411:toggle-off";
+        let existing = dummy_pulse_session(&["main:compact-card"]);
+        registry()
+            .lock()
+            .unwrap()
+            .sessions
+            .insert(project_id, existing.clone());
+        // 已有其它窗口会话时直接复用，不进入 pending；移除该活跃会话以测试 pending 场景。
+        remove_subscriber(project_id, "main:compact-card");
+        assert!(existing.stop.load(Ordering::SeqCst));
+        assert!(!registry()
+            .lock()
+            .unwrap()
+            .sessions
+            .contains_key(&project_id));
+
+        let (started_tx, started_rx) = mpsc::channel::<()>();
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let handle = std::thread::spawn(move || {
+            subscribe_with(project_id, subscriber, || {
+                started_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+                Ok(dummy_pulse_data())
+            })
+        });
+
+        started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // 用户在扫描途中关闭监听开关（显式 unsubscribe），不需要窗口 Destroyed 也能取消 pending。
+        remove_subscriber(project_id, subscriber);
+        release_tx.send(()).unwrap();
+        assert!(handle.join().unwrap().is_err());
+        assert!(!registry()
+            .lock()
+            .unwrap()
+            .sessions
+            .contains_key(&project_id));
+
+        // 同窗口与另一窗口的正常订阅仍可随后建立，且引用计数互不干扰。
+        let ok_one = subscribe_with(project_id, subscriber, || Ok(dummy_pulse_data())).unwrap();
+        let ok_session = ok_one.new_session.expect("first subscriber spawns worker");
+        let other_window_sub = "code-pulse-9422:second-window";
+        let ok_two = subscribe_with(project_id, other_window_sub, || Ok(dummy_pulse_data())).unwrap();
+        assert!(ok_two.new_session.is_none());
+        assert_eq!(
+            session_subscribers(&ok_session),
+            HashSet::from([
+                subscriber.to_string(),
+                other_window_sub.to_string(),
+            ])
+        );
+        remove_window_subscribers(project_id, window_label);
+        assert!(!ok_session.stop.load(Ordering::SeqCst));
+        assert_eq!(
+            session_subscribers(&ok_session),
+            HashSet::from([other_window_sub.to_string()])
+        );
+        remove_subscriber(project_id, other_window_sub);
+        assert!(ok_session.stop.load(Ordering::SeqCst));
+        assert!(!registry()
+            .lock()
+            .unwrap()
+            .sessions
+            .contains_key(&project_id));
+    }
+
+    #[test]
+    fn scan_commit_merges_concurrent_session_and_stale_token_cannot_overwrite_newer_pending() {
+        let project_id = -98_410_012;
+        let first_sub = "code-pulse-9412:first";
+        let second_sub = "main:compact-merge";
+
+        // first 扫描期间另一个窗口先完成并建立了活跃 session：first 提交时并入同一 session，
+        // 不覆盖 data/stop 也不重复启动 worker。
+        let outcome = subscribe_with(project_id, first_sub, || {
+            let inner = subscribe_with(project_id, second_sub, || Ok(dummy_pulse_data())).unwrap();
+            assert!(inner.new_session.is_some());
+            Ok(dummy_pulse_data())
+        })
+        .unwrap();
+        assert!(outcome.new_session.is_none());
+        let merged = registry()
+            .lock()
+            .unwrap()
+            .sessions
+            .get(&project_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            session_subscribers(&merged),
+            HashSet::from([first_sub.to_string(), second_sub.to_string()])
+        );
+        remove_subscriber(project_id, first_sub);
+        remove_subscriber(project_id, second_sub);
+        assert!(merged.stop.load(Ordering::SeqCst));
+
+        // 同一 subscriber 的两次并发扫描：旧 token 晚到时不得误删或覆盖新 token 的 pending 记录。
+        let stale_project = -98_410_013;
+        let token1 = match start_subscription(stale_project, "code-pulse-9413:dup") {
+            SubscribeStart::Pending(token) => token,
+            SubscribeStart::AlreadyActive(_) => panic!("expected pending"),
+        };
+        let token2 = match start_subscription(stale_project, "code-pulse-9413:dup") {
+            SubscribeStart::Pending(token) => token,
+            SubscribeStart::AlreadyActive(_) => panic!("expected pending"),
+        };
+        assert_ne!(token1, token2);
+        assert!(finish_pending_subscription(
+            stale_project,
+            "code-pulse-9413:dup",
+            token1,
+            dummy_pulse_data(),
+        )
+        .is_err());
+        assert!(registry()
+            .lock()
+            .unwrap()
+            .pending
+            .contains_key("code-pulse-9413:dup"));
+        assert!(finish_pending_subscription(
+            stale_project,
+            "code-pulse-9413:dup",
+            token2,
+            dummy_pulse_data(),
+        )
+        .is_ok());
+        remove_window_subscribers(stale_project, "code-pulse-9413");
+        assert!(!registry()
+            .lock()
+            .unwrap()
+            .sessions
+            .contains_key(&stale_project));
     }
 
     #[test]

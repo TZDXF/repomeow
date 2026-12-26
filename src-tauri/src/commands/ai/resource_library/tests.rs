@@ -1585,3 +1585,215 @@ fn mcp_plaintext_roundtrip_without_remote_check() {
     assert_eq!(list[0].env.get("API_TOKEN").unwrap(), "test-token");
     assert_eq!(ops::library_info(&reopened).unwrap().mcp_count, 1);
 }
+
+
+struct BoundaryFixture {
+    base: PathBuf,
+    lib: Library,
+}
+
+impl Drop for BoundaryFixture {
+    fn drop(&mut self) {
+        let _ = remove_dir_tolerating_readonly(&self.base);
+    }
+}
+
+#[test]
+fn corrupt_skill_directory_index_rejected_without_touching_paths_or_git() {
+    use super::models::SkillLibrary;
+
+    let base = std::env::temp_dir().join(format!(
+        "repomeow-rl-dir-boundary-{}-{}",
+        std::process::id(),
+        now_ts_nanos()
+    ));
+    let lib = Library::new(base.join("library"));
+    lib.ensure().unwrap();
+    let f = BoundaryFixture { base, lib };
+
+    // 哨兵:一个在库根内(skills 的兄弟目录),一个在库根外(库根的兄弟目录),内容必须保持不变。
+    let in_lib_sentinel_dir = f.lib.root().join("outside-in-lib");
+    let out_lib_sentinel_dir = f.base.join("outside-lib");
+    fs::create_dir_all(in_lib_sentinel_dir.join("sub")).unwrap();
+    fs::create_dir_all(&out_lib_sentinel_dir).unwrap();
+    let sentinel_payload = b"sentinel-must-survive-\x00\xff".to_vec();
+    fs::write(in_lib_sentinel_dir.join("sub/KEEP.bin"), &sentinel_payload).unwrap();
+    fs::write(out_lib_sentinel_dir.join("KEEP.bin"), &sentinel_payload).unwrap();
+
+    // 先建一个正常技能让库 git 有干净 HEAD,另放一个已占用的无关目录验证迁移目标校验。
+    let normal = ops::skill_create(
+        &f.lib,
+        "alpha-normal",
+        None,
+        vec![],
+        Some("# alpha".to_string()),
+    )
+    .unwrap();
+    let occupied_dir = f.lib.root().join("skills/occupied-target");
+    fs::create_dir_all(&occupied_dir).unwrap();
+    fs::write(occupied_dir.join("keep.txt"), b"occupied").unwrap();
+    git::auto_commit(&f.lib, "fixture baseline").unwrap();
+    assert!(!git::dirty(&f.lib).unwrap());
+
+    // 目标占用拒绝覆盖,原目录与目标内容均不动。
+    let err = f
+        .lib
+        .rename_skill_dir(&normal.directory, "occupied-target")
+        .unwrap_err();
+    assert_eq!(err.code(), codes::DIRECTORY_CONFLICT);
+    assert!(f.lib.root().join("skills").join(&normal.directory).is_dir());
+    assert_eq!(
+        fs::read(occupied_dir.join("keep.txt")).unwrap(),
+        b"occupied".to_vec()
+    );
+
+    let bad_directories = [
+        "../outside-in-lib".to_string(),
+        "../../outside-lib".to_string(),
+        out_lib_sentinel_dir.to_string_lossy().into_owned(),
+        "nested/dir".to_string(),
+        "nested\\dir".to_string(),
+        "dir:name".to_string(),
+        "..".to_string(),
+        ".hidden".to_string(),
+        String::new(),
+    ];
+
+    for bad in &bad_directories {
+        let corrupt_json = serde_json::json!({
+            "groups": [],
+            "skills": [{
+                "id": "bad-skill",
+                "directory": bad,
+                "name": "corrupt-skill",
+                "description": "",
+                "groupIds": [],
+                "sortOrder": 0,
+                "createdAt": 1,
+                "updatedAt": 1
+            }]
+        });
+        let mut lib_data: SkillLibrary = serde_json::from_value(corrupt_json).unwrap();
+        f.lib.write_plain_json(super::store::FILE_SKILLS, &lib_data).unwrap();
+        lib_data.skills.clear();
+        git::auto_commit(&f.lib, &format!("fixture corrupt index {bad}")).unwrap();
+        assert!(!git::dirty(&f.lib).unwrap());
+
+        let head_before = git_out(f.lib.root(), &["rev-parse", "HEAD"]);
+        let index_before = fs::read(f.lib.root().join(super::store::FILE_SKILLS)).unwrap();
+        let skills_dir_before = fs::read_dir(f.lib.root().join("skills")).unwrap().count();
+
+        assert!(ops::skill_delete(&f.lib, "bad-skill").is_err(), "delete {bad:?}");
+        assert!(
+            ops::skill_update(&f.lib, "bad-skill", None, None, None, Some("fresh-renamed".into()))
+                .is_err(),
+            "rename {bad:?}"
+        );
+        assert!(
+            ops::skill_update_with_body(
+                &f.lib,
+                "bad-skill",
+                Some("corrupt-renamed".into()),
+                None,
+                None,
+                None,
+                Some("hacked body".into()),
+            )
+            .is_err(),
+            "update {bad:?}"
+        );
+        assert!(f.lib.remove_skill_dir(bad).is_err());
+        assert!(f.lib.rename_skill_dir(bad, "fresh-direct").is_err());
+        assert!(f.lib.rename_skill_dir("from-bad", bad).is_err());
+        assert!(ops::skill_dir_path(&f.lib, "bad-skill").is_err());
+
+        assert_eq!(
+            fs::read(in_lib_sentinel_dir.join("sub/KEEP.bin")).unwrap(),
+            sentinel_payload,
+            "in-lib sentinel modified for {bad:?}"
+        );
+        assert_eq!(
+            fs::read(out_lib_sentinel_dir.join("KEEP.bin")).unwrap(),
+            sentinel_payload,
+            "outside sentinel modified for {bad:?}"
+        );
+        assert!(
+            !f.lib.root().join("skills/fresh-renamed").exists()
+                && !f.lib.root().join("skills/fresh-direct").exists(),
+            "target dir must not be created for {bad:?}"
+        );
+        assert_eq!(
+            fs::read(f.lib.root().join(super::store::FILE_SKILLS)).unwrap(),
+            index_before,
+            "corrupt index file rewritten for {bad:?}"
+        );
+        assert_eq!(
+            fs::read_dir(f.lib.root().join("skills")).unwrap().count(),
+            skills_dir_before
+        );
+        assert_eq!(git_out(f.lib.root(), &["rev-parse", "HEAD"]), head_before);
+        assert!(!git::dirty(&f.lib).unwrap(), "worktree dirty after {bad:?}");
+    }
+
+    // 正常目录重命名与删除不回归。
+    let restored: SkillLibrary = serde_json::from_value(serde_json::json!({
+        "groups": [],
+        "skills": [{
+            "id": normal.id,
+            "directory": normal.directory,
+            "name": normal.name,
+            "description": "",
+            "groupIds": [],
+            "sortOrder": 0,
+            "createdAt": 1,
+            "updatedAt": 1
+        }]
+    }))
+    .unwrap();
+    f.lib.write_plain_json(super::store::FILE_SKILLS, &restored).unwrap();
+    let head_before = git_out(f.lib.root(), &["rev-parse", "HEAD"]);
+    let renamed = ops::skill_update(
+        &f.lib,
+        &normal.id,
+        None,
+        None,
+        None,
+        Some("alpha-renamed".into()),
+    )
+    .unwrap();
+    assert_eq!(renamed.directory, "alpha-renamed");
+    assert!(!f.lib.root().join("skills").join(&normal.directory).exists());
+    assert!(f.lib.root().join("skills/alpha-renamed/SKILL.md").is_file());
+    assert_ne!(git_out(f.lib.root(), &["rev-parse", "HEAD"]), head_before);
+    ops::skill_delete(&f.lib, &normal.id).unwrap();
+    assert!(!f.lib.root().join("skills/alpha-renamed").exists());
+    assert!(!git::dirty(&f.lib).unwrap());
+}
+
+#[test]
+fn mcp_create_register_failure_rolls_back_index_git_and_keeps_existing() {
+    let t = temp_lib("mcp-tx-rollback");
+    ops::mcp_create(&t.lib, &stdio_def("existing-mcp")).unwrap();
+
+    let head_before = git_out(&t.root, &["rev-parse", "HEAD"]);
+    let mcp_json_before = fs::read(t.root.join("mcp.json")).unwrap();
+
+    let mut new_def = stdio_def("brand-new-mcp");
+    new_def.command = Some("node".into());
+    let result = ops::mcp_create_with(&t.lib, &new_def, |_| {
+        Err(super::errors::RlError::coded(codes::DIRECTORY_CONFLICT, "simulated manifest failure"))
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(t.root.join("mcp.json")).unwrap(), mcp_json_before);
+    assert_eq!(git_out(&t.root, &["rev-parse", "HEAD"]), head_before);
+    assert!(git_out(&t.root, &["diff", "--cached", "--name-only"]).trim().is_empty());
+    assert!(!git::dirty(&t.lib).unwrap());
+
+    // 正常创建仍然成功并产生快照提交。
+    let created = ops::mcp_create_with(&t.lib, &new_def, |_| Ok(())).unwrap();
+    assert_eq!(created.name, "brand-new-mcp");
+    assert_ne!(git_out(&t.root, &["rev-parse", "HEAD"]), head_before);
+    assert!(!git::dirty(&t.lib).unwrap());
+    let list: Vec<super::models::McpServer> = t.lib.read_mcp_json().unwrap();
+    assert_eq!(list.len(), 2);
+}

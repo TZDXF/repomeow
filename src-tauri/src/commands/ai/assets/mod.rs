@@ -13,7 +13,7 @@ use crate::commands::usage::count_o200k_tokens;
 use crate::error::{AppError, AppResult, ErrorCode};
 
 mod deployment;
-mod deployment_io;
+pub(super) mod deployment_io;
 mod deployment_mcp;
 mod global;
 mod mcp_formats;

@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::Serialize;
 use tauri::AppHandle;
 
+use super::super::assets::deployment_io::{atomic_write, safe_path, SkillTree};
 use super::errors::{codes, RlError, RlResult};
 use super::models::{LibraryMeta, LibraryState, McpServer, SkillLibrary};
 
@@ -98,7 +99,16 @@ impl Library {
 
     /// 建目录并播种默认文件(library.json / skills.json / mcp.json / skills/)
     pub fn ensure(&self) -> RlResult<()> {
-        fs::create_dir_all(&self.root)?;
+        for rel in [
+            DIR_SKILLS,
+            FILE_LIBRARY,
+            FILE_SKILLS,
+            FILE_MCP,
+            ".git",
+            ".gitignore",
+        ] {
+            safe_path(&self.root, rel)?;
+        }
         fs::create_dir_all(self.root.join(DIR_SKILLS))?;
         if !self.root.join(FILE_LIBRARY).exists() {
             self.write_meta(&LibraryMeta::default())?;
@@ -124,7 +134,7 @@ impl Library {
         let mut text =
             serde_json::to_string_pretty(meta).map_err(|e| RlError::corrupt(FILE_LIBRARY, e))?;
         text.push('\n');
-        self.atomic_write(&self.root.join(FILE_LIBRARY), text.as_bytes())
+        atomic_write(&safe_path(&self.root, FILE_LIBRARY)?, text.as_bytes())
     }
 
     // ── 同步状态(仓库外,不入 git)──────────────────────────────────────
@@ -163,7 +173,7 @@ impl Library {
         let mut text =
             serde_json::to_string_pretty(&state).map_err(|e| RlError::corrupt("state.json", e))?;
         text.push('\n');
-        self.atomic_write(&self.state_path(), text.as_bytes())
+        atomic_write(&self.state_path(), text.as_bytes())
     }
 
     // ── JSON──────────────────────
@@ -177,7 +187,7 @@ impl Library {
     pub fn write_plain_json<T: Serialize>(&self, rel: &str, value: &T) -> RlResult<()> {
         let mut text = serde_json::to_string_pretty(value).map_err(|e| RlError::corrupt(rel, e))?;
         text.push('\n');
-        self.atomic_write(&self.root.join(rel), text.as_bytes())
+        atomic_write(&safe_path(&self.root, rel)?, text.as_bytes())
     }
 
     /// 读取本地 MCP 定义。
@@ -200,11 +210,10 @@ impl Library {
                 directory.to_string(),
             ));
         }
-        Ok(self
-            .root
-            .join(DIR_SKILLS)
-            .join(directory)
-            .join(SKILL_BODY_FILE))
+        safe_path(
+            &self.root,
+            &format!("{DIR_SKILLS}/{directory}/{SKILL_BODY_FILE}"),
+        )
     }
 
     pub fn read_body(&self, directory: &str) -> RlResult<Vec<u8>> {
@@ -219,7 +228,70 @@ impl Library {
 
     pub fn write_body(&self, directory: &str, content: &str) -> RlResult<()> {
         let path = self.body_path(directory)?;
-        self.atomic_write(&path, content.as_bytes())
+        atomic_write(&path, content.as_bytes())
+    }
+
+    /// 技能目录根(skills/<directory>):严格校验单层安全目录名并拒绝符号链接父链/越界。
+    /// 所有删除、重命名、迁移与替换库目录的入口都必须经此解析,禁止直接 join 索引字符串。
+    pub fn skill_dir(&self, directory: &str) -> RlResult<PathBuf> {
+        if !is_safe_directory(directory) {
+            return Err(RlError::coded(
+                codes::DIRECTORY_INVALID,
+                directory.to_string(),
+            ));
+        }
+        safe_path(&self.root, &format!("{DIR_SKILLS}/{directory}"))
+    }
+
+    /// 分配新目录时不能只看索引。目录、空目录和悬空链接均属于占用。
+    pub(super) fn vacant_skill_dir(&self, directory: &str) -> RlResult<PathBuf> {
+        let path = self.skill_dir(directory)?;
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(path),
+            Err(e) => Err(e.into()),
+            Ok(_) => Err(RlError::coded(codes::DIRECTORY_CONFLICT, directory)),
+        }
+    }
+
+    /// 完整预检之后才在同一文件系统暂存；独占创建，杜绝覆盖别名或已存在的对象。
+    pub(super) fn publish_skill(
+        &self,
+        directory: &str,
+        body: &str,
+        tree: &SkillTree,
+    ) -> RlResult<()> {
+        use std::io::Write;
+        let dest = self.vacant_skill_dir(directory)?;
+        safe_path(&self.root, FILE_SKILLS)?;
+        safe_path(&dest, SKILL_BODY_FILE)?;
+        for rel in tree.keys() {
+            safe_path(&dest, rel)?;
+        }
+        let stage = safe_path(
+            &self.root,
+            &format!("{DIR_SKILLS}/.{}", super::ops::new_id("stage")),
+        )?;
+        fs::create_dir(&stage)?;
+        let result = (|| {
+            atomic_write(&safe_path(&stage, SKILL_BODY_FILE)?, body.as_bytes())?;
+            for (rel, file) in tree {
+                if rel == SKILL_BODY_FILE {
+                    continue;
+                }
+                let path = safe_path(&stage, rel)?;
+                fs::create_dir_all(path.parent().expect("skill file has parent"))?;
+                let mut out = fs::File::create_new(&path)?;
+                out.write_all(&file.bytes)?;
+                out.set_permissions(file.permissions.clone())?;
+            }
+            self.vacant_skill_dir(directory)?;
+            fs::rename(&stage, dest)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            remove_dir_tolerating_readonly(&stage)?;
+        }
+        result
     }
 
     /// 市场技能的多文件写入:在 skills/<directory>/ 下按相对路径逐文件原子落盘,
@@ -231,16 +303,12 @@ impl Library {
                 directory.to_string(),
             ));
         }
-        let base = self.root.join(DIR_SKILLS).join(directory);
         for (path, contents) in files {
             if !is_safe_relative_path(path) {
                 return Err(RlError::coded(codes::DIRECTORY_INVALID, path.clone()));
             }
-            let mut target = base.clone();
-            for component in path.split('/') {
-                target = target.join(component);
-            }
-            self.atomic_write(&target, contents.as_bytes())?;
+            let target = safe_path(&self.root, &format!("{DIR_SKILLS}/{directory}/{path}"))?;
+            atomic_write(&target, contents.as_bytes())?;
         }
         Ok(())
     }
@@ -252,34 +320,35 @@ impl Library {
                 directory.to_string(),
             ));
         }
-        let base = self.root.join(DIR_SKILLS).join(directory);
         for (path, contents) in files {
             if !is_safe_relative_path(path) {
                 return Err(RlError::coded(codes::DIRECTORY_INVALID, path.clone()));
             }
-            let mut target = base.clone();
-            for component in path.split('/') {
-                target = target.join(component);
-            }
-            self.atomic_write(&target, contents)?;
+            let target = safe_path(&self.root, &format!("{DIR_SKILLS}/{directory}/{path}"))?;
+            atomic_write(&target, contents)?;
         }
         Ok(())
     }
 
-    /// 技能目录重命名(directory 变化时迁移正文)
+    /// 技能目录重命名(directory 变化时迁移正文):旧/新名均校验为单层安全目录,
+    /// 经 safe_path 解析(拒绝符号链接与越界),且目标必须未被任何已有目录或文件占用。
     pub fn rename_skill_dir(&self, from: &str, to: &str) -> RlResult<()> {
-        let from_path = self.root.join(DIR_SKILLS).join(from);
-        let to_path = self.root.join(DIR_SKILLS).join(to);
+        let from_path = self.skill_dir(from)?;
+        let to_path = self.skill_dir(to)?;
+        if from == to {
+            return Ok(());
+        }
         if !from_path.exists() {
             return Ok(());
         }
+        self.vacant_skill_dir(to)?;
         fs::create_dir_all(to_path.parent().expect("skills 目录恒有父级"))?;
         fs::rename(&from_path, &to_path)?;
         Ok(())
     }
 
     pub fn remove_skill_dir(&self, directory: &str) -> RlResult<()> {
-        let dir = self.root.join(DIR_SKILLS).join(directory);
+        let dir = self.skill_dir(directory)?;
         remove_dir_tolerating_readonly(&dir)
     }
 
@@ -307,52 +376,17 @@ impl Library {
         fs::create_dir_all(&self.root)?;
         Ok(())
     }
-
-    // ── 原子写(backup/ReplaceFile 语义)───────────────────────────────
-
-    fn atomic_write(&self, target: &Path, bytes: &[u8]) -> RlResult<()> {
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let ext = target
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|e| format!("{e}."))
-            .unwrap_or_default();
-        let tmp = target.with_extension(format!("{ext}repomeow-tmp"));
-        fs::write(&tmp, bytes)?;
-        // Windows 上 fs::rename 对已存在/只读/占用目标会失败(REPLACE_EXISTING 语义不稳):
-        // 先备份旧文件再替换,替换失败回滚旧文件,成功删除备份
-        #[cfg(windows)]
-        {
-            let backup = target.with_extension(format!("{ext}repomeow-bak"));
-            let _ = fs::remove_file(&backup);
-            if target.exists() {
-                if let Err(e) = fs::rename(target, &backup) {
-                    let _ = fs::remove_file(&tmp);
-                    return Err(e.into());
-                }
-            }
-            if let Err(e) = fs::rename(&tmp, target) {
-                let _ = fs::rename(&backup, target);
-                return Err(e.into());
-            }
-            let _ = fs::remove_file(&backup);
-            Ok(())
-        }
-        #[cfg(not(windows))]
-        {
-            fs::rename(&tmp, target).map_err(Into::into)
-        }
-    }
 }
 
 #[cfg(windows)]
 fn clear_readonly_recursive(root: &Path) {
     fn visit(path: &Path) {
-        let Ok(meta) = fs::metadata(path) else {
+        let Ok(meta) = fs::symlink_metadata(path) else {
             return;
         };
+        if super::super::assets::deployment_io::is_link(&meta) {
+            return;
+        }
         if meta.is_dir() {
             if let Ok(entries) = fs::read_dir(path) {
                 for entry in entries.flatten() {

@@ -19,7 +19,7 @@ use super::frontmatter as fm;
 use super::git;
 use super::models::{Skill, SkillImportOutcome, SkillImportSkip, SkillLibrary};
 use super::ops::{new_id, pick_skill_directory};
-use super::store::{remove_dir_tolerating_readonly, Library, DIR_SKILLS, FILE_SKILLS};
+use super::store::{remove_dir_tolerating_readonly, Library, FILE_SKILLS};
 use crate::commands::git::git_command;
 use crate::error::{AppError, ErrorCode};
 use crate::time_util::{now_ts, now_ts_nanos};
@@ -128,7 +128,7 @@ fn import_from_roots(lib: &Library, roots: &[PathBuf]) -> RlResult<SkillImportOu
         let id = new_id("sk");
         let directory = pick_skill_directory(&name, &taken);
         taken.insert(directory.clone());
-        copy_dir_recursive(root, &lib.root().join(DIR_SKILLS).join(&directory))?;
+        copy_dir_recursive(root, &lib.vacant_skill_dir(&directory)?)?;
         let ts = now_ts();
         let skill = Skill {
             id: id.clone(),

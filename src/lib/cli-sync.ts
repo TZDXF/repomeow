@@ -1,6 +1,8 @@
 import { onScopeDispose, reactive, watch } from "vue";
 
 export type CliRevisions = Record<string, string>;
+/** 会改变项目目录扫描资产(package scripts / compose 等)的 CLI 域;Hook 与自定义命令只写 DB。 */
+export const PROJECT_ASSET_CHANGED_DOMAINS = ["file"];
 const revisions = reactive<CliRevisions>({});
 
 export function applyCliRevisions(next: CliRevisions) {

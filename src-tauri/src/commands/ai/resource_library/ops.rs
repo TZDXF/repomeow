@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use crate::commands::open;
 use crate::time_util::now_ts;
 
+use super::super::assets::deployment_io::{atomic_write, read_tree, safe_path, SkillTree};
 use super::errors::{codes, RlError, RlResult};
 use super::frontmatter as fm;
 use super::git;
@@ -20,7 +21,7 @@ use super::models::{
     McpImportSkip, McpServer, McpServerInput, Skill, SkillBody, SkillGroup, SkillLibrary,
     TRANSPORTS,
 };
-use super::store::{is_safe_directory, Library, DIR_SKILLS, FILE_SKILLS};
+use super::store::{is_safe_directory, Library, FILE_SKILLS};
 
 pub(super) fn new_id(prefix: &str) -> String {
     let mut buf = [0u8; 8];
@@ -368,6 +369,57 @@ pub(super) fn skill_create(
     group_ids: Vec<String>,
     body: Option<String>,
 ) -> RlResult<Skill> {
+    create_with_files(
+        lib,
+        name,
+        description,
+        group_ids,
+        body.as_deref(),
+        &SkillTree::new(),
+        |_| Ok(()),
+    )
+}
+
+/// 项目与全局认领共用。即使同名也先检查全部附件和库副本，不能把旧版留下的残缺副本当作成功。
+pub(in crate::commands::ai) fn import_skill(
+    lib: &Library,
+    name: &str,
+    description: Option<String>,
+    body: &str,
+    tree: &SkillTree,
+    register: impl FnOnce(&Skill) -> RlResult<()>,
+) -> RlResult<(Skill, bool)> {
+    lib.ensure()?;
+    let data: SkillLibrary = lib.read_plain_json(FILE_SKILLS)?;
+    if let Some(skill) = data.skills.into_iter().find(|s| s.name == name.trim()) {
+        let body_path = lib.body_path(&skill.directory)?;
+        let dir = body_path.parent().expect("skill body has parent");
+        for rel in tree.keys() {
+            safe_path(dir, rel)?;
+        }
+        let existing = read_tree(dir)?;
+        if let Some(missing) = tree.keys().find(|rel| !existing.contains_key(*rel)) {
+            return Err(RlError::coded(
+                codes::GLOBAL_IMPORT_CONFLICT,
+                format!("{name}/{missing}"),
+            ));
+        }
+        register(&skill)?;
+        return Ok((skill, true));
+    }
+    create_with_files(lib, name, description, vec![], Some(body), tree, register)
+        .map(|skill| (skill, false))
+}
+
+fn create_with_files(
+    lib: &Library,
+    name: &str,
+    description: Option<String>,
+    group_ids: Vec<String>,
+    body: Option<&str>,
+    tree: &SkillTree,
+    register: impl FnOnce(&Skill) -> RlResult<()>,
+) -> RlResult<Skill> {
     lib.ensure()?;
     let name = name.trim();
     if name.is_empty() {
@@ -401,20 +453,30 @@ pub(super) fn skill_create(
     };
     // SKILL.md frontmatter 为 name/description 事实源:
     // 无正文时生成最小 frontmatter;有正文但无 frontmatter 时前置;自带则原样保留
-    match body {
-        Some(body) if !fm::starts_with_frontmatter(&body) => {
-            let content = format!("{}{}", fm::build(&skill.name, &skill.description), body);
-            lib.write_body(&skill.directory, &content)?;
-        }
-        Some(body) => lib.write_body(&skill.directory, &body)?,
-        None => {
-            let content = fm::build(&skill.name, &skill.description);
-            lib.write_body(&skill.directory, &content)?;
-        }
-    }
+    let body = body.unwrap_or_default();
+    let content;
+    let body = if fm::starts_with_frontmatter(body) {
+        body
+    } else {
+        content = format!("{}{}", fm::build(&skill.name, &skill.description), body);
+        &content
+    };
+    let index = safe_path(lib.root(), FILE_SKILLS)?;
+    let original = fs::read(&index)?;
+    lib.publish_skill(&skill.directory, body, tree)?;
     data.skills.push(skill.clone());
-    lib.write_plain_json(FILE_SKILLS, &data)?;
-    git::auto_commit(lib, &format!("新增技能:{name}"))?;
+    if let Err(error) = lib.write_plain_json(FILE_SKILLS, &data) {
+        lib.remove_skill_dir(&skill.directory)?;
+        return Err(error);
+    }
+    if let Err(error) =
+        register(&skill).and_then(|()| git::auto_commit(lib, &format!("新增技能:{name}")))
+    {
+        atomic_write(&index, &original)?;
+        lib.remove_skill_dir(&skill.directory)?;
+        git::unstage_all(lib)?;
+        return Err(error);
+    }
     Ok(skill)
 }
 
@@ -473,6 +535,7 @@ pub(super) fn skill_import_marketplace(
         .iter()
         .map(|file| (file.path.clone(), file.contents.clone()))
         .collect();
+    lib.vacant_skill_dir(&skill.directory)?;
     lib.write_skill_files(&skill.directory, &files)?;
     lib.write_skill_bytes(&skill.directory, &download.binary_files)?;
     data.skills.push(skill.clone());
@@ -733,7 +796,7 @@ pub(super) fn skill_dir_path(lib: &Library, id: &str) -> RlResult<PathBuf> {
         .iter()
         .find(|s| s.id == id)
         .ok_or_else(|| RlError::coded(codes::SKILL_NOT_FOUND, id.to_string()))?;
-    Ok(lib.root().join(DIR_SKILLS).join(&skill.directory))
+    lib.skill_dir(&skill.directory)
 }
 
 /// 在系统文件管理器中打开技能目录
@@ -813,6 +876,16 @@ fn server_from_input(def: McpServerInput, ts: i64) -> McpServer {
 }
 
 pub(super) fn mcp_create(lib: &Library, def: &McpServerInput) -> RlResult<McpServer> {
+    mcp_create_with(lib, def, |_| Ok(()))
+}
+
+/// 新建 MCP 的事务式入库:先写 mcp.json 但不提交,调用方在 `register` 回调里完成清单登记,
+/// 全部成功后才落 git 快照。任一环节失败时恢复原 mcp.json、清理暂存区,不触碰既有条目。
+pub(super) fn mcp_create_with(
+    lib: &Library,
+    def: &McpServerInput,
+    register: impl FnOnce(&McpServer) -> RlResult<()>,
+) -> RlResult<McpServer> {
     lib.ensure()?;
     let def = validate_mcp(def)?;
     let mut list: Vec<McpServer> = lib.read_mcp_json()?;
@@ -820,9 +893,17 @@ pub(super) fn mcp_create(lib: &Library, def: &McpServerInput) -> RlResult<McpSer
         return Err(RlError::coded(codes::MCP_NAME_CONFLICT, def.name.clone()));
     }
     let server = server_from_input(def, now_ts());
+    let index = safe_path(lib.root(), super::store::FILE_MCP)?;
+    let original = fs::read(&index)?;
     list.push(server.clone());
     lib.write_mcp_json(&list)?;
-    git::auto_commit(lib, &format!("新增 MCP:{}", server.name))?;
+    if let Err(error) =
+        register(&server).and_then(|()| git::auto_commit(lib, &format!("新增 MCP:{}", server.name)))
+    {
+        atomic_write(&index, &original)?;
+        git::unstage_all(lib)?;
+        return Err(error);
+    }
     Ok(server)
 }
 

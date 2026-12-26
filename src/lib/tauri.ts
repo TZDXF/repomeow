@@ -67,6 +67,9 @@ const GENERIC_DETAIL_CODES = new Set([
   // SQLite 层错误:文案只有一句「数据库错误」,message 里的 `no such column: options`
   // 之类原始错误才是排障关键(通知渠道加载失败即由此定位)
   "db_error",
+  // IO 与配置冲突:原文案只有笼统描述甚至空 {context} 占位符,具体路径/原因在 message 中
+  "io_error",
+  "project_ai_conflict",
   // GitHub CLI:i18n 文案只有「gh 调用失败 / 返回内容无法解析」,
   // message 里带退出码与 stderr 尾部(账号仓库列表加载失败时尤其需要)
   "gh_cli_command_failed",
@@ -100,7 +103,15 @@ function translateCommandError(error: unknown): string {
       message = typeof serialized.message === "string" ? serialized.message : "",
       code = typeof serialized.code === "string" ? serialized.code : "";
     if (code && i18n.global.te(`errors.${code}`)) {
-      const base = i18n.global.t(`errors.${code}`);
+      // t(key) 不带参数时 vue-i18n 会把 {context} 预编译为空串;tm 取原始模板以保留占位符。
+      const raw = i18n.global.tm(`errors.${code}`);
+      const base = typeof raw === "string" ? raw : i18n.global.t(`errors.${code}`);
+      // error.rs 约定 {context}/{path} 占位符由后端 message 自动回填,避免只显示空冒号或 {context} 字面量
+      if (/\{(?:context|path)\}/.test(base)) {
+        return message
+          ? base.replace(/\{(?:context|path)\}/g, message)
+          : base.replace(/[:：]\s*\{(?:context|path)\}/g, "");
+      }
       // 通用兜底码:i18n 文案过笼统,需把后端携带的原始细节一并展示才有诊断价值
       return GENERIC_DETAIL_CODES.has(code) && message ? `${base}\n${message}` : base;
     }
