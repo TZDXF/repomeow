@@ -83,6 +83,17 @@ export function macosLeadInsetPx(zoomPercent: number): number {
 }
 
 /**
+ * 代码心跳独立浮窗在 macOS 悬浮工具栏左侧的安全内边距(CSS px):
+ * 交通灯右边缘 76pt 之外再留 8pt 呼吸间隙,即 100% 时 84px;低倍率缩放按倍率反算,
+ * 保证 50% 等档位下屏幕上的实际留白仍 ≥ 84pt,模式切换组不会压到交通灯。
+ */
+export const MACOS_CODE_PULSE_TRAFFIC_LIGHT_GAP_PT = 8;
+export function macosCodePulseLeadInsetPx(zoomPercent: number): number {
+  const minInsetPt = MACOS_TRAFFIC_LIGHT_RIGHT_EDGE_PT + MACOS_CODE_PULSE_TRAFFIC_LIGHT_GAP_PT;
+  return Math.max(minInsetPt, Math.ceil(minInsetPt / safeFactor(zoomPercent)));
+}
+
+/**
  * macOS 标题栏在屏幕上的实际高度(pt):`--titlebar-height` 的 CSS px × 缩放倍率。
  * 后端 `sync_macos_traffic_lights` 用它设置交通灯容器高度并把按钮垂直居中。
  */

@@ -75,7 +75,27 @@ describe("CodePulseCard standalone overlay", () => {
     expect(handle).toContain("-translate-y-1/2");
     expect(handle).toContain("pointer-events-none");
     expect(handle).toContain('aria-hidden="true"');
+    expect(handle).toContain("code-pulse-drag-handle");
     expect(topbar).not.toContain("flex-1");
     expect(topbar.indexOf(handle)).toBeGreaterThan(topbar.indexOf("</header>"));
+
+    // 悬浮栏浮现时小白条隐藏,避免盖在居中的模式组/按钮上;水平居中类名不变
+    const handleHideRule = `${
+      styleCss.match(/\.code-pulse-topbar:hover \.code-pulse-drag-handle,[\s\S]*?\{[^}]*\}/)?.[0]
+    }`;
+    expect(handleHideRule).toContain("opacity: 0");
+    expect(handleHideRule).toContain('[data-pointer="touch"] .code-pulse-drag-handle');
+  });
+
+  it("macOS 悬浮工具栏按缩放倍率让出交通灯安全区,原生圆角半径与系统窗口对齐", () => {
+    expect(cardSource).toContain("isMacOS()");
+    expect(toolbar).toContain("macosCodePulseLeadInsetPx(settings.uiZoomPercent)");
+    expect(toolbar).toContain("paddingLeft:");
+    // 右侧关闭/置顶按钮不受左侧交通灯影响,继续保持右侧布局
+    expect(toolbar).toContain("justify-between");
+    expect(toolbar).toContain('@click="getCurrentWindow().close()"');
+    expect(styleCss).toMatch(
+      /\.code-pulse-macos \.code-pulse-shell\s*\{\s*--code-pulse-window-radius:\s*10px;\s*\}/,
+    );
   });
 });

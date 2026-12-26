@@ -6,6 +6,14 @@ use tauri::AppHandle;
 use crate::error::AppResult;
 use crate::tray;
 
+/// macOS 原生交通灯的初始位置(逻辑 pt),主窗口配置与代码心跳独立浮窗共用。
+/// `useUiZoom` 启动与窗口尺寸变化时会经 `sync_macos_traffic_lights` 按 36pt 顶栏居中重挂,
+/// 动态创建的浮窗不在 `app.windows` 配置里,`config_start_x` 也回落到同一个横向起点。
+#[cfg(target_os = "macos")]
+pub(crate) const MACOS_TRAFFIC_LIGHT_START_X_PT: f64 = 16.0;
+#[cfg(target_os = "macos")]
+pub(crate) const MACOS_TRAFFIC_LIGHT_INITIAL_Y_PT: f64 = 20.0;
+
 /// 显示主窗口并聚焦;带 project_id 时前端跳转到该项目详情页。
 #[tauri::command]
 pub fn show_main_window(app: AppHandle, project_id: Option<i64>) -> AppResult<()> {
@@ -74,6 +82,7 @@ pub fn prepare_webview(webview: &tauri::Webview<tauri::Wry>) {
 
 #[cfg(target_os = "macos")]
 mod macos_traffic_lights {
+    use super::MACOS_TRAFFIC_LIGHT_START_X_PT;
     use objc2::rc::Retained;
     use objc2_app_kit::{NSWindow, NSWindowButton};
     use tauri::{Manager, WebviewWindow};
@@ -112,7 +121,7 @@ mod macos_traffic_lights {
             .iter()
             .find(|config| config.label == window.label())
             .and_then(|config| config.traffic_light_position.as_ref())
-            .map_or(16.0, |position| position.x)
+            .map_or(MACOS_TRAFFIC_LIGHT_START_X_PT, |position| position.x)
             .max(0.0)
     }
 

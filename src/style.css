@@ -808,3 +808,21 @@ body.code-pulse-window {
   pointer-events: auto;
   opacity: 1;
 }
+
+/* macOS 使用 Overlay 原生窗口装饰，系统窗口自带圆角与阴影；
+   外壳圆角向原生窗口角半径靠拢，避免外壳比原生窗口更圆而露出透明缝隙。 */
+.code-pulse-macos .code-pulse-shell {
+  --code-pulse-window-radius: 10px;
+}
+
+/* 小白条保持水平居中；悬浮操作栏浮现时收起小白条，避免压在居中的模式组/按钮下方。
+   平时(未 hover)小白条仍在顶部中央充当拖拽提示。 */
+.code-pulse-drag-handle {
+  transition: opacity 150ms;
+}
+
+.code-pulse-topbar:hover .code-pulse-drag-handle,
+.code-pulse-topbar:focus-within .code-pulse-drag-handle,
+[data-pointer="touch"] .code-pulse-drag-handle {
+  opacity: 0;
+}

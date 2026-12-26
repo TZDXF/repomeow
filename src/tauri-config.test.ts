@@ -81,6 +81,7 @@ const WINDOW_DECORATION_KEYS: readonly string[] = [
   "titleBarStyle",
   "hiddenTitle",
   "trafficLightPosition",
+  "shadow",
 ];
 
 const readWindows = (relativePath: string): WindowConfig[] =>
@@ -133,11 +134,40 @@ describe("平台覆盖配置与主配置的窗口一致性", () => {
   });
 
   it("macOS 覆盖文件必须保留原生装饰并覆盖装饰相关键", () => {
+    // 基础配置保持 decorations:false 给 Windows/Linux 自绘标题栏用,不得在主配置全局开启原生标题栏
+    expect(mainWindows[0].decorations).toBe(false);
     const macOSWindow = macOSWindows[0];
     expect(macOSWindow.decorations).toBe(true);
     expect(macOSWindow.titleBarStyle).toBe("Overlay");
     expect(macOSWindow.hiddenTitle).toBe(true);
+    expect(macOSWindow.shadow).toBe(true);
     // 前端给交通灯预留的左侧间距由该值推导(见 lib/titlebar.test.ts)
-    expect(macOSWindow.trafficLightPosition).toBeTypeOf("object");
+    expect(macOSWindow.trafficLightPosition).toEqual({ x: 16, y: 20 });
+  });
+});
+
+describe("代码心跳独立浮窗的平台窗口装饰", () => {
+  const source = readFileSync(
+    fileURLToPath(new URL("../src-tauri/src/commands/code_pulse.rs", import.meta.url)),
+    "utf8",
+  );
+  const builderBlock = source.slice(
+    source.indexOf("pub async fn open_code_pulse_window"),
+    source.indexOf("configure_code_pulse_window_corners(&window);"),
+  );
+
+  it("macOS 分支使用 Overlay + hiddenTitle + 原生交通灯,非 macOS 分支维持无边框", () => {
+    const macBlock = builderBlock.slice(
+      builderBlock.indexOf('#[cfg(target_os = "macos")]'),
+      builderBlock.indexOf('#[cfg(not(target_os = "macos"))]'),
+    );
+    const nonMacBlock = builderBlock.slice(
+      builderBlock.indexOf('#[cfg(not(target_os = "macos"))]'),
+    );
+    expect(macBlock).toContain(".decorations(true)");
+    expect(macBlock).toContain(".title_bar_style(tauri::TitleBarStyle::Overlay)");
+    expect(macBlock).toContain(".hidden_title(true)");
+    expect(macBlock).toContain(".traffic_light_position(");
+    expect(nonMacBlock).toContain(".decorations(false)");
   });
 });

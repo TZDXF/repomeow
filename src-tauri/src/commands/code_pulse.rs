@@ -1269,7 +1269,7 @@ pub fn unsubscribe_code_pulse(project_id: i64, subscriber: String) -> AppResult<
     Ok(())
 }
 
-/// 打开（或聚焦已有的）无边框代码心跳悬浮窗。
+/// 打开（或聚焦已有的）代码心跳悬浮窗（macOS 为 Overlay 原生装饰，其余平台无边框）。
 ///
 /// 必须是 async 命令:同步命令在主线程 WebView2 IPC 回调内同步 build(),
 /// 会与控制器初始化内部的消息泵冲突,导致 Chrome_WidgetWin 子窗口停在 0x0 不可见(白屏)。
@@ -1285,7 +1285,7 @@ pub async fn open_code_pulse_window(app: AppHandle, project_id: i64) -> AppResul
             .map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?;
         return Ok(());
     }
-    let window = WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         &app,
         &label,
         WebviewUrl::App(format!("index.html#/code-pulse/{project_id}").into()),
@@ -1293,15 +1293,31 @@ pub async fn open_code_pulse_window(app: AppHandle, project_id: i64) -> AppResul
     .title(format!("RepoMeow · {} · 代码心跳", project.name))
     .inner_size(520.0, 340.0)
     .min_inner_size(280.0, 180.0)
-    .decorations(false)
     .resizable(true)
-    .maximizable(false)
     .minimizable(true)
     .always_on_top(true)
     .transparent(true)
-    .visible(true)
-    .build()
-    .map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?;
+    .visible(true);
+
+    // macOS 使用 Overlay 原生交通灯 + 隐藏窗口标题,保留系统圆角与阴影;
+    // Windows/Linux 维持透明无边框自绘拖拽顶栏。三者都要 transparent(true),
+    // macOS 下 WKWebView 透明底不会盖住 Overlay 标题栏区域。
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .decorations(true)
+        .maximizable(true)
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true)
+        .traffic_light_position(tauri::LogicalPosition::new(
+            crate::commands::window::MACOS_TRAFFIC_LIGHT_START_X_PT,
+            crate::commands::window::MACOS_TRAFFIC_LIGHT_INITIAL_Y_PT,
+        ));
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.decorations(false).maximizable(false);
+
+    let window = builder
+        .build()
+        .map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?;
 
     configure_code_pulse_window_corners(&window);
 

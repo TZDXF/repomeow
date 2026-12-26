@@ -27,7 +27,10 @@ import {
   toCandlestickValues,
 } from "@/lib/code-pulse";
 import { formatTimeWithSeconds } from "@/lib/format";
+import { isMacOS } from "@/lib/platform";
+import { macosCodePulseLeadInsetPx } from "@/lib/titlebar";
 import { cmd, onListen } from "@/lib/tauri";
+import { useSettingsStore } from "@/stores/settings";
 import type {
   CodePulseMarker,
   CodePulseMarkerKind,
@@ -50,6 +53,8 @@ const props = withDefaults(
   ),
   { t } = useI18n(),
   { themeStamp } = useChartTheme(),
+  settings = useSettingsStore(),
+  macOS = isMacOS(),
   UP_COLOR = "#10b981",
   DOWN_COLOR = "#f43f5e",
   LINE_COLOR = "#6366f1",
@@ -620,6 +625,11 @@ onBeforeUnmount(() => {
     >
       <header
         class="code-pulse-toolbar pointer-events-none flex h-9 items-center justify-between gap-2 bg-gradient-to-b from-background/95 via-background/85 to-background/70 px-3 opacity-0 backdrop-blur-md transition-opacity duration-150"
+        :style="
+          macOS
+            ? { paddingLeft: `${macosCodePulseLeadInsetPx(settings.uiZoomPercent)}px` }
+            : undefined
+        "
       >
         <div
           data-tauri-drag-region="false"
@@ -675,7 +685,7 @@ onBeforeUnmount(() => {
         </div>
       </header>
       <span
-        class="pointer-events-none absolute left-1/2 top-1/2 h-1 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full bg-muted-foreground/40"
+        class="code-pulse-drag-handle pointer-events-none absolute left-1/2 top-1/2 h-1 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full bg-muted-foreground/40"
         aria-hidden="true"
       />
     </div>
