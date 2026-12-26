@@ -1,3 +1,4 @@
+import { init as initECharts } from "echarts";
 import { describe, expect, it } from "vitest";
 import type { CodePulseCandle, CodePulseMarker, CodePulseSeries } from "@/types";
 import {
@@ -6,12 +7,14 @@ import {
   MARKER_COLORS,
   UP_COLOR,
   WINDOW_SPAN_PRESETS_MS,
+  aggregateCandlesToBuckets,
   applyPanToViewport,
   applySpanPreset,
   buildCodePulseOption,
   buildMarkerClusters,
   buildMarkerPointsFromClusters,
   createInitialViewport,
+  displayBucketSizeMs,
   earliestPulseTimestamp,
   filterActiveWorktrees,
   latestPulseTimestamp,
@@ -25,7 +28,7 @@ import {
 
 const MIN = 60_000,
   HOUR = 60 * MIN,
-  T0 = 1_700_000_000_000;
+  T0 = Math.floor(1_700_000_000_000 / MIN) * MIN;
 
 const candle: CodePulseCandle = {
   timestampMs: T0,
@@ -179,14 +182,14 @@ describe("code pulse helpers", () => {
     expect(types.filter((t: string) => t === "line")).toHaveLength(0);
     const candleSeries = option.series.find((s: { type: string }) => s.type === "candlestick") as {
       data: number[][];
-      barWidth: number;
+      barWidth?: number;
       barMaxWidth: number;
       itemStyle: Record<string, unknown>;
     };
     expect(candleSeries.data[0]).toEqual([T0, 0, 0, -4, 18]);
     expect(candleSeries.data[1]).toEqual([T0 + MIN, 0, 18, 4, 22]);
-    expect(candleSeries.barMaxWidth).toBeLessThanOrEqual(20);
-    expect(candleSeries.barWidth).toBeGreaterThanOrEqual(4);
+    expect(candleSeries.barMaxWidth).toBe(14);
+    expect(candleSeries.barWidth).toBeUndefined();
     expect(candleSeries.itemStyle).toMatchObject({
       color: theme.surface,
       color0: DOWN_COLOR,
@@ -434,5 +437,194 @@ describe("code pulse helpers", () => {
 
     expect(latestPulseTimestamp([activeChurn], [], T0)).toBe(T0 + 10 * MIN);
     expect(earliestPulseTimestamp([activeChurn], [], T0)).toBe(T0);
+  });
+
+  it("aggregates raw candles into aligned uniform OHLC buckets per span preset", () => {
+    expect(displayBucketSizeMs(15 * MIN)).toBe(MIN);
+    expect(displayBucketSizeMs(DEFAULT_WINDOW_SPAN_MS)).toBe(MIN);
+    expect(displayBucketSizeMs(HOUR)).toBe(2 * MIN);
+    expect(displayBucketSizeMs(3 * HOUR)).toBe(5 * MIN);
+
+    const raw: CodePulseCandle[] = [
+      { timestampMs: T0 + 3_000, open: 100, close: 106, low: 98, high: 110, added: 8, removed: 2 },
+      {
+        timestampMs: T0 + 40_000,
+        open: 106,
+        close: 104,
+        low: 101,
+        high: 108,
+        added: 3,
+        removed: 5,
+      },
+      {
+        timestampMs: T0 + 61_000,
+        open: 104,
+        close: 112,
+        low: 104,
+        high: 114,
+        added: 9,
+        removed: 1,
+      },
+    ];
+    const merged1m = aggregateCandlesToBuckets(raw, MIN);
+    expect(merged1m).toEqual([
+      { timestampMs: T0, open: 100, close: 104, low: 98, high: 110, added: 11, removed: 7 },
+      { timestampMs: T0 + MIN, open: 104, close: 112, low: 104, high: 114, added: 9, removed: 1 },
+    ]);
+
+    // 模拟持续 2 小时高频编码（每分钟多根事件合并为 1m 基础桶后再按 30m/1h/3h 聚合）。
+    const baseBuckets: CodePulseCandle[] = Array.from({ length: 240 }, (_, i) => ({
+      timestampMs: T0 + i * MIN,
+      open: 1000 + i * 2,
+      close: 1000 + i * 2 + 5,
+      low: 998 + i * 2,
+      high: 1008 + i * 2,
+      added: 12,
+      removed: 7,
+    }));
+    for (const [span, expectedCount, expectedBucketMs] of [
+      [15 * MIN, 15, MIN],
+      [DEFAULT_WINDOW_SPAN_MS, 30, MIN],
+      [HOUR, 30, 2 * MIN],
+      [3 * HOUR, 36, 5 * MIN],
+    ] as const) {
+      const latest = T0 + 240 * MIN,
+        window = resolvePulseWindow(latest, T0, span, null),
+        option = buildCodePulseOption({
+          series: [makeSeries("all", baseBuckets)],
+          markers: [],
+          isSplit: false,
+          isCompact: false,
+          spanMs: span,
+          window,
+          theme,
+          labels,
+          seriesTitle: (s) => s.label,
+          seriesColors: ["#10b981"],
+        }),
+        candleSeries = option.series.find((s: { type: string }) => s.type === "candlestick") as {
+          data: number[][];
+        };
+      const visible = candleSeries.data.filter((d) => d[0] >= window.start && d[0] < window.end);
+      expect(visible.length).toBe(expectedCount);
+      expect(visible.every((d) => d[0] % expectedBucketMs === 0)).toBe(true);
+      for (let i = 1; i < visible.length; i++) {
+        expect(visible[i][0] - visible[i - 1][0]).toBe(expectedBucketMs);
+      }
+    }
+  });
+
+  it("keeps candle bodies strictly narrower than adjacent spacing under ECharts SSR getItemLayout", () => {
+    const baseBuckets: CodePulseCandle[] = Array.from({ length: 240 }, (_, i) => ({
+      timestampMs: T0 + i * MIN,
+      open: 1000 + i,
+      close: 1000 + i + 6,
+      low: 996 + i,
+      high: 1012 + i,
+      added: 20,
+      removed: 14,
+    }));
+    const getRects = (
+      chart: ReturnType<typeof initECharts>,
+      indices: number[],
+    ): { x: number; width: number }[] => {
+      const data = (
+        chart as unknown as {
+          getModel: () => {
+            getSeriesByIndex: (i: number) => {
+              getData: () => { getItemLayout: (idx: number) => unknown };
+            };
+          };
+        }
+      )
+        .getModel()
+        .getSeriesByIndex(0)
+        .getData();
+      return indices.map((i) => {
+        const layout = data.getItemLayout(i) as
+          | { brushRect?: { x: number; width: number } }
+          | undefined;
+        return layout?.brushRect ?? { x: 0, width: 0 };
+      });
+    };
+
+    for (const span of [15 * MIN, DEFAULT_WINDOW_SPAN_MS, HOUR, 3 * HOUR] as const) {
+      const latest = T0 + 240 * MIN,
+        window = resolvePulseWindow(latest, T0, span, null),
+        option = buildCodePulseOption({
+          series: [makeSeries("all", baseBuckets)],
+          markers: [],
+          isSplit: false,
+          isCompact: false,
+          spanMs: span,
+          window,
+          theme,
+          labels,
+          seriesTitle: (s) => s.label,
+          seriesColors: ["#10b981"],
+        }),
+        chart = initECharts(null, undefined, {
+          renderer: "svg",
+          ssr: true,
+          width: 450,
+          height: 220,
+        });
+      try {
+        chart.setOption(option);
+        const candleSeries = option.series.find(
+            (s: { type: string }) => s.type === "candlestick",
+          ) as { data: number[][] },
+          visibleIndices = candleSeries.data
+            .map((d, i) => (d[0] >= window.start && d[0] < window.end ? i : -1))
+            .filter((i) => i >= 0),
+          rects = getRects(chart, visibleIndices),
+          centers = rects.map((r) => r.x + r.width / 2),
+          widths = rects.map((r) => r.width);
+        const gaps = centers.slice(1).map((c, i) => c - centers[i]),
+          minGap = Math.min(...gaps),
+          maxWidth = Math.max(...widths);
+        expect(centers.length).toBeGreaterThanOrEqual(14);
+        for (let i = 0; i < gaps.length; i++) {
+          expect(gaps[i]).toBeGreaterThan(widths[i]);
+        }
+        expect(minGap - maxWidth).toBeGreaterThan(1.5);
+      } finally {
+        chart.dispose();
+      }
+    }
+
+    // 额外校验疏密交错的稀疏桶（部分分钟无活动缺桶）：任何相邻蜡烛仍不得重叠。
+    const sparseBuckets = baseBuckets.filter((_, i) => i % 7 < 3),
+      latest = T0 + 240 * MIN,
+      window = resolvePulseWindow(latest, T0, DEFAULT_WINDOW_SPAN_MS, null),
+      option = buildCodePulseOption({
+        series: [makeSeries("all", sparseBuckets)],
+        markers: [],
+        isSplit: false,
+        isCompact: false,
+        spanMs: DEFAULT_WINDOW_SPAN_MS,
+        window,
+        theme,
+        labels,
+        seriesTitle: (s) => s.label,
+        seriesColors: ["#10b981"],
+      }),
+      chart = initECharts(null, undefined, { renderer: "svg", ssr: true, width: 450, height: 220 });
+    try {
+      chart.setOption(option);
+      const candleSeries = option.series.find(
+          (s: { type: string }) => s.type === "candlestick",
+        ) as { data: number[][] },
+        visibleIdx = candleSeries.data
+          .map((d, i) => (d[0] >= window.start && d[0] < window.end ? i : -1))
+          .filter((i) => i >= 0),
+        rects = getRects(chart, visibleIdx);
+      expect(rects.length).toBeGreaterThan(5);
+      for (let i = 1; i < rects.length; i++) {
+        expect(rects[i].x - (rects[i - 1].x + rects[i - 1].width)).toBeGreaterThan(0);
+      }
+    } finally {
+      chart.dispose();
+    }
   });
 });

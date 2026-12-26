@@ -24,7 +24,9 @@ pub const CODE_PULSE_EVENT: &str = "code-pulse://snapshot";
 
 /// 悬浮窗已存在而被再次打开/聚焦时，定向发给该悬浮窗 label 以恢复监听的事件。
 pub const CODE_PULSE_OPEN_EVENT: &str = "code-pulse://open-window";
-const MAX_CANDLES: usize = 240;
+/// 基础桶周期：1 分钟；360 桶可保留约 6 小时连续活跃历史。
+const BUCKET_PERIOD_MS: i64 = 60_000;
+const MAX_CANDLES: usize = 360;
 const MAX_MARKERS: usize = 160;
 const MAX_REFLOG_SCAN: usize = 500;
 const MAX_REFLOG_MARKERS_PER_SCAN: usize = 50;
@@ -293,7 +295,7 @@ impl TrackedSeries {
             code_files,
             files,
             candles: vec![CodePulseCandle {
-                timestamp_ms: now,
+                timestamp_ms: bucket_start_ms(now),
                 open: total,
                 close: total,
                 low: total,
@@ -313,29 +315,17 @@ impl TrackedSeries {
         self.code_files = scan.code_files;
         self.files.clone_from(&scan.files);
         if added > 0 || removed > 0 {
-            let open = self
-                .candles
-                .last()
-                .map(|c| c.close)
-                .unwrap_or(self.total_lines);
-            self.candles.push(CodePulseCandle {
-                timestamp_ms: now,
-                open,
-                close: self.total_lines,
-                low: open - removed,
-                high: open + added,
-                added,
-                removed,
-            });
+            let bucket_ts = bucket_start_ms(now);
+            push_or_merge_candle(&mut self.candles, bucket_ts, self.total_lines, added, removed);
             trim_candles(&mut self.candles);
         }
         (added, removed)
     }
 
-    /// 自初始蜡烛起累计的净行数变化（只反映代码变动，不受 worktree 集合进出影响）。
+    /// 自初始基线（首桶 open）起累计的净行数变化；首桶原地更新时 close 会变而 open 不变，口径仍准确。
     fn cumulative_net_lines(&self) -> i64 {
         match (self.candles.first(), self.candles.last()) {
-            (Some(first), Some(last)) => last.close - first.close,
+            (Some(first), Some(last)) => last.close - first.open,
             _ => 0,
         }
     }
@@ -367,6 +357,43 @@ fn diff_file_lines(old: &HashMap<String, u64>, new: &HashMap<String, u64>) -> (i
         removed += old_lines.saturating_sub(new_lines) as i64;
     }
     (added, removed)
+}
+
+fn bucket_start_ms(timestamp_ms: i64) -> i64 {
+    timestamp_ms.div_euclid(BUCKET_PERIOD_MS) * BUCKET_PERIOD_MS
+}
+
+/// 固定周期 OHLC 桶：同一桶内原地更新 close/累计增删并扩展高低极值（保留桶内瞬时高低点），跨桶才新建。
+fn push_or_merge_candle(
+    candles: &mut Vec<CodePulseCandle>,
+    bucket_ts: i64,
+    close: i64,
+    added: i64,
+    removed: i64,
+) {
+    if let Some(last) = candles.last_mut() {
+        if last.timestamp_ms == bucket_ts {
+            last.added += added;
+            last.removed += removed;
+            last.close = close;
+            last.high = last.high.max(last.open + last.added).max(last.close);
+            last.low = last.low.min(last.open - last.removed).min(last.close);
+            return;
+        }
+    }
+    let open = candles
+        .last()
+        .map(|c| c.close)
+        .unwrap_or(close);
+    candles.push(CodePulseCandle {
+        timestamp_ms: bucket_ts,
+        open,
+        close,
+        low: (open - removed).min(close),
+        high: (open + added).max(close),
+        added,
+        removed,
+    });
 }
 
 fn trim_candles(candles: &mut Vec<CodePulseCandle>) {
@@ -401,7 +428,10 @@ impl SeriesStore {
     /// 只对前后两次扫描都存在（按规范化 worktree path 匹配）的 worktree 逐目录 diff 求和，
     /// 新建 worktree 以其当前存量建立初始基线、移除的 worktree 直接退出基线，均不计入增删。
     fn apply(&mut self, scans: &[WorktreeScan]) -> (i64, i64) {
-        let now = now_ms();
+        self.apply_at(scans, now_ms())
+    }
+
+    fn apply_at(&mut self, scans: &[WorktreeScan], now: i64) -> (i64, i64) {
         let clean_paths: Vec<String> = scans
             .iter()
             .map(|scan| crate::path_util::clean_str(&scan.info.path))
@@ -422,22 +452,21 @@ impl SeriesStore {
             series.total_lines = total as i64;
             series.code_files = scans.iter().map(|s| s.code_files).sum();
             if added > 0 || removed > 0 {
-                // 汇总蜡烛 close 表达累计净行数口径：open + added - removed，
+                // 汇总蜡烛 close 表达累计净行数口径，按 1 分钟桶原地合并，
                 // 不直接写跨 worktree 的 total_lines 总和，避免集合变化导致跳空。
-                let open = series
+                let prev_close = series
                     .candles
                     .last()
                     .map(|c| c.close)
                     .unwrap_or(series.total_lines);
-                series.candles.push(CodePulseCandle {
-                    timestamp_ms: now,
-                    open,
-                    close: open + added - removed,
-                    low: open - removed,
-                    high: open + added,
+                let bucket_ts = bucket_start_ms(now);
+                push_or_merge_candle(
+                    &mut series.candles,
+                    bucket_ts,
+                    prev_close + added - removed,
                     added,
                     removed,
-                });
+                );
                 trim_candles(&mut series.candles);
             }
             self.session_added += added;
@@ -1512,16 +1541,24 @@ mod tests {
         }
     }
 
+    fn aligned_base_ms() -> i64 {
+        bucket_start_ms(1_700_000_000_000)
+    }
+
     #[test]
     fn candle_uses_net_body_and_gross_wicks() {
+        let t0 = aligned_base_ms();
         let mut store = SeriesStore::default();
-        store.apply(&[fake_scan("/repo", "main", &[("a.rs", 10), ("b.ts", 5)])]);
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 10), ("b.ts", 5)])], t0);
         assert_eq!(store.session_added, 0);
-        store.apply(&[fake_scan(
-            "/repo",
-            "main",
-            &[("a.rs", 14), ("b.ts", 2), ("c.py", 3)],
-        )]);
+        store.apply_at(
+            &[fake_scan(
+                "/repo",
+                "main",
+                &[("a.rs", 14), ("b.ts", 2), ("c.py", 3)],
+            )],
+            t0 + BUCKET_PERIOD_MS,
+        );
         let aggregate = store.aggregate.as_ref().unwrap();
         assert_eq!(aggregate.candles.len(), 2);
         let candle = aggregate.candles.last().unwrap();
@@ -1535,15 +1572,22 @@ mod tests {
 
     #[test]
     fn multiple_worktrees_form_independent_and_aggregate_series() {
+        let t0 = aligned_base_ms();
         let mut store = SeriesStore::default();
-        store.apply(&[
-            fake_scan("/repo", "main", &[("a.rs", 10)]),
-            fake_scan("/wt", "feat/x", &[("a.rs", 20)]),
-        ]);
-        store.apply(&[
-            fake_scan("/repo", "main", &[("a.rs", 12)]),
-            fake_scan("/wt", "feat/x", &[("a.rs", 18)]),
-        ]);
+        store.apply_at(
+            &[
+                fake_scan("/repo", "main", &[("a.rs", 10)]),
+                fake_scan("/wt", "feat/x", &[("a.rs", 20)]),
+            ],
+            t0,
+        );
+        store.apply_at(
+            &[
+                fake_scan("/repo", "main", &[("a.rs", 12)]),
+                fake_scan("/wt", "feat/x", &[("a.rs", 18)]),
+            ],
+            t0 + BUCKET_PERIOD_MS,
+        );
         let series = store.snapshot();
         assert_eq!(series.len(), 3);
         assert_eq!(series[0].total_lines, 30);
@@ -1556,22 +1600,124 @@ mod tests {
     }
 
     #[test]
+    fn same_bucket_merges_in_place_preserving_open_extremes_and_net_lines() {
+        let t0 = aligned_base_ms();
+        let mut store = SeriesStore::default();
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 100)])], t0);
+        // 首桶内第一次变更：合并进首桶，open 保持 100。
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 120)])], t0 + 5_000);
+        assert_eq!(store.aggregate.as_ref().unwrap().candles.len(), 1);
+        // 同桶内第二次变更回落到 95：open 不变，close=95，added/removed 累加，high 保留 120。
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 95)])], t0 + 40_000);
+
+        let aggregate = store.aggregate.as_ref().unwrap();
+        assert_eq!(aggregate.candles.len(), 1);
+        let candle = &aggregate.candles[0];
+        assert_eq!(candle.timestamp_ms, t0);
+        assert_eq!(candle.open, 100);
+        assert_eq!(candle.close, 95);
+        assert_eq!(candle.added, 20);
+        assert_eq!(candle.removed, 25);
+        assert_eq!(candle.high, 120);
+        assert_eq!(candle.low, 75);
+        assert_eq!(aggregate.cumulative_net_lines(), -5);
+        assert_eq!(aggregate.to_public().net_lines, -5);
+        let snap = build_snapshot(0, "test", "/repo", &store, &[], &[]);
+        assert_eq!(snap.net_lines, -5);
+        assert_eq!(snap.series[0].net_lines, -5);
+        assert_eq!(snap.session_added, 20);
+        assert_eq!(snap.session_removed, 25);
+    }
+
+    #[test]
+    fn cross_bucket_creates_aligned_candle_and_resets_bucket_churn() {
+        let t0 = aligned_base_ms();
+        let mut store = SeriesStore::default();
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 100)])], t0);
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 110)])], t0 + 10_000);
+        store.apply_at(
+            &[fake_scan("/repo", "main", &[("a.rs", 106)])],
+            t0 + BUCKET_PERIOD_MS + 3_000,
+        );
+        let aggregate = store.aggregate.as_ref().unwrap();
+        assert_eq!(aggregate.candles.len(), 2);
+        assert_eq!(aggregate.candles[0].timestamp_ms, t0);
+        assert_eq!(aggregate.candles[1].timestamp_ms, t0 + BUCKET_PERIOD_MS);
+        assert_eq!(aggregate.candles[0].added, 10);
+        assert_eq!(aggregate.candles[1].open, 110);
+        assert_eq!(aggregate.candles[1].close, 106);
+        assert_eq!(aggregate.candles[1].added, 0);
+        assert_eq!(aggregate.candles[1].removed, 4);
+        assert_eq!(aggregate.candles[1].high, 110);
+        assert_eq!(aggregate.candles[1].low, 106);
+        assert!(aggregate
+            .candles
+            .iter()
+            .all(|c| c.timestamp_ms % BUCKET_PERIOD_MS == 0));
+    }
+
+    #[test]
+    fn high_frequency_scans_retain_hours_of_buckets_and_30m_window_count() {
+        let t0 = aligned_base_ms();
+        let mut store = SeriesStore::default();
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 100)])], t0);
+        // 模拟每秒一次扫描持续 65 分钟（3900 次高频变更）：应保留约 65 个 1m 桶。
+        for sec in 1..=(65 * 60) {
+            let lines = if sec % 2 == 0 { 103 } else { 100 };
+            store.apply_at(
+                &[fake_scan("/repo", "main", &[("a.rs", lines)])],
+                t0 + sec * 1_000,
+            );
+        }
+        let candles = &store.aggregate.as_ref().unwrap().candles;
+        let last_ts = candles.last().unwrap().timestamp_ms;
+        let in_30m = candles
+            .iter()
+            .filter(|c| c.timestamp_ms > last_ts - 30 * 60_000)
+            .count();
+        assert!((65..=67).contains(&candles.len()), "expected ~65 buckets, got {}", candles.len());
+        assert!((29..=31).contains(&in_30m), "30m window buckets: {in_30m}");
+        assert!(last_ts - candles[0].timestamp_ms >= 60 * 60_000);
+        for pair in candles.windows(2) {
+            let step = pair[1].timestamp_ms - pair[0].timestamp_ms;
+            assert!(step > 0 && step % BUCKET_PERIOD_MS == 0);
+        }
+
+        // 再模拟到 7 小时高频变更：受 MAX_CANDLES 截断后仍保留 ≥ 5.5 小时（远超 4h 需求）。
+        for sec in (65 * 60 + 1)..=(7 * 60 * 60) {
+            let lines = if sec % 3 == 0 { 104 } else { 100 };
+            store.apply_at(
+                &[fake_scan("/repo", "main", &[("a.rs", lines)])],
+                t0 + sec * 1_000,
+            );
+        }
+        let candles = &store.aggregate.as_ref().unwrap().candles;
+        assert_eq!(candles.len(), MAX_CANDLES);
+        let span = candles.last().unwrap().timestamp_ms - candles[0].timestamp_ms;
+        assert!(span >= 350 * BUCKET_PERIOD_MS, "retained span too short: {span}");
+    }
+
+    #[test]
     fn adding_worktree_does_not_inflate_aggregate_churn_or_candle() {
+        let t0 = aligned_base_ms();
         let mut store = SeriesStore::default();
         assert_eq!(
-            store.apply(&[fake_scan("/repo", "main", &[("a.rs", 100)])]),
+            store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 100)])], t0),
             (0, 0)
         );
         // 新 worktree 带 1000 行存量代码加入：不计入 added，不生成跳空蜡烛。
         assert_eq!(
-            store.apply(&[
-                fake_scan("/repo", "main", &[("a.rs", 100)]),
-                fake_scan(
-                    "/wt",
-                    "feat/new",
-                    &[("big.rs", 990), ("old.rs", 10)],
-                ),
-            ]),
+            store.apply_at(
+                &[
+                    fake_scan("/repo", "main", &[("a.rs", 100)]),
+                    fake_scan(
+                        "/wt",
+                        "feat/new",
+                        &[("big.rs", 990), ("old.rs", 10)],
+                    ),
+                ],
+                t0 + 10_000,
+            ),
             (0, 0)
         );
         {
@@ -1591,42 +1737,66 @@ mod tests {
             .expect("new worktree series");
         assert_eq!(new_wt.net_lines, 0, "新 worktree 自身 net_lines 从基线起算");
 
-        // 随后新 worktree 内部真实编辑 +10 / -2：正常计入汇总 churn。
+        // 同一桶内再发生真实编辑：累计进首桶 added/removed，首桶 close 更新而 open 不变。
         assert_eq!(
-            store.apply(&[
-                fake_scan("/repo", "main", &[("a.rs", 100)]),
-                fake_scan(
-                    "/wt",
-                    "feat/new",
-                    &[("big.rs", 1000), ("old.rs", 8)],
-                ),
-            ]),
+            store.apply_at(
+                &[
+                    fake_scan("/repo", "main", &[("a.rs", 100)]),
+                    fake_scan(
+                        "/wt",
+                        "feat/new",
+                        &[("big.rs", 1000), ("old.rs", 8)],
+                    ),
+                ],
+                t0 + 20_000,
+            ),
             (10, 2)
         );
+        // 跨入下一桶再编辑：新桶独立累计，open 接上一桶 close。
+        assert_eq!(
+            store.apply_at(
+                &[
+                    fake_scan("/repo", "main", &[("a.rs", 100)]),
+                    fake_scan(
+                        "/wt",
+                        "feat/new",
+                        &[("big.rs", 1005), ("old.rs", 8)],
+                    ),
+                ],
+                t0 + BUCKET_PERIOD_MS,
+            ),
+            (5, 0)
+        );
         let aggregate = store.aggregate.as_ref().unwrap();
-        let candle = aggregate.candles.last().unwrap();
         assert_eq!(aggregate.candles.len(), 2);
-        assert_eq!(candle.added, 10);
-        assert_eq!(candle.removed, 2);
-        assert_eq!(candle.open, 100);
-        assert_eq!(candle.close, 108);
-        assert_eq!(candle.high, candle.open + 10);
-        assert_eq!(candle.low, candle.open - 2);
-        assert_eq!(store.session_added, 10);
+        let first = &aggregate.candles[0];
+        assert_eq!((first.open, first.close, first.added, first.removed), (100, 108, 10, 2));
+        let candle = aggregate.candles.last().unwrap();
+        assert_eq!(candle.added, 5);
+        assert_eq!(candle.removed, 0);
+        assert_eq!(candle.open, 108);
+        assert_eq!(candle.close, 113);
+        assert_eq!(candle.high, candle.open + 5);
+        assert_eq!(candle.low, candle.open);
+        assert_eq!(store.session_added, 15);
         assert_eq!(store.session_removed, 2);
         let snap2 = build_snapshot(0, "test", "/repo", &store, &[], &[]);
-        assert_eq!(snap2.net_lines, 8);
+        assert_eq!(snap2.net_lines, 13);
     }
 
     #[test]
     fn same_round_existing_edit_and_worktree_add_keeps_only_existing_churn() {
+        let t0 = aligned_base_ms();
         let mut store = SeriesStore::default();
-        store.apply(&[fake_scan("/repo", "main", &[("a.rs", 100)])]);
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 100)])], t0);
         assert_eq!(
-            store.apply(&[
-                fake_scan("/repo", "main", &[("a.rs", 105)]),
-                fake_scan("/wt", "feat/new", &[("big.rs", 1000)]),
-            ]),
+            store.apply_at(
+                &[
+                    fake_scan("/repo", "main", &[("a.rs", 105)]),
+                    fake_scan("/wt", "feat/new", &[("big.rs", 1000)]),
+                ],
+                t0 + 10_000,
+            ),
             (5, 0)
         );
         let aggregate = store.aggregate.as_ref().unwrap();
@@ -1645,14 +1815,21 @@ mod tests {
 
     #[test]
     fn removing_worktree_does_not_inflate_removed_or_drop_candle_close() {
+        let t0 = aligned_base_ms();
         let mut store = SeriesStore::default();
-        store.apply(&[
-            fake_scan("/repo", "main", &[("a.rs", 100)]),
-            fake_scan("/wt", "feat/x", &[("b.rs", 500)]),
-        ]);
-        // 主工作区同轮 +3，同时旧 worktree 被移除。
+        store.apply_at(
+            &[
+                fake_scan("/repo", "main", &[("a.rs", 100)]),
+                fake_scan("/wt", "feat/x", &[("b.rs", 500)]),
+            ],
+            t0,
+        );
+        // 主工作区在下一桶 +3，同时旧 worktree 被移除。
         assert_eq!(
-            store.apply(&[fake_scan("/repo", "main", &[("a.rs", 103)])]),
+            store.apply_at(
+                &[fake_scan("/repo", "main", &[("a.rs", 103)])],
+                t0 + BUCKET_PERIOD_MS,
+            ),
             (3, 0)
         );
         assert!(!store.worktrees.contains_key("/wt"));
@@ -1665,8 +1842,11 @@ mod tests {
         assert_eq!(store.session_added, 3);
         assert_eq!(store.session_removed, 0);
 
-        // 单独再移除其它 worktree 或无存量退出也不产生删除跳空。
-        assert_eq!(store.apply(&[fake_scan("/repo", "main", &[("a.rs", 103)])]), (0, 0));
+        // 无存量退出也不产生删除跳空。
+        assert_eq!(
+            store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 103)])], t0 + BUCKET_PERIOD_MS + 5_000),
+            (0, 0)
+        );
         let snap = build_snapshot(0, "test", "/repo", &store, &[], &[]);
         assert_eq!(snap.total_lines, 103);
         assert_eq!(snap.net_lines, 3);

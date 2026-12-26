@@ -27,9 +27,71 @@ export function spanPresetLabel(spanMs: number): string {
   return `${Math.round(spanMs / 60_000)}m`;
 }
 
-/** ECharts candlestick 数据格式：[时间, 开, 收, 低, 高]；以首根收盘为基线只表达相对变化。 */
-export function toCandlestickValues(candles: CodePulseCandle[]): number[][] {
-  const baseline = candles[0]?.close ?? 0;
+/** 后端 1m 基础桶在前端按档位聚合为均匀展示桶（对齐整周期边界）。 */
+export const DISPLAY_BUCKET_SIZES_MS = {
+  1: 60_000,
+  2: 2 * 60_000,
+  5: 5 * 60_000,
+} as const;
+
+export function displayBucketSizeMs(spanMs: number): number {
+  if (spanMs <= 30 * 60_000) {
+    return DISPLAY_BUCKET_SIZES_MS[1];
+  }
+  if (spanMs <= 60 * 60_000) {
+    return DISPLAY_BUCKET_SIZES_MS[2];
+  }
+  return DISPLAY_BUCKET_SIZES_MS[5];
+}
+
+/**
+ * 标准 OHLC 聚合：open 取首、close 取尾、high 取 max、low 取 min、added/removed 求和，
+ * timestampMs 取整周期对齐的展示桶起点，保证相邻桶中心距不小于 bucketMs。
+ */
+export function aggregateCandlesToBuckets(
+  candles: CodePulseCandle[],
+  bucketMs: number,
+): CodePulseCandle[] {
+  const buckets = new Map<number, CodePulseCandle[]>();
+  for (const c of candles) {
+    const start = Math.floor(c.timestampMs / bucketMs) * bucketMs,
+      list = buckets.get(start);
+    if (list) {
+      list.push(c);
+    } else {
+      buckets.set(start, [c]);
+    }
+  }
+  return [...buckets.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([bucketStart, list]) => {
+      let high = Number.NEGATIVE_INFINITY,
+        low = Number.POSITIVE_INFINITY,
+        added = 0,
+        removed = 0;
+      for (const c of list) {
+        high = Math.max(high, c.high);
+        low = Math.min(low, c.low);
+        added += c.added;
+        removed += c.removed;
+      }
+      return {
+        timestampMs: bucketStart,
+        open: list[0].open,
+        close: list[list.length - 1].close,
+        low,
+        high,
+        added,
+        removed,
+      };
+    });
+}
+
+/** ECharts candlestick 数据格式：[时间, 开, 收, 低, 高]；默认以首桶 open 为基线只表达相对变化。 */
+export function toCandlestickValues(
+  candles: CodePulseCandle[],
+  baseline = candles[0]?.open ?? 0,
+): number[][] {
   return candles.map((c) => [
     c.timestampMs,
     c.open - baseline,
@@ -559,7 +621,7 @@ export function renderCodePulseTooltip(
   if (!candle && !markerHtml) {
     return "";
   }
-  const baseline = context.candles[0]?.close ?? 0;
+  const baseline = context.candles[0]?.open ?? 0;
   if (!candle) {
     return `<div style="font-weight:600">${escapePulseHtml(context.labels.formatTime(ts))}</div>${markerHtml}`;
   }
@@ -610,9 +672,11 @@ export function buildCodePulseOption(input: BuildCodePulseOptionInput) {
       seriesTitle,
       seriesColors,
     } = input,
+    bucketMs = displayBucketSizeMs(spanMs),
     mergedSeries = series[0],
-    mergedCandles = mergedSeries?.candles ?? [],
-    baselines = series.map((item) => item.candles[0]?.close ?? 0),
+    displayCandles = aggregateCandlesToBuckets(mergedSeries?.candles ?? [], bucketMs),
+    displaySeriesList = series.map((item) => aggregateCandlesToBuckets(item.candles, bucketMs)),
+    baselines = displaySeriesList.map((item) => item[0]?.open ?? 0),
     clusters = buildMarkerClusters(markers, timeWindow.start, timeWindow.end, spanMs, isCompact),
     markerPoints = buildMarkerPointsFromClusters(clusters, isCompact, theme, labels),
     insideZoom: Record<string, unknown> = {
@@ -696,7 +760,7 @@ export function buildCodePulseOption(input: BuildCodePulseOptionInput) {
       },
       formatter: (params: unknown) =>
         renderCodePulseTooltip(params, {
-          candles: mergedCandles,
+          candles: displayCandles,
           isSplit,
           series,
           theme,
@@ -757,7 +821,7 @@ export function buildCodePulseOption(input: BuildCodePulseOptionInput) {
               name: seriesTitle(item),
               type: "line",
               yAxisIndex: 0,
-              data: item.candles.map((c) => [c.timestampMs, c.close - baseline]),
+              data: displaySeriesList[index].map((c) => [c.timestampMs, c.close - baseline]),
               showSymbol: false,
               connectNulls: true,
               lineStyle: { color, width: isCompact ? 1.4 : 1.8 },
@@ -770,11 +834,10 @@ export function buildCodePulseOption(input: BuildCodePulseOptionInput) {
               id: "pulse-candles",
               type: "candlestick",
               yAxisIndex: 0,
-              data: toCandlestickValues(mergedCandles),
-              // 固定像素实体宽度：事件时间间隔不均时不会被极短间隔压成 1px 细线
-              barWidth: isCompact ? 6 : 9,
+              data: toCandlestickValues(displayCandles),
+              // 不指定固定像素 barWidth：均匀桶下由 ECharts 按桶间距自适应（默认 ≤ 桶间距一半），
+              // barMaxWidth 仅在大间距档位封顶实体宽度，保证任何缩放下都不重叠。
               barMaxWidth: 14,
-              barGap: "20%",
               itemStyle: {
                 // 阳线空心（主题底色填充）+ 绿色实色边框；阴线实色填充
                 color: theme.surface,
