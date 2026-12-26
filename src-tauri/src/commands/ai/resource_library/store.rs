@@ -231,12 +231,21 @@ impl Library {
         atomic_write(&path, content.as_bytes())
     }
 
+    /// 技能目录根(skills/<directory>):严格校验单层安全目录名并拒绝符号链接父链/越界。
+    /// 所有删除、重命名、迁移与替换库目录的入口都必须经此解析,禁止直接 join 索引字符串。
+    pub fn skill_dir(&self, directory: &str) -> RlResult<PathBuf> {
+        if !is_safe_directory(directory) {
+            return Err(RlError::coded(
+                codes::DIRECTORY_INVALID,
+                directory.to_string(),
+            ));
+        }
+        safe_path(&self.root, &format!("{DIR_SKILLS}/{directory}"))
+    }
+
     /// 分配新目录时不能只看索引。目录、空目录和悬空链接均属于占用。
     pub(super) fn vacant_skill_dir(&self, directory: &str) -> RlResult<PathBuf> {
-        if !is_safe_directory(directory) {
-            return Err(RlError::coded(codes::DIRECTORY_INVALID, directory));
-        }
-        let path = safe_path(&self.root, &format!("{DIR_SKILLS}/{directory}"))?;
+        let path = self.skill_dir(directory)?;
         match fs::symlink_metadata(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(path),
             Err(e) => Err(e.into()),
@@ -321,20 +330,25 @@ impl Library {
         Ok(())
     }
 
-    /// 技能目录重命名(directory 变化时迁移正文)
+    /// 技能目录重命名(directory 变化时迁移正文):旧/新名均校验为单层安全目录,
+    /// 经 safe_path 解析(拒绝符号链接与越界),且目标必须未被任何已有目录或文件占用。
     pub fn rename_skill_dir(&self, from: &str, to: &str) -> RlResult<()> {
-        let from_path = self.root.join(DIR_SKILLS).join(from);
-        let to_path = self.root.join(DIR_SKILLS).join(to);
+        let from_path = self.skill_dir(from)?;
+        let to_path = self.skill_dir(to)?;
+        if from == to {
+            return Ok(());
+        }
         if !from_path.exists() {
             return Ok(());
         }
+        self.vacant_skill_dir(to)?;
         fs::create_dir_all(to_path.parent().expect("skills 目录恒有父级"))?;
         fs::rename(&from_path, &to_path)?;
         Ok(())
     }
 
     pub fn remove_skill_dir(&self, directory: &str) -> RlResult<()> {
-        let dir = self.root.join(DIR_SKILLS).join(directory);
+        let dir = self.skill_dir(directory)?;
         remove_dir_tolerating_readonly(&dir)
     }
 

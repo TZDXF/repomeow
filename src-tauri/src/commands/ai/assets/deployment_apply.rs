@@ -270,10 +270,8 @@ pub(super) fn repair(
     }
 }
 
-/// 认领入库:部署记录指纹取项目现状,来源与现状不一致时自然落「可更新」。
-pub(super) fn enlist(library: &Library, root: &Path, entry: Deployment) -> RlResult<()> {
-    let state_path = manifest_file(library, root);
-    let mut state = read_manifest(&state_path, root)?;
+/// 认领入库:纯内存合并部署记录(保留原认领冲突与去重语义),落盘由调用方统一完成。
+fn apply_enlist(state: &mut Manifest, entry: Deployment) -> RlResult<()> {
     let collided = state.entries.iter().any(|e| {
         e.kind == entry.kind
             && e.path == entry.path
@@ -299,13 +297,86 @@ pub(super) fn enlist(library: &Library, root: &Path, entry: Deployment) -> RlRes
         });
     }
     state.entries.push(entry);
-    save_manifest(&state_path, &state)
+    Ok(())
+}
+
+fn apply_migrate_local(
+    state: &mut Manifest,
+    kind: &str,
+    source_path: &str,
+    name: Option<&str>,
+    new_id: &str,
+) {
+    let Some(pos) = state.locals.iter().position(|l| {
+        l.kind == kind
+            && l.source_dirs().iter().any(|d| d == source_path)
+            && (kind == "skills" || l.name == name.unwrap_or_default())
+    }) else {
+        return;
+    };
+    let local = state.locals.remove(pos);
+    for entry in &mut state.entries {
+        if entry.kind == kind && entry.resource_id == local.id {
+            entry.resource_id = new_id.to_string();
+        }
+    }
+}
+
+fn build_import_manifest(
+    state_path: &Path,
+    root: &Path,
+    entry: &Deployment,
+) -> RlResult<Manifest> {
+    let mut next = read_manifest(state_path, root)?;
+    let migrate_name = (entry.kind == "mcp").then_some(entry.name.as_str());
+    apply_migrate_local(
+        &mut next,
+        &entry.kind,
+        &entry.path,
+        migrate_name,
+        &entry.resource_id,
+    );
+    apply_enlist(&mut next, entry.clone())?;
+    Ok(next)
+}
+
+fn read_optional_bytes(path: &Path) -> RlResult<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn restore_manifest_file(path: &Path, original: Option<&[u8]>) -> RlResult<()> {
+    match original {
+        Some(bytes) => {
+            if fs::read(path).ok().as_deref() != Some(bytes) {
+                atomic_write(path, bytes)?;
+            }
+            Ok(())
+        }
+        None => match fs::remove_file(path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        },
+    }
 }
 
 pub(super) fn import_skill(
     library: &Library,
     root: &Path,
     source: &str,
+) -> RlResult<ImportOutcome> {
+    import_skill_with_writer(library, root, source, save_manifest)
+}
+
+pub(super) fn import_skill_with_writer(
+    library: &Library,
+    root: &Path,
+    source: &str,
+    write_manifest: impl Fn(&Path, &Manifest) -> RlResult<()>,
 ) -> RlResult<ImportOutcome> {
     // source 必须是某个 Agent skills 目录下的安全目录名,据此归属 Agent。
     let agent = TARGETS
@@ -327,34 +398,34 @@ pub(super) fn import_skill(
     let name = name
         .filter(|n| !n.trim().is_empty())
         .ok_or_else(|| problem(source))?;
-    let (skill, existed) = crate::commands::ai::resource_library::import_skill(
+    let state_path = manifest_file(library, root);
+    let original_manifest = read_optional_bytes(&state_path)?;
+    let result = crate::commands::ai::resource_library::import_skill(
         library,
         &name,
         description,
         body,
         &tree,
-        |_| Ok(()),
-    )?;
-    migrate_local(
-        &manifest_file(library, root),
-        root,
-        "skills",
-        source,
-        None,
-        &skill.id,
-    )?;
-    enlist(
-        library,
-        root,
-        Deployment {
-            kind: "skills".to_string(),
-            agent_id: agent.id.to_string(),
-            resource_id: skill.id.clone(),
-            name: skill.name.clone(),
-            path: source.to_string(),
-            fingerprint: tree_hash(&tree),
+        |skill| {
+            let entry = Deployment {
+                kind: "skills".to_string(),
+                agent_id: agent.id.to_string(),
+                resource_id: skill.id.clone(),
+                name: skill.name.clone(),
+                path: source.to_string(),
+                fingerprint: tree_hash(&tree),
+            };
+            let next = build_import_manifest(&state_path, root, &entry)?;
+            write_manifest(&state_path, &next)
         },
-    )?;
+    );
+    let (skill, existed) = match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            restore_manifest_file(&state_path, original_manifest.as_deref())?;
+            return Err(error);
+        }
+    };
     Ok(ImportOutcome {
         resource_id: skill.id,
         existed,
@@ -367,6 +438,16 @@ pub(super) fn import_mcp(
     source: &str,
     name: &str,
 ) -> RlResult<ImportOutcome> {
+    import_mcp_with_writer(library, root, source, name, save_manifest)
+}
+
+pub(super) fn import_mcp_with_writer(
+    library: &Library,
+    root: &Path,
+    source: &str,
+    name: &str,
+    write_manifest: impl Fn(&Path, &Manifest) -> RlResult<()>,
+) -> RlResult<ImportOutcome> {
     let target = MCP_TARGETS
         .iter()
         .find(|t| t.path == source)
@@ -378,64 +459,39 @@ pub(super) fn import_mcp(
         .ok_or_else(|| problem(name))?;
     let def = parse_server_value(target, name, &value)?;
     let list: Vec<McpServer> = library.read_mcp_json()?;
-    let (server, existed) = if let Some(existing) = list.iter().find(|m| m.name == def.name) {
-        (existing.clone(), true)
-    } else {
-        (
-            crate::commands::ai::resource_library::import_mcp(library, &def)?,
-            false,
-        )
-    };
-    migrate_local(
-        &manifest_file(library, root),
-        root,
-        "mcp",
-        source,
-        Some(name),
-        &server.id,
-    )?;
-    enlist(
-        library,
-        root,
-        Deployment {
+    let state_path = manifest_file(library, root);
+    let original_manifest = read_optional_bytes(&state_path)?;
+    let write_entry = |resource_id: &str| -> RlResult<()> {
+        let entry = Deployment {
             kind: "mcp".to_string(),
             agent_id: agent.to_string(),
-            resource_id: server.id.clone(),
+            resource_id: resource_id.to_string(),
             name: name.to_string(),
             path: target.path.to_string(),
             fingerprint: json_hash(&value),
-        },
-    )?;
+        };
+        let next = build_import_manifest(&state_path, root, &entry)?;
+        write_manifest(&state_path, &next)
+    };
+    let result = if let Some(existing) = list.iter().find(|m| m.name == def.name) {
+        write_entry(&existing.id).map(|()| (existing.clone(), true))
+    } else {
+        crate::commands::ai::resource_library::import_mcp(library, &def, |server| {
+            write_entry(&server.id)
+        })
+        .map(|server| (server, false))
+    };
+    let (server, existed) = match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            restore_manifest_file(&state_path, original_manifest.as_deref())?;
+            return Err(error);
+        }
+    };
     Ok(ImportOutcome {
         resource_id: server.id,
         existed,
     })
-}
-
-/// 已认领的本地来源再导入资源库:部署条目改挂库资源 ID,移除本地来源记录。
-pub(super) fn migrate_local(
-    state_path: &Path,
-    root: &Path,
-    kind: &str,
-    source_path: &str,
-    name: Option<&str>,
-    new_id: &str,
-) -> RlResult<()> {
-    let mut state = read_manifest(state_path, root)?;
-    let Some(pos) = state.locals.iter().position(|l| {
-        l.kind == kind
-            && l.source_dirs().iter().any(|d| d == source_path)
-            && (kind == "skills" || l.name == name.unwrap_or_default())
-    }) else {
-        return Ok(());
-    };
-    let local = state.locals.remove(pos);
-    for entry in &mut state.entries {
-        if entry.kind == kind && entry.resource_id == local.id {
-            entry.resource_id = new_id.to_string();
-        }
-    }
-    save_manifest(state_path, &state)
 }
 
 /// 本地来源的来源 Agent(含同名副本所在目录)只登记/解除记录:文件是用户原始内容,

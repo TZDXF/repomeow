@@ -1589,3 +1589,123 @@ fn manifest_round_trip_preserves_shortlist_and_revision() {
         vec!["s1"]
     );
 }
+
+
+#[test]
+fn project_import_manifest_failure_rolls_back_library_manifest_and_git() {
+    use crate::commands::git::git_command;
+
+    fn git_text(dir: &Path, args: &[&str]) -> String {
+        let out = git_command(&dir.to_string_lossy())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {:?}: {}", args, String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    let f = Fixture::new();
+    for (dir, name) in [
+        (".claude/skills/first-skill", "first-skill"),
+        (".claude/skills/second-skill", "second-skill"),
+    ] {
+        fs::create_dir_all(f.root.join(dir)).unwrap();
+        fs::write(
+            f.root.join(dir).join("SKILL.md"),
+            format!("---\nname: {name}\ndescription: demo\n---\nbody-{name}"),
+        )
+        .unwrap();
+    }
+    fs::write(
+        f.root.join(".mcp.json"),
+        json!({
+            "mcpServers": {
+                "first-mcp": {"type": "stdio", "command": "node", "args": ["first.js"]},
+                "second-mcp": {"type": "stdio", "command": "node", "args": ["second.js"]}
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    // 先正常导入一项,让库 git 与项目清单都有已提交基线。
+    let first_skill = import_skill(&f.library, &f.root, ".claude/skills/first-skill").unwrap();
+    let first_mcp = import_mcp(&f.library, &f.root, ".mcp.json", "first-mcp").unwrap();
+
+    let state_path = manifest_file(&f.library, &f.root);
+    let skills_json_before = fs::read(f.library.root().join(FILE_SKILLS)).unwrap();
+    let mcp_json_before = fs::read(f.library.root().join("mcp.json")).unwrap();
+    let manifest_before = fs::read(&state_path).unwrap();
+    let head_before = git_text(f.library.root(), &["rev-parse", "HEAD"]);
+    let dirs_before = {
+        let mut names: Vec<_> = fs::read_dir(f.library.root().join(DIR_SKILLS))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+
+    // 模拟落盘器先写坏文件再报错:库与清单都必须恢复到操作前逐字节一致。
+    let corrupt_then_fail = |path: &Path, _: &super::Manifest| {
+        atomic_write(path, b"{broken-partial-manifest").unwrap();
+        Err(problem("simulated manifest save failure"))
+    };
+    assert!(
+        import_skill_with_writer(
+            &f.library,
+            &f.root,
+            ".claude/skills/second-skill",
+            corrupt_then_fail,
+        )
+        .is_err()
+    );
+    assert_eq!(
+        fs::read(&state_path).unwrap(),
+        manifest_before,
+        "skill import manifest must be restored byte-for-byte"
+    );
+    assert_eq!(fs::read(f.library.root().join(FILE_SKILLS)).unwrap(), skills_json_before);
+    assert_eq!(
+        git_text(f.library.root(), &["rev-parse", "HEAD"]),
+        head_before
+    );
+    assert!(git_text(f.library.root(), &["status", "--porcelain"]).is_empty());
+
+    assert!(
+        import_mcp_with_writer(&f.library, &f.root, ".mcp.json", "second-mcp", corrupt_then_fail)
+            .is_err()
+    );
+    assert_eq!(fs::read(&state_path).unwrap(), manifest_before);
+    assert_eq!(fs::read(f.library.root().join("mcp.json")).unwrap(), mcp_json_before);
+    assert_eq!(
+        git_text(f.library.root(), &["rev-parse", "HEAD"]),
+        head_before
+    );
+    assert!(git_text(f.library.root(), &["status", "--porcelain"]).is_empty());
+
+    let dirs_after = {
+        let mut names: Vec<_> = fs::read_dir(f.library.root().join(DIR_SKILLS))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(dirs_after, dirs_before, "no leftover skill directory allowed");
+    let mcp_list: Vec<McpServer> = f.library.read_mcp_json().unwrap();
+    assert_eq!(mcp_list.len(), 1);
+    assert_eq!(mcp_list[0].id, first_mcp.resource_id);
+    let skills: SkillLibrary = f.library.read_plain_json(FILE_SKILLS).unwrap();
+    assert_eq!(skills.skills.len(), 1);
+    assert_eq!(skills.skills[0].id, first_skill.resource_id);
+
+    // 正常导入路径不受影响,仍一次成功并落快照。
+    let second_skill =
+        import_skill(&f.library, &f.root, ".claude/skills/second-skill").unwrap();
+    assert!(!second_skill.existed);
+    let second_mcp = import_mcp(&f.library, &f.root, ".mcp.json", "second-mcp").unwrap();
+    assert!(!second_mcp.existed);
+    assert_ne!(git_text(f.library.root(), &["rev-parse", "HEAD"]), head_before);
+    assert!(git_text(f.library.root(), &["status", "--porcelain"]).is_empty());
+}

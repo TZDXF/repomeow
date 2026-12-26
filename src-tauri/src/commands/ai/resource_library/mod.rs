@@ -58,9 +58,14 @@ fn spawn_err(e: tokio::task::JoinError) -> RlError {
 
 pub(super) use ops::import_skill;
 
-/// 供项目 AI 资产域「一键导入」复用:在库内创建 MCP 服务器。
-pub(crate) fn import_mcp(lib: &Library, def: &McpServerInput) -> RlResult<models::McpServer> {
-    ops::mcp_create(lib, def)
+/// 供项目与全局「一键导入」复用的事务式新建 MCP:先写 mcp.json,在 `register` 回调中完成清单
+/// 登记后才落 git 快照;登记或提交失败会回滚本次新增索引并清理暂存区(与 import_skill 一致)。
+pub(crate) fn import_mcp(
+    lib: &Library,
+    def: &McpServerInput,
+    register: impl FnOnce(&models::McpServer) -> RlResult<()>,
+) -> RlResult<models::McpServer> {
+    ops::mcp_create_with(lib, def, register)
 }
 
 async fn blocking<T, F>(f: F) -> RlResult<T>

@@ -21,7 +21,7 @@ use super::models::{
     McpImportSkip, McpServer, McpServerInput, Skill, SkillBody, SkillGroup, SkillLibrary,
     TRANSPORTS,
 };
-use super::store::{is_safe_directory, Library, DIR_SKILLS, FILE_SKILLS};
+use super::store::{is_safe_directory, Library, FILE_SKILLS};
 
 pub(super) fn new_id(prefix: &str) -> String {
     let mut buf = [0u8; 8];
@@ -474,6 +474,7 @@ fn create_with_files(
     {
         atomic_write(&index, &original)?;
         lib.remove_skill_dir(&skill.directory)?;
+        git::unstage_all(lib)?;
         return Err(error);
     }
     Ok(skill)
@@ -795,7 +796,7 @@ pub(super) fn skill_dir_path(lib: &Library, id: &str) -> RlResult<PathBuf> {
         .iter()
         .find(|s| s.id == id)
         .ok_or_else(|| RlError::coded(codes::SKILL_NOT_FOUND, id.to_string()))?;
-    Ok(lib.root().join(DIR_SKILLS).join(&skill.directory))
+    lib.skill_dir(&skill.directory)
 }
 
 /// 在系统文件管理器中打开技能目录
@@ -875,6 +876,16 @@ fn server_from_input(def: McpServerInput, ts: i64) -> McpServer {
 }
 
 pub(super) fn mcp_create(lib: &Library, def: &McpServerInput) -> RlResult<McpServer> {
+    mcp_create_with(lib, def, |_| Ok(()))
+}
+
+/// 新建 MCP 的事务式入库:先写 mcp.json 但不提交,调用方在 `register` 回调里完成清单登记,
+/// 全部成功后才落 git 快照。任一环节失败时恢复原 mcp.json、清理暂存区,不触碰既有条目。
+pub(super) fn mcp_create_with(
+    lib: &Library,
+    def: &McpServerInput,
+    register: impl FnOnce(&McpServer) -> RlResult<()>,
+) -> RlResult<McpServer> {
     lib.ensure()?;
     let def = validate_mcp(def)?;
     let mut list: Vec<McpServer> = lib.read_mcp_json()?;
@@ -882,9 +893,17 @@ pub(super) fn mcp_create(lib: &Library, def: &McpServerInput) -> RlResult<McpSer
         return Err(RlError::coded(codes::MCP_NAME_CONFLICT, def.name.clone()));
     }
     let server = server_from_input(def, now_ts());
+    let index = safe_path(lib.root(), super::store::FILE_MCP)?;
+    let original = fs::read(&index)?;
     list.push(server.clone());
     lib.write_mcp_json(&list)?;
-    git::auto_commit(lib, &format!("新增 MCP:{}", server.name))?;
+    if let Err(error) =
+        register(&server).and_then(|()| git::auto_commit(lib, &format!("新增 MCP:{}", server.name)))
+    {
+        atomic_write(&index, &original)?;
+        git::unstage_all(lib)?;
+        return Err(error);
+    }
     Ok(server)
 }
 

@@ -603,6 +603,41 @@ fn import_local(
     agent: &str,
     id: &str,
 ) -> RlResult<GlobalImportOutcome> {
+    import_local_with_writer(library, root, path, state, kind, agent, id, save_state)
+}
+
+#[allow(clippy::too_many_arguments)] // 与 import_local 参数一致,额外注入可测试的状态落盘函数
+fn import_local_with_writer(
+    library: &Library,
+    root: &Path,
+    path: &Path,
+    state: &mut GlobalState,
+    kind: &str,
+    agent: &str,
+    id: &str,
+    write_state: impl Fn(&Path, &GlobalState) -> RlResult<()>,
+) -> RlResult<GlobalImportOutcome> {
+    // 回滚必须写回原始字节(不经测试注入的失败落盘器),确保状态文件逐字节恢复。
+    let original_state_file = match fs::read(path) {
+        Ok(bytes) => Some(bytes),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e.into()),
+    };
+    let restore_state_file = || -> RlResult<()> {
+        match &original_state_file {
+            Some(bytes) => {
+                if fs::read(path).ok().as_deref() != Some(bytes.as_slice()) {
+                    atomic_write(path, bytes)?;
+                }
+            }
+            None => match fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            },
+        }
+        Ok(())
+    };
     if !matches!(kind, "skills" | "mcp") {
         return Err(import_problem(kind));
     }
@@ -681,7 +716,7 @@ fn import_local(
                         fingerprint: tree_hash(&tree),
                     },
                 );
-                save_state(path, &adopted)?;
+                write_state(path, &adopted)?;
                 next = Some(adopted);
                 Ok(())
             },
@@ -691,7 +726,7 @@ fn import_local(
             Err(error) => {
                 // 清单写完后若快照提交失败，库侧已回滚，此处同步恢复原登记。
                 if next.is_some() {
-                    save_state(path, state)?;
+                    restore_state_file()?;
                 }
                 return Err(import_problem(format!(
                     "{}: {}",
@@ -741,44 +776,74 @@ fn import_local(
         existing.as_ref().map(|s| s.id.as_str()),
         &local,
     )?;
-    let (server, existed) = if let Some(server) = existing {
-        (server, true)
-    } else {
-        let created =
-            crate::commands::ai::resource_library::import_mcp(library, &def).map_err(|e| {
-                import_problem(format!(
-                    "{} [{}]: {}",
-                    mcp.path,
-                    local.name,
-                    error_reason(&e)
-                ))
-            })?;
-        (created, false)
-    };
     // MCP 的 current_hash 按配置键名定位,必须保留本地实际键名(local.name)。
     let fingerprint = json_hash(&value);
-    let next = adopted_state(
-        state,
-        index,
-        GlobalDeployment {
-            kind: kind.into(),
-            agent_id: agent.into(),
-            resource_id: server.id.clone(),
-            pinned: Some(false),
-            read_only: local.linked(root),
-            name: local.name,
-            path: local.path,
-            fingerprint,
-        },
-    );
-    save_state(path, &next)?;
-    *state = next;
-    Ok(GlobalImportOutcome {
-        resource_id: server.id,
-        existed,
-    })
+    let mut next = None;
+    let result: RlResult<(McpServer, bool)> = match existing {
+        Some(server) => {
+            let adopted = adopted_state(
+                state,
+                index,
+                GlobalDeployment {
+                    kind: kind.into(),
+                    agent_id: agent.into(),
+                    resource_id: server.id.clone(),
+                    pinned: Some(false),
+                    read_only: local.linked(root),
+                    name: local.name.clone(),
+                    path: local.path.clone(),
+                    fingerprint,
+                },
+            );
+            next = Some(adopted.clone());
+            write_state(path, &adopted).map(|()| (server, true))
+        }
+        None => {
+            crate::commands::ai::resource_library::import_mcp(library, &def, |server| {
+                let adopted = adopted_state(
+                    state,
+                    index,
+                    GlobalDeployment {
+                        kind: kind.into(),
+                        agent_id: agent.into(),
+                        resource_id: server.id.clone(),
+                        pinned: Some(false),
+                        read_only: local.linked(root),
+                        name: local.name.clone(),
+                        path: local.path.clone(),
+                        fingerprint: fingerprint.clone(),
+                    },
+                );
+                next = Some(adopted.clone());
+                write_state(path, &adopted)
+            })
+            .map(|server| (server, false))
+        }
+    };
+    match result {
+        Ok((server, existed)) => {
+            if let Some(next) = next {
+                *state = next;
+            }
+            Ok(GlobalImportOutcome {
+                resource_id: server.id,
+                existed,
+            })
+        }
+        Err(error) => {
+            // 状态清单写完后若库快照提交失败,恢复操作前的全局登记;库侧已自行回滚。
+            if next.is_some() {
+                restore_state_file()?;
+            }
+            Err(import_problem(format!(
+                "{} [{}]: {}",
+                mcp.path,
+                local.name,
+                error_reason(&error)
+            )))
+        }
+    }
 }
-
 fn ensure_no_peer_collision(
     state: &GlobalState,
     kind: &str,
@@ -2475,5 +2540,105 @@ mod tests {
             msg.contains(".codex/skills/same"),
             "missing peer path: {msg}"
         );
+    }
+
+    #[test]
+    fn import_local_mcp_state_failure_rolls_back_library_and_state_file() {
+        let dir = test_dir();
+        let home = dir.join("home");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(
+            home.join(".claude.json"),
+            r#"{"mcpServers":{"seed-srv":{"command":"node","args":["seed.js"]},"target-srv":{"command":"node","args":["target.js"]}}}"#,
+        )
+        .unwrap();
+        let library = Library::new(dir.join("library"));
+        library.ensure().unwrap();
+        let path = state_path(&library);
+
+        let snap = snapshot(&library, &home, "mcp").unwrap();
+        let seed_id = snap
+            .deployments
+            .iter()
+            .find(|d| d.name == "seed-srv")
+            .unwrap()
+            .resource_id
+            .clone();
+        let mut state = read_state(&path, &home).unwrap();
+        import_local(
+            &library, &home, &path, &mut state, "mcp", "claude", &seed_id,
+        )
+        .unwrap();
+
+        let snap = snapshot(&library, &home, "mcp").unwrap();
+        let target_local_id = snap
+            .deployments
+            .iter()
+            .find(|d| d.name == "target-srv")
+            .unwrap()
+            .resource_id
+            .clone();
+        let mut state = read_state(&path, &home).unwrap();
+        let state_json_before = serde_json::to_value(&state).unwrap();
+        let state_file_before = fs::read(&path).unwrap();
+        let mcp_json_before = fs::read(library.root().join("mcp.json")).unwrap();
+        let git_head = |lib: &Library| {
+            let out = crate::commands::git::git_command(&lib.root().to_string_lossy())
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let git_status = |lib: &Library| {
+            let out = crate::commands::git::git_command(&lib.root().to_string_lossy())
+                .args(["status", "--porcelain"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        let head_before = git_head(&library);
+        assert!(git_status(&library).is_empty());
+
+        let fail_writer = |p: &Path, _: &GlobalState| {
+            atomic_write(p, b"{corrupted-by-mock").unwrap();
+            Err(import_problem("simulated global state save failure"))
+        };
+        assert!(import_local_with_writer(
+            &library,
+            &home,
+            &path,
+            &mut state,
+            "mcp",
+            "claude",
+            &target_local_id,
+            fail_writer,
+        )
+        .is_err());
+
+        assert_eq!(serde_json::to_value(&state).unwrap(), state_json_before);
+        assert_eq!(fs::read(&path).unwrap(), state_file_before);
+        assert_eq!(fs::read(library.root().join("mcp.json")).unwrap(), mcp_json_before);
+        assert_eq!(git_head(&library), head_before);
+        assert!(git_status(&library).is_empty());
+        let list: Vec<McpServer> = library.read_mcp_json().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "seed-srv");
+
+        let outcome = import_local(
+            &library,
+            &home,
+            &path,
+            &mut state,
+            "mcp",
+            "claude",
+            &target_local_id,
+        )
+        .unwrap();
+        assert!(!outcome.existed);
+        assert_ne!(git_head(&library), head_before);
+        assert!(git_status(&library).is_empty());
+        assert_eq!(library.read_mcp_json::<Vec<McpServer>>().unwrap().len(), 2);
     }
 }
