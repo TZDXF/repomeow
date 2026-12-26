@@ -605,81 +605,80 @@ onBeforeUnmount(() => {
   <section
     :class="
       standalone
-        ? 'code-pulse-shell group relative flex h-full flex-col overflow-hidden border border-border/80 bg-background select-none'
+        ? 'code-pulse-shell relative flex h-full flex-col overflow-hidden border border-border/80 bg-background select-none'
         : compact
           ? 'overflow-hidden rounded-xl border bg-card text-card-foreground shadow-sm'
           : 'overflow-hidden rounded-2xl border bg-card text-card-foreground shadow-sm'
     "
   >
-    <header
+    <div
       v-if="standalone"
       data-tauri-drag-region="deep"
-      class="code-pulse-titlebar app-drag-region flex items-center justify-between gap-2 px-2.5"
+      class="code-pulse-topbar app-drag-region absolute inset-x-0 top-0 z-20 h-9"
       :title="t('codePulse.dragWindow')"
       @dblclick.stop.prevent
     >
-      <div
-        data-tauri-drag-region="false"
-        class="app-no-drag inline-flex shrink-0 rounded-lg bg-muted p-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100"
+      <header
+        class="code-pulse-toolbar pointer-events-none flex h-9 items-center justify-between gap-2 bg-gradient-to-b from-background/95 via-background/85 to-background/70 px-3 opacity-0 backdrop-blur-md transition-opacity duration-150"
       >
-        <button
-          type="button"
-          class="rounded-md px-2 py-0.5 text-[11px] transition-colors"
-          :class="
-            mode === 'merged' ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground'
-          "
-          :aria-pressed="mode === 'merged'"
-          @click="mode = 'merged'"
+        <div
+          data-tauri-drag-region="false"
+          class="app-no-drag inline-flex shrink-0 rounded-lg bg-muted p-0.5"
         >
-          {{ t("codePulse.modeMerged") }}
-        </button>
-        <button
-          type="button"
-          class="rounded-md px-2 py-0.5 text-[11px] transition-colors"
-          :class="
-            mode === 'split' ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground'
-          "
-          :aria-pressed="mode === 'split'"
-          @click="mode = 'split'"
-        >
-          {{ t("codePulse.modeSplit") }}
-        </button>
-      </div>
-      <div class="flex min-w-0 flex-1 items-center justify-center self-stretch">
-        <span
-          class="h-1 w-8 rounded-full bg-muted-foreground/40 opacity-0 transition-opacity duration-150 group-hover:opacity-100"
-          aria-hidden="true"
-        />
-      </div>
-      <div
-        data-tauri-drag-region="false"
-        class="app-no-drag flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 focus-within:opacity-100"
-      >
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          class="size-7"
-          :class="alwaysOnTop ? 'text-primary hover:text-primary' : 'text-muted-foreground'"
-          :title="t('codePulse.alwaysOnTop')"
-          :aria-label="t('codePulse.alwaysOnTop')"
-          :aria-pressed="alwaysOnTop"
-          @click="toggleAlwaysOnTop"
-        >
-          <Pin v-if="alwaysOnTop" class="size-3.5" />
-          <PinOff v-else class="size-3.5" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          class="size-7 hover:bg-destructive/10 hover:text-destructive"
-          :title="t('common.close')"
-          :aria-label="t('common.close')"
-          @click="getCurrentWindow().close()"
-        >
-          <X class="size-4" />
-        </Button>
-      </div>
-    </header>
+          <button
+            type="button"
+            class="rounded-md px-2 py-0.5 text-[11px] transition-colors"
+            :class="
+              mode === 'merged' ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground'
+            "
+            :aria-pressed="mode === 'merged'"
+            @click="mode = 'merged'"
+          >
+            {{ t("codePulse.modeMerged") }}
+          </button>
+          <button
+            type="button"
+            class="rounded-md px-2 py-0.5 text-[11px] transition-colors"
+            :class="
+              mode === 'split' ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground'
+            "
+            :aria-pressed="mode === 'split'"
+            @click="mode = 'split'"
+          >
+            {{ t("codePulse.modeSplit") }}
+          </button>
+        </div>
+        <div data-tauri-drag-region="false" class="app-no-drag flex shrink-0 items-center gap-0.5">
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            class="size-7"
+            :class="alwaysOnTop ? 'text-primary hover:text-primary' : 'text-muted-foreground'"
+            :title="t('codePulse.alwaysOnTop')"
+            :aria-label="t('codePulse.alwaysOnTop')"
+            :aria-pressed="alwaysOnTop"
+            @click="toggleAlwaysOnTop"
+          >
+            <Pin v-if="alwaysOnTop" class="size-3.5" />
+            <PinOff v-else class="size-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            class="size-7 hover:bg-destructive/10 hover:text-destructive"
+            :title="t('common.close')"
+            :aria-label="t('common.close')"
+            @click="getCurrentWindow().close()"
+          >
+            <X class="size-4" />
+          </Button>
+        </div>
+      </header>
+      <span
+        class="pointer-events-none absolute left-1/2 top-1/2 h-1 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full bg-muted-foreground/40"
+        aria-hidden="true"
+      />
+    </div>
 
     <header v-if="!standalone" class="flex flex-wrap items-center gap-2 border-b px-2.5 py-2">
       <div class="flex min-w-0 items-center gap-2">
