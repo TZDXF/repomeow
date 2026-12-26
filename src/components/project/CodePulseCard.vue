@@ -67,6 +67,7 @@ const { enabled, snapshot, loading, errorMessage, toggleMonitoring } = useCodePu
   mode = ref<PulseMode>("merged"),
   spanMs = ref<number>(DEFAULT_WINDOW_SPAN_MS),
   followingLatest = ref(true),
+  browsingEndMs = ref<number | null>(null),
   hiddenMarkerKinds = ref<CodePulseMarkerKind[]>([]),
   alwaysOnTop = ref(true),
   resizing = ref(false),
@@ -80,7 +81,9 @@ const { enabled, snapshot, loading, errorMessage, toggleMonitoring } = useCodePu
   );
 
 let toolbarResizeObserver: ResizeObserver | null = null,
-  browsingEndMs: number | null = null,
+  browseSyncTimer: ReturnType<typeof setTimeout> | null = null,
+  pendingBrowseEndMs: number | null = null,
+  cleanupResize: (() => void) | null = null,
   lastAxisDomain = { min: 0, max: 1 };
 
 function cyclePulseMode() {
@@ -103,7 +106,7 @@ const pulseWindow = computed(() => {
     latest,
     earliest,
     spanMs.value,
-    followingLatest.value ? null : browsingEndMs,
+    followingLatest.value ? null : browsingEndMs.value,
   );
 });
 
@@ -212,6 +215,7 @@ const chartOption = computed<EChartsCoreOption>(() => {
     isCompact: props.compact,
     spanMs: spanMs.value,
     window: pulseWindow.value,
+    spanControlsInFlow: props.standalone,
     theme: {
       axis: resolveCssColor("--muted-foreground", "#888888"),
       border: resolveCssColor("--border", "#e5e5e5"),
@@ -251,7 +255,21 @@ function toFiniteNumber(value: unknown): number | undefined {
   return Number.isFinite(num) ? num : undefined;
 }
 
-/** 平移事件只更新非响应式历史锚点；仅在「跟随最新 / 浏览历史」状态切换时触发 option 重建。 */
+const BROWSE_SYNC_INTERVAL_MS = 60;
+
+function clearBrowseSyncTimer() {
+  if (browseSyncTimer !== null) {
+    clearTimeout(browseSyncTimer);
+    browseSyncTimer = null;
+  }
+  pendingBrowseEndMs = null;
+}
+
+/**
+ * 平移时 ECharts 内部视口立即移动；这里以 60ms 节流把历史窗口终点写入响应式 ref，
+ * 让窗口内事件标记与 split 活跃 worktree 跟随更新，同时 option 的 startValue/endValue
+ * 始终对齐当前视口，不会因重建 option 而跳回最新。
+ */
 function onDataZoom(payload: unknown) {
   const raw = (payload ?? {}) as Record<string, unknown>,
     batch = Array.isArray(raw.batch)
@@ -268,7 +286,7 @@ function onDataZoom(payload: unknown) {
     return;
   }
   const next = applyPanToViewport(
-    { spanMs: spanMs.value, endMs: browsingEndMs },
+    { spanMs: spanMs.value, endMs: browsingEndMs.value },
     nextEndMs,
     latestPulseTimestamp(
       snapshot.value?.series ?? [],
@@ -276,10 +294,15 @@ function onDataZoom(payload: unknown) {
       snapshot.value?.updatedAtMs ?? Date.now(),
     ),
   );
-  browsingEndMs = next.endMs;
-  const isFollowing = next.endMs === null;
-  if (followingLatest.value !== isFollowing) {
-    followingLatest.value = isFollowing;
+  pendingBrowseEndMs = next.endMs;
+  if (browseSyncTimer === null) {
+    browseSyncTimer = setTimeout(() => {
+      browseSyncTimer = null;
+      const committedEnd = pendingBrowseEndMs;
+      pendingBrowseEndMs = null;
+      browsingEndMs.value = committedEnd;
+      followingLatest.value = committedEnd === null;
+    }, BROWSE_SYNC_INTERVAL_MS);
   }
 }
 
@@ -287,13 +310,17 @@ function selectSpanPreset(nextSpanMs: number) {
   if (spanMs.value === nextSpanMs) {
     return;
   }
-  const next = applySpanPreset({ spanMs: spanMs.value, endMs: browsingEndMs }, nextSpanMs);
-  browsingEndMs = next.endMs;
+  const currentEnd = browseSyncTimer !== null ? pendingBrowseEndMs : browsingEndMs.value;
+  clearBrowseSyncTimer();
+  const next = applySpanPreset({ spanMs: spanMs.value, endMs: currentEnd }, nextSpanMs);
+  browsingEndMs.value = next.endMs;
+  followingLatest.value = next.endMs === null;
   spanMs.value = next.spanMs;
 }
 
 function backToLatest() {
-  browsingEndMs = null;
+  clearBrowseSyncTimer();
+  browsingEndMs.value = null;
   followingLatest.value = true;
 }
 
@@ -340,36 +367,81 @@ async function toggleAlwaysOnTop() {
   }
 }
 
-async function startResize(event: PointerEvent) {
+function startResize(event: PointerEvent) {
   if (!props.standalone) {
     return;
   }
   event.preventDefault();
   event.stopPropagation();
-  const win = getCurrentWindow(),
-    factor = await win.scaleFactor(),
-    size = await win.innerSize(),
-    startWidth = size.width / factor,
-    startHeight = size.height / factor,
+  cleanupResize?.();
+
+  // 必须在任何 await 之前同步取出 currentTarget / pointerId / 坐标：await 后事件对象会被回收。
+  const handle = event.currentTarget as HTMLElement | null,
+    pointerId = event.pointerId,
     startX = event.screenX,
-    startY = event.screenY;
-  resizing.value = true;
-  const target = event.currentTarget as HTMLElement;
-  target.setPointerCapture?.(event.pointerId);
+    startY = event.screenY,
+    win = getCurrentWindow();
+  try {
+    handle?.setPointerCapture?.(pointerId);
+  } catch {
+    // 指针已释放或不支持捕获时仍可依赖 window 级监听
+  }
+
+  let finished = false,
+    sizeReady = false,
+    startWidth = 0,
+    startHeight = 0;
   const onMove = (move: PointerEvent) => {
+    if (finished || !sizeReady) {
+      return;
+    }
     const width = Math.max(MIN_WINDOW_WIDTH, Math.round(startWidth + move.screenX - startX)),
       height = Math.max(MIN_WINDOW_HEIGHT, Math.round(startHeight + move.screenY - startY));
     void win.setSize(new LogicalSize(width, height));
   };
   const onEnd = () => {
+    if (finished) {
+      return;
+    }
+    finished = true;
+    sizeReady = false;
     resizing.value = false;
     window.removeEventListener("pointermove", onMove);
     window.removeEventListener("pointerup", onEnd);
     window.removeEventListener("pointercancel", onEnd);
+    window.removeEventListener("blur", onEnd);
+    try {
+      if (handle?.hasPointerCapture?.(pointerId) !== false) {
+        handle?.releasePointerCapture?.(pointerId);
+      }
+    } catch {
+      // 浏览器/原生层已提前释放捕获时静默收尾
+    }
+    if (cleanupResize === onEnd) {
+      cleanupResize = null;
+    }
   };
+  cleanupResize = onEnd;
   window.addEventListener("pointermove", onMove);
   window.addEventListener("pointerup", onEnd);
   window.addEventListener("pointercancel", onEnd);
+  window.addEventListener("blur", onEnd);
+
+  void (async () => {
+    try {
+      const factor = await win.scaleFactor(),
+        size = await win.innerSize();
+      if (finished) {
+        return;
+      }
+      startWidth = size.width / factor;
+      startHeight = size.height / factor;
+      sizeReady = true;
+      resizing.value = true;
+    } catch {
+      onEnd();
+    }
+  })();
 }
 
 onMounted(async () => {
@@ -388,6 +460,8 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  clearBrowseSyncTimer();
+  cleanupResize?.();
   toolbarResizeObserver?.disconnect();
   toolbarResizeObserver = null;
 });
@@ -601,12 +675,22 @@ onBeforeUnmount(() => {
           ]"
         >
           <template v-if="displayedSeries.length">
+            <div class="min-h-0 flex-1">
+              <EChart :option="chartOption" @datazoom="onDataZoom" />
+            </div>
             <div
-              class="app-no-drag absolute right-2 top-1.5 z-10 flex items-center gap-0.5 rounded-md border border-border/60 bg-background/90 p-0.5 backdrop-blur-sm"
+              data-testid="code-pulse-span-controls"
+              class="code-pulse-span-controls app-no-drag flex shrink-0 flex-wrap items-center justify-end"
+              :class="
+                standalone
+                  ? 'gap-1 border-t border-border/40 bg-background/85 px-2 py-1 pr-6'
+                  : 'absolute right-2 top-1.5 z-10 gap-0.5 rounded-md border border-border/60 bg-background/90 p-0.5 backdrop-blur-sm'
+              "
             >
               <button
                 v-if="!followingLatest"
                 type="button"
+                data-testid="code-pulse-back-to-latest"
                 class="rounded px-1.5 py-0.5 font-medium text-primary transition-colors hover:bg-muted"
                 :class="compact ? 'text-[9px]' : 'text-[10px]'"
                 @click="backToLatest"
@@ -617,6 +701,7 @@ onBeforeUnmount(() => {
                 v-for="preset in WINDOW_SPAN_PRESETS_MS"
                 :key="preset"
                 type="button"
+                data-testid="code-pulse-span-preset"
                 :aria-pressed="spanMs === preset"
                 :title="spanPresetLabel(preset)"
                 class="rounded tabular-nums transition-colors"
@@ -630,9 +715,6 @@ onBeforeUnmount(() => {
               >
                 {{ spanPresetLabel(preset) }}
               </button>
-            </div>
-            <div class="min-h-0 flex-1">
-              <EChart :option="chartOption" @datazoom="onDataZoom" />
             </div>
             <div
               v-if="mode === 'split'"

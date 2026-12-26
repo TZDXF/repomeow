@@ -427,6 +427,8 @@ export interface BuildCodePulseOptionInput {
   isCompact: boolean;
   spanMs: number;
   window: PulseWindowRange;
+  /** 跨度档位控件位于图表底部文档流中（独立浮窗），网格顶部无需为其预留悬浮控件高度。 */
+  spanControlsInFlow?: boolean;
   theme: CodePulseThemeColors;
   labels: CodePulseLabels;
   seriesTitle: (series: CodePulseSeries) => string;
@@ -656,9 +658,18 @@ export function renderCodePulseTooltip(
 /**
  * 构建代码心跳 ECharts option：
  * - merged 为原生 candlestick（阳线浅色/背景空心 + 实色边框，阴线实色填充），叠加隐藏副 y 轴顶部事件标记带；
- * - x 轴为纯时间轴（min/max 限定总时间域），dataZoom 用 startValue/endValue + min/maxValueSpan + zoomLock 锁定窗口跨度；
- * - 滚轮仅平移（moveOnMouseWheel: true, zoomOnMouseWheel: false），鼠标拖拽平移（moveOnMouseDown: true）。
+ * - x 轴为纯时间轴（min/max 限定总时间域），dataZoom 用 startValue/endValue + 等值 min/maxValueSpan 固定窗口跨度；
+ * - inside 不能用 zoomLock:true（ECharts 会将其归为 move-only 而不绑滚轮），改以 zoomLock:false +
+ *   minValueSpan=maxValueSpan 锁定跨度，滚轮仅平移（moveOnMouseWheel:true, zoomOnMouseWheel:false）且拖拽平移生效；
+ *   slider 自身仍保留 zoomLock:true 与等值跨度约束。
  */
+function pulseGridTop(isCompact: boolean, spanControlsInFlow: boolean): number {
+  if (spanControlsInFlow) {
+    return isCompact ? 24 : 28;
+  }
+  return isCompact ? 32 : 44;
+}
+
 export function buildCodePulseOption(input: BuildCodePulseOptionInput) {
   const {
       series,
@@ -687,9 +698,9 @@ export function buildCodePulseOption(input: BuildCodePulseOptionInput) {
       endValue: timeWindow.end,
       minValueSpan: spanMs,
       maxValueSpan: spanMs,
-      zoomLock: true,
+      zoomLock: false,
       moveOnMouseDown: true,
-      moveOnMouseMove: false,
+      moveOnMouseMove: true,
       moveOnMouseWheel: true,
       zoomOnMouseWheel: false,
       preventDefaultMouseMove: false,
@@ -736,7 +747,7 @@ export function buildCodePulseOption(input: BuildCodePulseOptionInput) {
     grid: {
       left: 8,
       right: 14,
-      top: isCompact ? 32 : 44,
+      top: pulseGridTop(isCompact, Boolean(input.spanControlsInFlow)),
       bottom: isCompact ? 8 : 22,
       containLabel: true,
     },

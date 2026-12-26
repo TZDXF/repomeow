@@ -203,8 +203,10 @@ describe("code pulse helpers", () => {
     expect(inside.endValue).toBe(window.end);
     expect(inside.minValueSpan).toBe(DEFAULT_WINDOW_SPAN_MS);
     expect(inside.maxValueSpan).toBe(DEFAULT_WINDOW_SPAN_MS);
-    expect(inside.zoomLock).toBe(true);
+    // ECharts 6 中 zoomLock:true 会被归为 move-only 而不绑定滚轮；跨度改由等值 min/maxValueSpan 锁定。
+    expect(inside.zoomLock).toBe(false);
     expect(inside.moveOnMouseDown).toBe(true);
+    expect(inside.moveOnMouseMove).toBe(true);
     expect(inside.moveOnMouseWheel).toBe(true);
     expect(inside.zoomOnMouseWheel).toBe(false);
 
@@ -228,6 +230,86 @@ describe("code pulse helpers", () => {
       seriesColors: ["#10b981"],
     });
     expect(compactOption.dataZoom).toHaveLength(1);
+  });
+
+  it("supports inside pan datazoom actions with fixed span and non-overlapping option window", () => {
+    const latest = T0 + 180 * MIN,
+      span = DEFAULT_WINDOW_SPAN_MS,
+      baseWindow = resolvePulseWindow(latest, T0, span, latest - 60 * MIN),
+      candles = Array.from({ length: 181 }, (_, i) => ({
+        ...candle,
+        timestampMs: T0 + i * MIN,
+        open: 100 + i,
+        close: 101 + i,
+      })),
+      option = buildCodePulseOption({
+        series: [makeSeries("all", candles)],
+        markers: [],
+        isSplit: false,
+        isCompact: false,
+        spanMs: span,
+        window: baseWindow,
+        spanControlsInFlow: true,
+        theme,
+        labels,
+        seriesTitle: (s) => s.label,
+        seriesColors: ["#10b981"],
+      });
+    expect(option.grid.top).toBe(28);
+    expect(option.dataZoom[0]).toMatchObject({
+      zoomLock: false,
+      moveOnMouseDown: true,
+      moveOnMouseMove: true,
+      moveOnMouseWheel: true,
+      zoomOnMouseWheel: false,
+      minValueSpan: span,
+      maxValueSpan: span,
+    });
+    expect(option.dataZoom[1]).toMatchObject({
+      zoomLock: true,
+      minValueSpan: span,
+      maxValueSpan: span,
+    });
+
+    const chart = initECharts(null, undefined, {
+      renderer: "svg",
+      ssr: true,
+      width: 500,
+      height: 240,
+    });
+    try {
+      chart.setOption(option);
+      const ranges: { start: number; end: number; span: number }[] = [];
+      chart.on("datazoom", (event: unknown) => {
+        const raw = event as Record<string, unknown>,
+          entry = (Array.isArray(raw.batch) ? raw.batch[0] : raw) as Record<string, unknown>,
+          domainSpan = baseWindow.axisMax - baseWindow.axisMin,
+          start =
+            entry.startValue !== undefined
+              ? Number(entry.startValue)
+              : baseWindow.axisMin + (Number(entry.start) / 100) * domainSpan,
+          end =
+            entry.endValue !== undefined
+              ? Number(entry.endValue)
+              : baseWindow.axisMin + (Number(entry.end) / 100) * domainSpan;
+        ranges.push({ start, end, span: end - start });
+      });
+      for (const agoMinutes of [20, 60, 100, 140]) {
+        const targetEnd = latest - agoMinutes * MIN;
+        chart.dispatchAction({
+          type: "dataZoom",
+          startValue: targetEnd - span,
+          endValue: targetEnd,
+        });
+      }
+      expect(ranges).toHaveLength(4);
+      for (const range of ranges) {
+        expect(range.span).toBeCloseTo(span, 6);
+      }
+      expect(ranges.map((r) => Math.round((latest - r.end) / MIN))).toEqual([20, 60, 100, 140]);
+    } finally {
+      chart.dispose();
+    }
   });
 
   it("clusters nearby markers, prioritizes worktree_add lanes and styles high-visibility points", () => {

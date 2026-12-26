@@ -322,14 +322,6 @@ impl TrackedSeries {
         (added, removed)
     }
 
-    /// 自初始基线（首桶 open）起累计的净行数变化；首桶原地更新时 close 会变而 open 不变，口径仍准确。
-    fn cumulative_net_lines(&self) -> i64 {
-        match (self.candles.first(), self.candles.last()) {
-            (Some(first), Some(last)) => last.close - first.open,
-            _ => 0,
-        }
-    }
-
     fn to_public(&self) -> CodePulseSeries {
         CodePulseSeries {
             id: self.meta.id.clone(),
@@ -522,7 +514,8 @@ impl SeriesStore {
         let mut series = Vec::with_capacity(self.worktrees.len() + 1);
         if let Some(aggregate) = &self.aggregate {
             let mut public = aggregate.to_public();
-            public.net_lines = aggregate.cumulative_net_lines();
+            // 汇总 net_lines 与顶层 snapshot.net_lines 统一为会话净变化口径；蜡烛 open/close 仍只描述当前保留窗口的开收盘。
+            public.net_lines = self.session_added - self.session_removed;
             series.push(public);
         }
         let mut worktrees: Vec<&TrackedSeries> = self.worktrees.values().collect();
@@ -934,18 +927,21 @@ fn build_snapshot(
         .collect();
     let worktrees = scans
         .iter()
-        .map(|scan| CodePulseWorktree {
-            path: scan.info.path.clone(),
-            branch: scan.info.branch.clone(),
-            head: scan.info.head.clone(),
-            is_main: scan.info.is_main,
-            total_lines: scan.total_lines,
-            code_files: scan.code_files,
-            net_lines: scan.total_lines as i64
-                - initial_by_path
-                    .get(scan.info.path.as_str())
-                    .copied()
-                    .unwrap_or(scan.total_lines as i64),
+        .map(|scan| {
+            let clean_path = crate::path_util::clean_str(&scan.info.path);
+            CodePulseWorktree {
+                path: scan.info.path.clone(),
+                branch: scan.info.branch.clone(),
+                head: scan.info.head.clone(),
+                is_main: scan.info.is_main,
+                total_lines: scan.total_lines,
+                code_files: scan.code_files,
+                net_lines: scan.total_lines as i64
+                    - initial_by_path
+                        .get(clean_path.as_str())
+                        .copied()
+                        .unwrap_or(scan.total_lines as i64),
+            }
         })
         .collect();
     CodePulseSnapshot {
@@ -1324,10 +1320,7 @@ fn finish_pending_subscription(
         .get(subscriber)
         .is_some_and(|pending| pending.project_id == project_id && pending.token == token);
     if !alive {
-        return Err(AppError::coded(
-            ErrorCode::IoError,
-            "code pulse subscription cancelled before scan completed",
-        ));
+        return Err(cancelled_subscription_error());
     }
     reg.pending.remove(subscriber);
 
@@ -1355,26 +1348,44 @@ struct SubscribeOutcome {
     new_session: Option<Arc<PulseSession>>,
 }
 
-fn subscribe_with<F>(project_id: i64, subscriber: &str, scan: F) -> AppResult<SubscribeOutcome>
-where
-    F: FnOnce() -> AppResult<PulseData>,
-{
+fn cancelled_subscription_error() -> AppError {
+    AppError::coded(
+        ErrorCode::IoError,
+        "code pulse subscription cancelled before scan completed",
+    )
+}
+
+fn pending_subscription_active(project_id: i64, subscriber: &str, token: u64) -> bool {
+    let reg = registry().lock().unwrap();
+    reg.pending
+        .get(subscriber)
+        .is_some_and(|pending| pending.project_id == project_id && pending.token == token)
+}
+
+fn prepare_subscription(project_id: i64, subscriber: &str) -> AppResult<SubscribeStart> {
     if subscriber.trim().is_empty() {
         return Err(AppError::coded(
             ErrorCode::InvalidPath,
             "empty code pulse subscriber",
         ));
     }
-    let token = match start_subscription(project_id, subscriber) {
-        SubscribeStart::AlreadyActive(snapshot) => {
-            return Ok(SubscribeOutcome {
-                snapshot,
-                new_session: None,
-            });
-        }
-        SubscribeStart::Pending(token) => token,
-    };
+    Ok(start_subscription(project_id, subscriber))
+}
 
+/// 使用调用线程预先登记的 token 执行扫描与提交。若任务在阻塞队列排队期间窗口已关闭，
+/// pending token 已被作废，这里在开始昂贵扫描前直接拒绝；扫描完成提交时还会在同一把 registry 锁下复核。
+fn subscribe_pending_with<F>(
+    project_id: i64,
+    subscriber: &str,
+    token: u64,
+    scan: F,
+) -> AppResult<SubscribeOutcome>
+where
+    F: FnOnce() -> AppResult<PulseData>,
+{
+    if !pending_subscription_active(project_id, subscriber, token) {
+        return Err(cancelled_subscription_error());
+    }
     // 耗时扫描期间不持有 registry 锁，窗口 Destroyed / CloseRequested 与 unsubscribe 可随时作废 pending。
     let data = match scan() {
         Ok(data) => data,
@@ -1391,20 +1402,28 @@ where
     })
 }
 
-fn subscribe_sync(
+#[cfg(test)]
+fn subscribe_with<F>(project_id: i64, subscriber: &str, scan: F) -> AppResult<SubscribeOutcome>
+where
+    F: FnOnce() -> AppResult<PulseData>,
+{
+    match prepare_subscription(project_id, subscriber)? {
+        SubscribeStart::AlreadyActive(snapshot) => Ok(SubscribeOutcome {
+            snapshot,
+            new_session: None,
+        }),
+        SubscribeStart::Pending(token) => {
+            subscribe_pending_with(project_id, subscriber, token, scan)
+        }
+    }
+}
+
+fn finalize_subscribe_outcome(
     app: &AppHandle,
     project_id: i64,
     subscriber: &str,
+    outcome: SubscribeOutcome,
 ) -> AppResult<CodePulseSnapshot> {
-    let outcome = subscribe_with(project_id, subscriber, || {
-        let project = project_for(app, project_id)?;
-        if !Path::new(&project.path).is_dir() {
-            return Err(AppError::coded(ErrorCode::InvalidPath, project.path));
-        }
-        let root_path = crate::path_util::clean_str(&project.path);
-        Ok(PulseData::initial(&project, root_path))
-    })?;
-
     if let Some(session) = outcome.new_session {
         // 扫描刚提交完窗口就关闭时，session.stop 已被置位，worker 启动即退出，不会遗留监听。
         let worker_session = session.clone();
@@ -1421,15 +1440,52 @@ fn subscribe_sync(
     Ok(outcome.snapshot)
 }
 
+fn subscribe_pending_sync(
+    app: &AppHandle,
+    project_id: i64,
+    subscriber: &str,
+    token: u64,
+) -> AppResult<CodePulseSnapshot> {
+    let outcome = subscribe_pending_with(project_id, subscriber, token, || {
+        let project = project_for(app, project_id)?;
+        if !Path::new(&project.path).is_dir() {
+            return Err(AppError::coded(ErrorCode::InvalidPath, project.path));
+        }
+        let root_path = crate::path_util::clean_str(&project.path);
+        Ok(PulseData::initial(&project, root_path))
+    })?;
+    finalize_subscribe_outcome(app, project_id, subscriber, outcome)
+}
+
 #[tauri::command]
 pub async fn subscribe_code_pulse(
     app: AppHandle,
     project_id: i64,
     subscriber: String,
 ) -> AppResult<CodePulseSnapshot> {
-    tauri::async_runtime::spawn_blocking(move || subscribe_sync(&app, project_id, &subscriber))
-        .await
-        .map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?
+    // 必须在投递 spawn_blocking 之前在调用线程登记 pending token：否则窗口在任务排队期间关闭时，
+    // 关闭清理看不到尚未登记的订阅，迟到任务会在窗口消失后才登记并遗留无订阅者的会话。
+    match prepare_subscription(project_id, &subscriber)? {
+        SubscribeStart::AlreadyActive(snapshot) => {
+            emit_snapshot(&app, &snapshot);
+            Ok(snapshot)
+        }
+        SubscribeStart::Pending(token) => {
+            let cleanup_subscriber = subscriber.clone();
+            let task_subscriber = subscriber;
+            match tauri::async_runtime::spawn_blocking(move || {
+                subscribe_pending_sync(&app, project_id, &task_subscriber, token)
+            })
+            .await
+            {
+                Ok(result) => result,
+                Err(err) => {
+                    cancel_pending(project_id, &cleanup_subscriber, token);
+                    Err(AppError::coded(ErrorCode::IoError, err.to_string()))
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -1620,7 +1676,11 @@ mod tests {
         assert_eq!(candle.removed, 25);
         assert_eq!(candle.high, 120);
         assert_eq!(candle.low, 75);
-        assert_eq!(aggregate.cumulative_net_lines(), -5);
+        assert_eq!(
+            aggregate.candles.last().unwrap().close - aggregate.candles.first().unwrap().open,
+            -5,
+            "蜡烛窗口开收盘净差保持窗口口径"
+        );
         assert_eq!(aggregate.to_public().net_lines, -5);
         let snap = build_snapshot(0, "test", "/repo", &store, &[], &[]);
         assert_eq!(snap.net_lines, -5);
@@ -1730,10 +1790,11 @@ mod tests {
         assert_eq!(snap.total_lines, 1100, "total_lines 保留当前存量总和语义");
         assert_eq!(snap.net_lines, 0, "顶部净增不受新 worktree 存量影响");
         assert_eq!(snap.session_added, 0);
+        let wt_path = crate::path_util::clean_str("/wt");
         let new_wt = snap
             .series
             .iter()
-            .find(|s| s.path.as_deref() == Some("/wt"))
+            .find(|s| s.path.as_deref() == Some(wt_path.as_str()))
             .expect("new worktree series");
         assert_eq!(new_wt.net_lines, 0, "新 worktree 自身 net_lines 从基线起算");
 
@@ -1832,7 +1893,11 @@ mod tests {
             ),
             (3, 0)
         );
-        assert!(!store.worktrees.contains_key("/wt"));
+        assert!(
+            !store
+                .worktrees
+                .contains_key(&crate::path_util::clean_str("/wt"))
+        );
         let aggregate = store.aggregate.as_ref().unwrap();
         assert_eq!(aggregate.candles.len(), 2);
         let candle = aggregate.candles.last().unwrap();
@@ -1851,6 +1916,93 @@ mod tests {
         assert_eq!(snap.total_lines, 103);
         assert_eq!(snap.net_lines, 3);
         assert_eq!(snap.session_removed, 0);
+    }
+
+    #[test]
+    fn candle_truncation_keeps_summary_net_lines_on_session_basis() {
+        let t0 = aligned_base_ms();
+        let mut store = SeriesStore::default();
+        store.apply_at(&[fake_scan("/repo", "main", &[("a.rs", 100)])], t0);
+        // 初始占位桶 + 361 个连续 +1 桶 = 362 桶，触发 MAX_CANDLES=360 截断最旧 2 桶。
+        for minute in 1..=361 {
+            store.apply_at(
+                &[fake_scan("/repo", "main", &[("a.rs", 100 + minute)])],
+                t0 + minute as i64 * BUCKET_PERIOD_MS,
+            );
+        }
+        let aggregate = store.aggregate.as_ref().unwrap();
+        assert_eq!(aggregate.candles.len(), MAX_CANDLES);
+        let first = aggregate.candles.first().unwrap();
+        let last = aggregate.candles.last().unwrap();
+        assert_eq!((first.open, last.close), (101, 461));
+        assert_eq!(
+            last.close - first.open,
+            360,
+            "保留窗口内的首尾净差仅为窗口口径"
+        );
+
+        let snap = build_snapshot(0, "test", "/repo", &store, &[], &[]);
+        assert_eq!(snap.series[0].id, aggregate_label());
+        assert_eq!(snap.series[0].net_lines, 361);
+        assert_eq!(snap.net_lines, 361);
+        assert_eq!(snap.session_added, 361);
+        assert_eq!(snap.session_removed, 0);
+
+        // 再混入 -20 行删除，会话净变化为 341，汇总序列与顶层仍保持一致。
+        store.apply_at(
+            &[fake_scan("/repo", "main", &[("a.rs", 100 + 361 - 20)])],
+            t0 + 362 * BUCKET_PERIOD_MS,
+        );
+        let snap_after_remove = build_snapshot(0, "test", "/repo", &store, &[], &[]);
+        assert_eq!(snap_after_remove.net_lines, 341);
+        assert_eq!(snap_after_remove.series[0].net_lines, 341);
+        assert_eq!(snap_after_remove.session_removed, 20);
+    }
+
+    #[test]
+    fn subscription_cancelled_while_queued_before_scan_never_scans_or_creates_session() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::Barrier;
+
+        let project_id = -98_410_020;
+        let window_label = "code-pulse-9420";
+        let subscriber = "code-pulse-9420:queued-close";
+
+        // 模拟 async 命令调用线程在投递 spawn_blocking 前完成 pending 登记。
+        let token = match prepare_subscription(project_id, subscriber).unwrap() {
+            SubscribeStart::Pending(token) => token,
+            SubscribeStart::AlreadyActive(_) => panic!("expected pending subscription"),
+        };
+        assert!(registry().lock().unwrap().pending.contains_key(subscriber));
+
+        // 阻塞 barrier 模拟已投递但尚未开始执行扫描的排队任务：只有主线程放行后 worker 才能继续。
+        let release_barrier = Arc::new(Barrier::new(2));
+        let scanned_count = Arc::new(AtomicUsize::new(0));
+        let worker_barrier = release_barrier.clone();
+        let worker_scans = scanned_count.clone();
+        let worker = std::thread::spawn(move || {
+            worker_barrier.wait();
+            subscribe_pending_with(project_id, subscriber, token, || {
+                worker_scans.fetch_add(1, Ordering::SeqCst);
+                Ok(dummy_pulse_data())
+            })
+        });
+
+        // worker 正停在 barrier 上（任务尚未开始）：此时窗口 CloseRequested / Destroyed 触发清理。
+        remove_window_subscribers(project_id, window_label);
+        assert!(!registry().lock().unwrap().pending.contains_key(subscriber));
+
+        release_barrier.wait();
+        let outcome = worker.join().unwrap();
+        assert!(outcome.is_err());
+        assert_eq!(
+            scanned_count.load(Ordering::SeqCst),
+            0,
+            "作废 token 的迟到排队任务不得再执行全量扫描"
+        );
+        let reg = registry().lock().unwrap();
+        assert!(!reg.sessions.contains_key(&project_id));
+        assert!(!reg.pending.contains_key(subscriber));
     }
 
     #[test]
@@ -2080,11 +2232,7 @@ mod tests {
         });
 
         started_rx.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(registry()
-            .lock()
-            .unwrap()
-            .pending
-            .contains_key(subscriber));
+        assert!(registry().lock().unwrap().pending.contains_key(subscriber));
 
         // 窗口在首次扫描尚未写入 sessions 前销毁：pending 被作废，sessions 仍为空。
         remove_window_subscribers(project_id, window_label);
