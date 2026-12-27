@@ -128,7 +128,10 @@ function preview(resource: ResourceChoice) {
   if (props.kind === "skills") {
     if (resource.id.startsWith("local:")) {
       // 同名多副本时以主来源(id 内嵌的认领目录)为准,而非首个部署记录。
-      const dir = resource.id.slice("local:skills:".length) || records(resource.id)[0]?.path;
+      const dir =
+        resource.localSource?.storedSkillDir ||
+        resource.id.slice("local:skills:".length) ||
+        records(resource.id)[0]?.path;
       if (dir) {
         void router.push({
           name: "resource-skill",

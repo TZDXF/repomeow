@@ -19,6 +19,8 @@ import {
   localImportTargetOf,
   localResourceForItem,
   resourceSelectable,
+  unmanagedOwnerSource,
+  unmanagedOwners,
   type UnmanagedItem,
 } from "./use-project-resource-data";
 
@@ -134,15 +136,18 @@ export function useResourceActions(options: ResourceActionsOptions) {
 
   /**
    * 非托管资源直接配置 Agent(无需导入资源库):直接把点击后的目标 Agent 集合交给
-   * 本地来源部署接口,一次调用完成来源记录与目标部署;来源原始文件/配置不会被删除或覆盖。
+   * 本地来源部署接口,一次调用完成来源记录与目标部署;取消来源时由后端先转存项目副本。
    */
   async function configureUnmanaged(item: UnmanagedItem, agent: ProjectAiTarget) {
     if (!options.data.value || toggling.value) {
       return;
     }
     const existingLocal = localResourceForItem(options.data.value.resources, options.kind(), item),
+      owner = unmanagedOwnerSource(item, agent.id, options.targets(), options.kind()),
       current = new Set(
-        existingLocal ? options.records(existingLocal.id).map((d) => d.agentId) : [],
+        existingLocal
+          ? options.records(existingLocal.id).map((d) => d.agentId)
+          : unmanagedOwners(item, options.targets(), options.kind()),
       );
     if (current.has(agent.id)) {
       current.delete(agent.id);
@@ -154,7 +159,7 @@ export function useResourceActions(options: ResourceActionsOptions) {
       const result = await assignLocalProjectResource({
         path: options.projectPath(),
         kind: options.kind(),
-        source: item.source,
+        source: owner || item.source,
         name: options.kind() === "mcp" ? item.name : undefined,
         agentIds: [...current],
         expectedRevision: options.data.value.revision,
@@ -264,25 +269,12 @@ export function useResourceActions(options: ResourceActionsOptions) {
       for (const target of targets) {
         try {
           const snapshot = await loadProjectResources(options.projectPath(), options.kind()),
-            localSource =
-              target.id.startsWith("local:") || target.localSource
-                ? localImportTargetOf(target, options.records(target.id), options.kind())
-                : null,
-            result = localSource
-              ? await assignLocalProjectResource({
-                  path: options.projectPath(),
-                  kind: options.kind(),
-                  source: localSource.source,
-                  name: localSource.name,
-                  agentIds: [],
-                  expectedRevision: snapshot.revision,
-                })
-              : await removeProjectResource({
-                  path: options.projectPath(),
-                  kind: options.kind(),
-                  resourceId: target.id,
-                  expectedRevision: snapshot.revision,
-                });
+            result = await removeProjectResource({
+              path: options.projectPath(),
+              kind: options.kind(),
+              resourceId: target.id,
+              expectedRevision: snapshot.revision,
+            });
           if (result.failures.length) {
             failed += result.failures.length;
             for (const f of result.failures) {

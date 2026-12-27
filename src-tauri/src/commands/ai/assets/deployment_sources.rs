@@ -22,17 +22,17 @@ pub struct ResourceChoice {
 pub(super) enum Source {
     Skill(Skill),
     Mcp(McpServer),
-    /// 本地来源技能:内容以项目内来源目录为准。
-    LocalSkill(LocalResource),
+    /// 本地技能及解析后的实际来源目录（项目内或项目专属存储）。
+    LocalSkill(LocalResource, PathBuf),
     /// 本地来源 MCP:附带来源配置解析出的通用定义。
-    LocalMcp(LocalResource, McpServer),
+    LocalMcp(LocalResource, Box<McpServer>, Value),
 }
 impl Source {
     pub(super) fn id(&self) -> &str {
         match self {
             Self::Skill(s) => &s.id,
             Self::Mcp(s) => &s.id,
-            Self::LocalSkill(l) | Self::LocalMcp(l, _) => &l.id,
+            Self::LocalSkill(l, _) | Self::LocalMcp(l, ..) => &l.id,
         }
     }
     pub(super) fn choice(&self) -> ResourceChoice {
@@ -61,7 +61,7 @@ impl Source {
                 source_dirs: None,
                 local_source: None,
             },
-            Self::LocalSkill(l) => ResourceChoice {
+            Self::LocalSkill(l, path) => ResourceChoice {
                 id: l.id.clone(),
                 name: l.name.clone(),
                 description: l.description.clone(),
@@ -70,13 +70,18 @@ impl Source {
                 source: None,
                 source_dirs: Some(l.source_dirs()),
                 local_source: Some(LocalSourceInfo {
+                    stored: l.stored_hash.is_some(),
+                    stored_skill_dir: l
+                        .stored_hash
+                        .as_ref()
+                        .map(|_| crate::path_util::clean_str(&path.to_string_lossy())),
                     source_path: l.source_path.clone(),
                     source_dirs: l.source_dirs(),
                     origin_agent: l.origin_agent.clone(),
                     name: l.name.clone(),
                 }),
             },
-            Self::LocalMcp(l, server) => ResourceChoice {
+            Self::LocalMcp(l, server, _) => ResourceChoice {
                 id: l.id.clone(),
                 name: l.name.clone(),
                 description: server.description.clone().unwrap_or_default(),
@@ -89,6 +94,8 @@ impl Source {
                 source: None,
                 source_dirs: None,
                 local_source: Some(LocalSourceInfo {
+                    stored: l.stored_hash.is_some(),
+                    stored_skill_dir: None,
                     source_path: l.source_path.clone(),
                     source_dirs: l.source_dirs(),
                     origin_agent: l.origin_agent.clone(),
@@ -131,12 +138,7 @@ impl Content {
         }
     }
 }
-pub(super) fn source_content(
-    library: &Library,
-    root: &Path,
-    source: &Source,
-    agent: &str,
-) -> RlResult<Content> {
+pub(super) fn source_content(library: &Library, source: &Source, agent: &str) -> RlResult<Content> {
     match source {
         Source::Skill(skill) => {
             if !is_safe_directory(&skill.directory) {
@@ -150,48 +152,103 @@ pub(super) fn source_content(
             Ok(Content::Skill(tree))
         }
         Source::Mcp(server) => Ok(Content::Mcp(definition(server, mcp_target(agent)?)?)),
-        Source::LocalSkill(local) => {
-            let tree = read_tree(&safe_path(root, &local.source_path)?)?;
+        Source::LocalSkill(local, path) => {
+            let tree = read_tree(path)?;
+            if local
+                .stored_hash
+                .as_ref()
+                .is_some_and(|h| *h != tree_hash(&tree))
+            {
+                return Err(problem("project skill copy changed"));
+            }
             if !tree.contains_key("SKILL.md") {
                 return Err(problem("SKILL.md missing"));
             }
             Ok(Content::Skill(tree))
         }
-        Source::LocalMcp(_, server) => Ok(Content::Mcp(definition(server, mcp_target(agent)?)?)),
+        Source::LocalMcp(local, _, value)
+            if local.stored_hash.is_some() && target(agent)?.mcp_path == local.source_path =>
+        {
+            Ok(Content::Mcp(value.clone()))
+        }
+        Source::LocalMcp(_, server, _) => Ok(Content::Mcp(definition(server, mcp_target(agent)?)?)),
     }
 }
 
 /// 本地来源(非托管认领)解析为与库资源同构的 Source;来源缺失/不可解析时跳过(状态落 sourceMissing)。
-pub(super) fn local_sources(root: &Path, manifest: &Manifest, kind: &str) -> Vec<Source> {
+pub(super) fn local_sources(
+    library: &Library,
+    root: &Path,
+    manifest: &Manifest,
+    kind: &str,
+) -> Vec<Source> {
     manifest
         .locals
         .iter()
         .filter(|l| l.kind == kind)
-        .filter_map(|local| {
-            if kind == "skills" {
-                let path = safe_path(root, &local.source_path).ok()?;
-                if !path.is_dir() {
-                    return None;
-                }
-                let mut local = local.clone();
-                if let Ok(content) = fs::read_to_string(path.join("SKILL.md")) {
-                    local.description = super::super::parse_skill_frontmatter(&content)
-                        .1
-                        .unwrap_or_default();
-                }
-                Some(Source::LocalSkill(local))
-            } else {
-                let target = mcp_target(&local.origin_agent).ok()?;
-                let value = McpDocument::read(root, target)
-                    .ok()?
-                    .entry(target, &local.name)
-                    .ok()??;
-                let server =
-                    local_mcp_server(&local.id, target, &local.name, &value).ok()?;
-                Some(Source::LocalMcp(local.clone(), server))
-            }
-        })
+        .filter_map(|local| local_source(library, root, local))
         .collect()
+}
+
+pub(super) fn local_source(
+    library: &Library,
+    root: &Path,
+    local: &LocalResource,
+) -> Option<Source> {
+    if local.kind == "skills" {
+        let path = if local.stored_hash.is_some() {
+            stored_path(library, root, local).ok()?
+        } else {
+            safe_path(root, &local.source_path).ok()?
+        };
+        if !path.is_dir() {
+            return None;
+        }
+        let mut local = local.clone();
+        if let Ok(content) = safe_path(&path, "SKILL.md")
+            .and_then(|file| fs::read_to_string(file).map_err(Into::into))
+        {
+            local.description = super::super::parse_skill_frontmatter(&content)
+                .1
+                .unwrap_or_default();
+        }
+        Some(Source::LocalSkill(local, path))
+    } else {
+        let target = mcp_target(&local.origin_agent).ok()?;
+        let value = if let Some(expected) = &local.stored_hash {
+            let bytes = fs::read(stored_path(library, root, local).ok()?).ok()?;
+            let value = serde_json::from_slice(&bytes).ok()?;
+            if json_hash(&value) != *expected {
+                return None;
+            }
+            value
+        } else {
+            McpDocument::read(root, target)
+                .ok()?
+                .entry(target, &local.name)
+                .ok()??
+        };
+        let server = local_mcp_server(&local.id, target, &local.name, &value).ok()?;
+        Some(Source::LocalMcp(local.clone(), Box::new(server), value))
+    }
+}
+
+pub(super) fn find_source(
+    library: &Library,
+    root: &Path,
+    state: &Manifest,
+    kind: &str,
+    id: &str,
+) -> RlResult<Option<Source>> {
+    if id.starts_with(LOCAL_PREFIX) {
+        Ok(state
+            .locals
+            .iter()
+            .find(|l| l.kind == kind && l.id == id)
+            .and_then(|l| local_source(library, root, l)))
+    } else {
+        Ok(sources(library, kind)?.1.into_iter().find(|s| s.id() == id))
+    }
 }
 
 /// 本地 MCP 配置值转换为跨 Agent 通用定义(附带来源 local id,不进库)。
@@ -216,4 +273,75 @@ pub(super) fn local_mcp_server(
         created_at: 0,
         updated_at: 0,
     })
+}
+
+/// 目录和文件名只由项目路径和资源 ID 的摘要决定，不使用用户输入的相对路径。
+pub(super) fn stored_path(
+    library: &Library,
+    root: &Path,
+    local: &LocalResource,
+) -> RlResult<PathBuf> {
+    let manifest = manifest_file(library, root);
+    let project = manifest.file_stem().unwrap().to_string_lossy();
+    let key = hash(local.id.as_bytes());
+    safe_path(
+        manifest.parent().unwrap(),
+        &format!("{project}/{}/{key}", local.kind),
+    )
+}
+
+pub(super) fn store_source(
+    library: &Library,
+    root: &Path,
+    local: &mut LocalResource,
+    source: &Source,
+    baseline: Option<&str>,
+) -> RlResult<()> {
+    let path = stored_path(library, root, local)?;
+    let parent = path.parent().unwrap();
+    fs::create_dir_all(parent)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
+    }
+    let content = match source {
+        Source::LocalSkill(_, dir) => {
+            let tree = read_tree(dir)?;
+            if !tree.contains_key("SKILL.md") {
+                return Err(problem("SKILL.md missing"));
+            }
+            Content::Skill(tree)
+        }
+        Source::LocalMcp(_, _, value) => Content::Mcp(value.clone()),
+        _ => return Err(problem("expected local source")),
+    };
+    let fingerprint = content.fingerprint();
+    if baseline.is_some_and(|h| h != fingerprint) {
+        return Err(problem(
+            "local source modified; refresh or repair before disabling",
+        ));
+    }
+    match content {
+        Content::Skill(tree) => replace_tree(parent, &hash(local.id.as_bytes()), Some(&tree))?,
+        Content::Mcp(value) => atomic_write(
+            &path,
+            &serde_json::to_vec(&value).map_err(|e| problem(e.to_string()))?,
+        )?,
+    }
+    local.stored_hash = Some(fingerprint);
+    Ok(())
+}
+
+pub(super) fn discard_copy(library: &Library, root: &Path, local: &LocalResource) -> RlResult<()> {
+    let path = stored_path(library, root, local)?;
+    if !path.try_exists()? {
+        return Ok(());
+    }
+    if local.kind == "skills" {
+        replace_tree(path.parent().unwrap(), &hash(local.id.as_bytes()), None)
+    } else {
+        fs::remove_file(path)?;
+        Ok(())
+    }
 }

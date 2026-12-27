@@ -396,10 +396,10 @@ export default {
     actionFailed: "Action not completed: configuration conflict or unavailable source",
     localManaged: "Local",
     localManagedHint:
-      "Managed directly from local source without adding to the resource library; original files and config are kept",
-    localChipHint: "Click to toggle managed deployment; original local files and config are kept",
+      "Available only in this project. You can re-enable it even after clearing all agents.",
+    localChipHint: "Disabling the source agent saves a project-only copy before undeploying it.",
     removeLocalHint:
-      'Undeploy all managed agents for "{name}" and remove it from the list. Original local source files and config are kept.',
+      "Removing “{name}” clears its project-only copy and managed deployments. To use it again later, uncheck the agents instead.",
     deleteSource: "Delete local source files/config (different from undeploying)",
     conflictHint:
       "Conflicting resources were not overwritten or removed. Back up and manually resolve the indicated paths, then refresh and retry.",
@@ -416,7 +416,7 @@ export default {
     removeSelected: "Remove ({count})",
     removeSelectedTitle: "Remove selected resources",
     removeSelectedHint:
-      "Remove all {count} resources in the current category from the project list and undeploy them from every agent. Shared files are kept while another target references them.",
+      "Remove all {count} resources in this category, their project-only copies and managed deployments. Shared files still in use are kept.",
     removedCount: "Removed {count} resources",
     removeTitle: "Remove resource",
     unmanagedRemoveHint:
@@ -430,7 +430,7 @@ export default {
       "Optional: add to the resource library for unified maintenance; you can also manage directly without importing",
     imported: "Imported “{name}” and adopted as managed configuration",
     sectionHint:
-      "Click Add to include library resources, then click agent tags on each row to configure them. Use category tags to filter the list.",
+      "Click an agent to toggle deployment. Clearing all agents keeps the resource in this project. Only Import adds it to the global library.",
     projectEmpty:
       "No resources added yet. Choose from the library via Add, or manage local resources detected below directly.",
     noAgents: "All targets are hidden. Enable them in Resource management → Agent tools.",

@@ -358,9 +358,10 @@ export default {
     actionFailed: "操作未完成:配置冲突或来源不可用",
     applied: "已应用 {count} 项配置",
     localManaged: "本地直管",
-    localManagedHint: "直接管理本地来源,未加入资源库;原始来源文件与配置始终保留",
-    localChipHint: "点击切换托管部署;本地原始文件与配置不会被删除",
-    removeLocalHint: "解除「{name}」的全部托管部署并移出列表;本地原始来源文件与配置不会被删除。",
+    localManagedHint: "仅当前项目可用，未加入全局资源库。取消全部 Agent 后仍可重新勾选。",
+    localChipHint: "取消来源 Agent 时会先将资源保存到项目专属数据目录，再解除部署。",
+    removeLocalHint:
+      "移除「{name}」会清除项目专属副本及托管部署。如需稍后重新启用，请只取消勾选 Agent。",
     deleteSource: "删除本地原始文件/配置(与解除部署不同)",
     conflictHint: "为保护现有文件,冲突项未被覆盖或删除。请先备份并手动处理对应路径,再刷新重试。",
     manageLibrary: "资源管理",
@@ -375,7 +376,7 @@ export default {
     removeSelected: "移除 ({count})",
     removeSelectedTitle: "批量移除资源",
     removeSelectedHint:
-      "将当前分类的 {count} 项从项目资源列表移除,并解除所有 Agent 的托管配置;共享路径仍有其他引用时文件会保留。",
+      "将移除当前分类的 {count} 项资源及托管部署，同时清除项目专属副本。共享路径仍有引用时会保留。",
     removedCount: "已移除 {count} 项",
     removeTitle: "移除资源",
     unmanagedRemoveHint: "将从项目中永久删除「{name}」的文件或配置条目,此操作不可恢复。",
@@ -387,7 +388,7 @@ export default {
     importOptionalHint: "可选:收入资源库统一维护;不导入也可直接点击 Agent 标签管理",
     imported: "已导入「{name}」并认领为托管配置",
     sectionHint:
-      "点击行内 Agent 标签即可直接分配或解除部署(本地资源无需导入资源库);「导入」为可选的入库操作。",
+      "点击 Agent 标签切换部署。取消全部勾选后，资源仍保留在当前项目中。只有点击「导入」才会加入全局资源库。",
     projectEmpty: "尚未添加资源。可点击「添加」从资源库选择,或直接管理下方检测到的本地资源。",
     noAgents: "所有配置目标均已隐藏,请前往资源管理的 Agent 工具中启用。",
     preview: "预览项目中的配置(只读)",

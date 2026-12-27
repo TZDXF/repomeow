@@ -72,6 +72,39 @@ describe("useResourceActions 本地资源直接管理(无需导入资源库)", (
     mocks.importResource.mockResolvedValue({ resourceId: "lib-1", existed: false });
   });
 
+  it("取消唯一来源后保留项目副本，显式移除才调用 remove", async () => {
+    const { actions, data } = setup();
+    const source = ".zcode/skills/demo";
+    await actions.configureUnmanaged(
+      {
+        name: "demo",
+        key: "skill:demo",
+        source,
+        sources: [source],
+        description: "",
+        path: `${source}/SKILL.md`,
+      },
+      targets[2],
+    );
+    expect(mocks.assignLocal).toHaveBeenCalledWith(
+      expect.objectContaining({ source, agentIds: [] }),
+    );
+    mocks.load.mockResolvedValueOnce(data.value);
+    mocks.remove.mockResolvedValueOnce({ applied: 0, failures: [] });
+    actions.removeTargets.value = [
+      {
+        id: `local:skills:${source}`,
+        name: "demo",
+        description: "",
+        supportedAgents: [],
+        groupIds: [],
+      },
+    ];
+    await actions.confirmRemove();
+    expect(mocks.remove).toHaveBeenCalledTimes(1);
+    expect(mocks.assignLocal).toHaveBeenCalledTimes(1);
+  });
+
   it("未入库 Skill 点击未部署 Agent:一次调用直接管理接口,不认领库/导入、不重取 revision", async () => {
     const { actions, changed } = setup("skills");
     const item: UnmanagedItem = {
@@ -90,7 +123,7 @@ describe("useResourceActions 本地资源直接管理(无需导入资源库)", (
       kind: "skills",
       source: ".zcode/skills/demo",
       name: undefined,
-      agentIds: ["codex"],
+      agentIds: ["zcode", "codex"],
       expectedRevision: "rev-1",
     });
     expect(mocks.importResource).not.toHaveBeenCalled();
@@ -130,7 +163,7 @@ describe("useResourceActions 本地资源直接管理(无需导入资源库)", (
     expect(mocks.assignLocal.mock.calls[0][0]).toMatchObject({
       source: ".zcode/config.json",
       name: "ctx",
-      agentIds: ["codex"],
+      agentIds: ["zcode", "codex"],
     });
     expect(mocks.importResource).not.toHaveBeenCalled();
     expect(mocks.claimLocal).not.toHaveBeenCalled();

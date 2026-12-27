@@ -181,6 +181,13 @@ fn snapshot(library: &Library, root: &Path, kind: &str) -> RlResult<ProjectResou
         .iter()
         .filter(|s| s.kind == kind)
         .map(|s| s.resource_id.clone())
+        .chain(
+            manifest
+                .locals
+                .iter()
+                .filter(|l| l.kind == kind)
+                .map(|l| l.id.clone()),
+        )
         .collect();
     let (groups, choices, source_error) = match sources(library, kind) {
         Ok((groups, sources)) => (groups, sources, None),
@@ -188,7 +195,7 @@ fn snapshot(library: &Library, root: &Path, kind: &str) -> RlResult<ProjectResou
     };
     let all: Vec<Source> = choices
         .into_iter()
-        .chain(local_sources(root, &manifest, kind))
+        .chain(local_sources(library, root, &manifest, kind))
         .collect();
     let deployments = manifest
         .entries
@@ -203,7 +210,7 @@ fn snapshot(library: &Library, root: &Path, kind: &str) -> RlResult<ProjectResou
                     if source_error.is_some() && !entry.resource_id.starts_with(LOCAL_PREFIX) {
                         "sourceUnavailable"
                     } else if let Some(source) = all.iter().find(|s| s.id() == entry.resource_id) {
-                        match source_content(library, root, source, &entry.agent_id) {
+                        match source_content(library, source, &entry.agent_id) {
                             Ok(content) if content.fingerprint() == entry.fingerprint => {
                                 "configured"
                             }
@@ -319,7 +326,7 @@ pub async fn project_ai_assign(
     .map_err(|e| problem(e.to_string()))?
 }
 
-/// 直接从本地来源分配/解除 Agent 部署:只记录到项目部署清单(locals/entries),
+/// 直接从本地来源分配/解除 Agent 部署:项目清单和停用时转存的内容均位于 project-ai,
 /// 不读库索引做解析、不创建库文件、不写 skills.json/mcp.json,也不触发资源库 git 提交。
 #[tauri::command]
 pub async fn project_ai_assign_local(

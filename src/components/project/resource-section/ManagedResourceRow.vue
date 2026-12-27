@@ -161,7 +161,11 @@ function chipTitle(agent: ProjectAiTarget) {
       ><Wrench class="size-3.5" />{{ t("projectAi.repair") }}</Button
     >
     <Button
-      v-if="importTarget"
+      v-if="
+        importTarget &&
+        (!resource.localSource?.stored ||
+          records.some((r) => r.path === resource.localSource?.sourcePath))
+      "
       variant="outline"
       size="sm"
       class="h-7 px-2 text-xs"

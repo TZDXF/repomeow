@@ -25,6 +25,9 @@ pub(super) const LOCAL_PREFIX: &str = "local:";
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalSourceInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) stored_skill_dir: Option<String>,
+    pub(super) stored: bool,
     pub(super) source_path: String,
     pub(super) source_dirs: Vec<String>,
     pub(super) origin_agent: String,
@@ -35,6 +38,9 @@ pub struct LocalSourceInfo {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct LocalResource {
+    /// 已转存到项目数据目录的原始内容指纹。旧清单继续读取项目内来源。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) stored_hash: Option<String>,
     pub(super) kind: String,
     /// `local:skills:<目录>` / `local:mcp:<配置文件>#<服务器名>`。
     pub(super) id: String,

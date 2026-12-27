@@ -68,6 +68,47 @@ pub(super) fn add(
     Ok(result)
 }
 
+/// 资源库已删除该条目，但项目里仍有部署。最后一次取消时把现存内容转为项目来源。
+fn preserve_orphan(
+    library: &Library,
+    root: &Path,
+    state: &mut Manifest,
+    entry: &Deployment,
+) -> RlResult<String> {
+    let id = if entry.kind == "skills" {
+        format!("{LOCAL_PREFIX}skills:{}", entry.path)
+    } else {
+        format!("{LOCAL_PREFIX}mcp:{}#{}", entry.path, entry.name)
+    };
+    if state.locals.iter().any(|l| l.id == id) {
+        return Err(problem(format!("resource collision: {}", entry.path)));
+    }
+    let mut local = LocalResource {
+        id: id.clone(),
+        kind: entry.kind.clone(),
+        name: entry.name.clone(),
+        source_path: entry.path.clone(),
+        origin_agent: entry.agent_id.clone(),
+        description: String::new(),
+        source_paths: vec![],
+        stored_hash: None,
+    };
+    let source = sources::local_source(library, root, &local)
+        .ok_or_else(|| problem("local source missing"))?;
+    sources::store_source(library, root, &mut local, &source, Some(&entry.fingerprint))?;
+    state.locals.push(local);
+    for e in &mut state.entries {
+        if e.kind == entry.kind && e.resource_id == entry.resource_id {
+            e.resource_id.clone_from(&id);
+        }
+    }
+    state
+        .shortlist
+        .retain(|s| s.kind != entry.kind || s.resource_id != entry.resource_id);
+    save_manifest(&manifest_file(library, root), state)?;
+    Ok(id)
+}
+
 pub(super) fn assign(
     library: &Library,
     root: &Path,
@@ -82,12 +123,30 @@ pub(super) fn assign(
     let state_path = manifest_file(library, root);
     let mut state = read_manifest(&state_path, root)?;
     // 来源被删除/损坏时仍允许解除配置;新增配置由 apply_one 拒绝。
-    let list = sources(library, kind).ok().map(|(_, list)| list);
-    let locals = local_sources(root, &state, kind);
-    let source = list
-        .as_ref()
-        .and_then(|list| list.iter().find(|s| s.id() == id))
-        .or_else(|| locals.iter().find(|s| s.id() == id));
+    let resolved = sources::find_source(library, root, &state, kind, id);
+    // 仅在成功读取库索引且确定资源已删除时转换，锁定或损坏的资源库不改变归属。
+    if agent_ids.is_empty() && !id.starts_with(LOCAL_PREFIX) && matches!(resolved, Ok(None)) {
+        if let Some(entry) = state
+            .entries
+            .iter()
+            .find(|e| e.kind == kind && e.resource_id == id)
+            .cloned()
+        {
+            let local_id = preserve_orphan(library, root, &mut state, &entry)?;
+            return assign(library, root, kind, &local_id, agent_ids);
+        }
+    }
+    let resolved = resolved.ok().flatten();
+    let source = resolved.as_ref();
+    if let Some(local) = state
+        .locals
+        .iter()
+        .find(|l| l.kind == kind && l.id == id && l.stored_hash.is_some())
+    {
+        // 项目副本损坏或丢失时不可继续删除仅存的部署。
+        let source = source.ok_or_else(|| problem("project copy missing"))?;
+        source_content(library, source, &local.origin_agent)?;
+    }
     let wanted: HashSet<&str> = agent_ids.iter().map(String::as_str).collect();
     let mut result = AssignResult::default();
     for agent in TARGETS {
@@ -119,18 +178,6 @@ pub(super) fn assign(
             }),
         }
     }
-    if id.starts_with(LOCAL_PREFIX)
-        && !state
-            .entries
-            .iter()
-            .any(|e| e.kind == kind && e.resource_id == id)
-    {
-        let before = state.locals.len();
-        state.locals.retain(|l| !(l.kind == kind && l.id == id));
-        if state.locals.len() != before {
-            save_manifest(&state_path, &state)?;
-        }
-    }
     // 配置过的资源视为已加入项目列表(本地来源由 locals 记录,不进 shortlist)。
     if source.is_some()
         && !id.starts_with(LOCAL_PREFIX)
@@ -157,12 +204,6 @@ pub(super) fn remove_resource(
     validate_kind(kind)?;
     let state_path = manifest_file(library, root);
     let mut state = read_manifest(&state_path, root)?;
-    let list = sources(library, kind).ok().map(|(_, list)| list);
-    let locals = local_sources(root, &state, kind);
-    let source = list
-        .as_ref()
-        .and_then(|list| list.iter().find(|s| s.id() == id))
-        .or_else(|| locals.iter().find(|s| s.id() == id));
     let agents: Vec<String> = state
         .entries
         .iter()
@@ -180,7 +221,7 @@ pub(super) fn remove_resource(
             &agent,
             id,
             false,
-            source,
+            None,
             false,
         ) {
             Ok(changed) => result.applied += usize::from(changed),
@@ -196,10 +237,18 @@ pub(super) fn remove_resource(
         state
             .shortlist
             .retain(|s| !(s.kind == kind && s.resource_id == id));
+        let stored = state
+            .locals
+            .iter()
+            .find(|l| l.kind == kind && l.id == id && l.stored_hash.is_some())
+            .cloned();
         let before_locals = state.locals.len();
         state.locals.retain(|l| !(l.kind == kind && l.id == id));
         if state.shortlist.len() != before || state.locals.len() != before_locals {
             save_manifest(&state_path, &state)?;
+            if let Some(local) = stored {
+                sources::discard_copy(library, root, &local)?;
+            }
         }
     }
     Ok(result)
@@ -229,15 +278,6 @@ pub(super) fn repair(
             let mut next = state.clone();
             next.entries
                 .retain(|e| !(e.kind == kind && e.agent_id == agent && e.resource_id == id));
-            // 与 apply_local_origin 一致:本地来源最后一个部署解除时连同本地记录清理。
-            if id.starts_with(LOCAL_PREFIX)
-                && !next
-                    .entries
-                    .iter()
-                    .any(|e| e.kind == kind && e.resource_id == id)
-            {
-                next.locals.retain(|l| !(l.kind == kind && l.id == id));
-            }
             save_manifest(&state_path, &next)
         }
         "reapply" => {
@@ -249,7 +289,7 @@ pub(super) fn repair(
                 .find(|l| l.kind == kind && l.id == id)
                 .cloned()
             {
-                if agent == local.origin_agent {
+                if agent == local.origin_agent && local.stored_hash.is_none() {
                     let mut next = state.clone();
                     let entry = next
                         .entries
@@ -261,12 +301,7 @@ pub(super) fn repair(
                     return save_manifest(&state_path, &next);
                 }
             }
-            let list = sources(library, kind).ok().map(|(_, list)| list);
-            let locals = local_sources(root, &state, kind);
-            let source = list
-                .as_ref()
-                .and_then(|list| list.iter().find(|s| s.id() == id))
-                .or_else(|| locals.iter().find(|s| s.id() == id))
+            let source = sources::find_source(library, root, &state, kind, id)?
                 .ok_or_else(|| problem("source unavailable; cannot reapply"))?;
             apply_one(
                 library,
@@ -277,7 +312,7 @@ pub(super) fn repair(
                 agent,
                 id,
                 true,
-                Some(source),
+                Some(&source),
                 true,
             )?;
             Ok(())
@@ -338,11 +373,7 @@ fn apply_migrate_local(
     }
 }
 
-fn build_import_manifest(
-    state_path: &Path,
-    root: &Path,
-    entry: &Deployment,
-) -> RlResult<Manifest> {
+fn build_import_manifest(state_path: &Path, root: &Path, entry: &Deployment) -> RlResult<Manifest> {
     let mut next = read_manifest(state_path, root)?;
     let migrate_name = (entry.kind == "mcp").then_some(entry.name.as_str());
     apply_migrate_local(
@@ -610,6 +641,7 @@ pub(super) fn claim_local(
             copies.push((t.id.to_string(), dir, tree_hash(&copy_tree)));
         }
         let local = LocalResource {
+            stored_hash: None,
             kind: kind.to_string(),
             id: format!("{LOCAL_PREFIX}skills:{source}"),
             name,
@@ -642,6 +674,7 @@ pub(super) fn claim_local(
                 fingerprint: json_hash(&value),
             },
             LocalResource {
+                stored_hash: None,
                 kind: kind.to_string(),
                 id,
                 name: name.to_string(),
@@ -869,7 +902,7 @@ pub(super) fn apply_one(
         .find(|l| l.kind == kind && l.id == id)
         .cloned()
     {
-        if agent == local.origin_agent {
+        if agent == local.origin_agent && local.stored_hash.is_none() {
             let dir = if local.kind == "skills" {
                 local
                     .source_dir_for(agent)
@@ -879,7 +912,7 @@ pub(super) fn apply_one(
             };
             return apply_local_origin(root, state_path, state, &local, agent, &dir, selected);
         }
-        if local.kind == "skills" && !selected {
+        if local.stored_hash.is_none() && local.kind == "skills" && !selected {
             if let Some(dir) = local.source_dir_for(agent) {
                 return apply_local_origin(root, state_path, state, &local, agent, &dir, false);
             }
@@ -905,7 +938,7 @@ pub(super) fn apply_one(
                 format!("{}/{}", target(agent)?.skill_path, skill.directory)
             }
             Source::Mcp(_) | Source::LocalMcp(..) => target(agent)?.mcp_path.to_string(),
-            Source::LocalSkill(local) => {
+            Source::LocalSkill(local, _) => {
                 let dir = local
                     .source_path
                     .rsplit('/')
@@ -960,7 +993,7 @@ pub(super) fn apply_one(
         }
     }
     let content = if selected {
-        Some(source_content(library, root, source.unwrap(), agent)?)
+        Some(source_content(library, source.unwrap(), agent)?)
     } else {
         None
     };
@@ -1031,8 +1064,7 @@ pub(super) fn apply_one(
 }
 
 /// 直接管理本地来源资源:在同一互斥锁与单次 revision 校验内解析来源、登记/更新 locals、
-/// 按完整目标集合 agent_ids 逐 Agent 应用部署。来源 Agent 与同名来源副本目录只登记现状、保留文件;
-/// 全部托管记录解除后自动清理 locals,不残留空认领。从不写资源库目录或索引。
+/// 取消来源 Agent 时先把内容转存至项目数据目录。零部署仍保留本地资源，显式移除才清理。
 pub(super) fn assign_local(
     library: &Library,
     root: &Path,
@@ -1053,8 +1085,17 @@ pub(super) fn assign_local(
             "configuration changed in another view; refresh before applying",
         ));
     }
+    let previous = state.locals.iter().find(|l| {
+        l.kind == kind
+            && l.source_path == source_path
+            && (kind == "skills" || Some(l.name.as_str()) == name)
+    });
+    if let Some(local) = previous.filter(|l| l.stored_hash.is_some()) {
+        return assign(library, root, kind, &local.id, agent_ids);
+    }
+    let is_new = previous.is_none();
     let original = state.clone();
-    let (local, source) = if kind == "skills" {
+    let (mut local, source) = if kind == "skills" {
         let origin = TARGETS
             .iter()
             .find_map(|t| {
@@ -1088,6 +1129,7 @@ pub(super) fn assign_local(
             existing
         } else {
             LocalResource {
+                stored_hash: None,
                 kind: kind.to_string(),
                 id: format!("{LOCAL_PREFIX}skills:{source_path}"),
                 name: skill_name,
@@ -1097,7 +1139,7 @@ pub(super) fn assign_local(
                 origin_agent: origin.id.to_string(),
             }
         };
-        let source = Source::LocalSkill(local.clone());
+        let source = Source::LocalSkill(local.clone(), safe_path(root, source_path)?);
         (local, source)
     } else {
         let target_mcp = MCP_TARGETS
@@ -1112,13 +1154,15 @@ pub(super) fn assign_local(
             .ok_or_else(|| problem(name))?;
         let id = format!("{LOCAL_PREFIX}mcp:{source_path}#{name}");
         let server = local_mcp_server(&id, target_mcp, name, &value)?;
-        let existing = state.locals.iter().find(|l| {
-            l.kind == "mcp" && l.source_path == source_path && l.name == name
-        });
+        let existing = state
+            .locals
+            .iter()
+            .find(|l| l.kind == "mcp" && l.source_path == source_path && l.name == name);
         let local = if let Some(existing) = existing {
             existing.clone()
         } else {
             LocalResource {
+                stored_hash: None,
                 kind: kind.to_string(),
                 id,
                 name: name.to_string(),
@@ -1130,7 +1174,7 @@ pub(super) fn assign_local(
         };
         let mut server = server;
         server.id = local.id.clone();
-        let source = Source::LocalMcp(local.clone(), server);
+        let source = Source::LocalMcp(local.clone(), Box::new(server), value);
         (local, source)
     };
     // 来源位置已被其他资源托管时拒绝抢占(本资源自身的记录除外)。
@@ -1145,6 +1189,61 @@ pub(super) fn assign_local(
     });
     if source_busy {
         return Err(problem(format!("resource collision: {source_path}")));
+    }
+    // 同名技能只接管用户选中且内容完全一致的副本，分叉副本走冲突保护。
+    let mut matched_copy = false;
+    if is_new && kind == "skills" {
+        let dir = source_path.rsplit('/').next().unwrap();
+        let fingerprint = tree_hash(&read_tree(&safe_path(root, source_path)?)?);
+        for agent in agent_ids.iter().filter(|id| **id != local.origin_agent) {
+            let path = format!("{}/{dir}", target(agent)?.skill_path);
+            if state.entries.iter().any(|e| e.path == path) {
+                continue;
+            }
+            let entry = Deployment {
+                kind: kind.to_string(),
+                agent_id: agent.clone(),
+                resource_id: local.id.clone(),
+                name: local.name.clone(),
+                path,
+                fingerprint: fingerprint.clone(),
+            };
+            if current_hash(root, &entry).ok().flatten().as_ref() == Some(&fingerprint) {
+                state.entries.push(entry);
+                matched_copy = true;
+            }
+        }
+    }
+    let origin = state
+        .entries
+        .iter()
+        .find(|e| e.kind == kind && e.resource_id == local.id && e.agent_id == local.origin_agent);
+    // 未托管行的来源已在磁盘生效，首次点击取消时尚无部署记录。
+    let first_disable = is_new && (agent_ids.is_empty() || matched_copy);
+    if (first_disable || origin.is_some()) && !agent_ids.contains(&local.origin_agent) {
+        sources::store_source(
+            library,
+            root,
+            &mut local,
+            &source,
+            origin.map(|e| e.fingerprint.as_str()),
+        )?;
+        if first_disable {
+            let fingerprint = local.stored_hash.clone().unwrap();
+            state.entries.push(Deployment {
+                kind: kind.to_string(),
+                agent_id: local.origin_agent.clone(),
+                resource_id: local.id.clone(),
+                name: local.name.clone(),
+                path: local.source_path.clone(),
+                fingerprint,
+            });
+        }
+        state.locals.retain(|l| l.id != local.id);
+        state.locals.push(local.clone());
+        // 先提交可恢复的来源，再走常规部署流程（含冲突校验、共享路径和 MCP 单项编辑）。
+        save_manifest(&state_path, &state)?;
+        return assign(library, root, kind, &local.id, agent_ids);
     }
     if let Some(pos) = state
         .locals
@@ -1186,12 +1285,10 @@ pub(super) fn assign_local(
             }),
         }
     }
-    if !state
-        .entries
-        .iter()
-        .any(|e| e.kind == kind && e.resource_id == local.id)
-    {
-        state.locals.retain(|l| !(l.kind == kind && l.id == local.id));
+    if is_new && !matched_copy && result.applied == 0 && !result.failures.is_empty() {
+        state
+            .locals
+            .retain(|l| !(l.kind == kind && l.id == local.id));
     }
     if manifest_revision(&state)? != manifest_revision(&original)? {
         save_manifest(&state_path, &state)?;

@@ -675,13 +675,14 @@ fn claim_local_skill_configures_agents_without_library_import() {
     assert!(!f.root.join(".claude/skills/release-tagger").exists());
     assert!(dir.join("SKILL.md").exists());
 
-    // 解除来源 Agent:仅删记录保留文件;最后一个部署解除时清理本地记录,回到非托管。
+    // 解除来源 Agent:仅删记录保留文件;最后一个部署解除后仍可在项目列表重新选择。
     let r = assign(&f.library, &f.root, "skills", &outcome.resource_id, &[]).unwrap();
     assert_eq!(r.applied, 1);
     assert!(dir.join("SKILL.md").exists());
     let snap = snapshot(&f.library, &f.root, "skills").unwrap();
     assert!(snap.deployments.is_empty());
-    assert!(snap.resources.is_empty());
+    assert_eq!(snap.resources.len(), 1);
+    assert_eq!(snap.shortlist, [outcome.resource_id]);
 }
 
 #[test]
@@ -1933,7 +1934,7 @@ fn direct_local_mcp_cross_format_jsonc_and_source_preserved() {
 }
 
 #[test]
-fn direct_local_unassign_and_remove_preserve_origin_and_persist() {
+fn direct_local_unassign_persists_project_copy_and_restores_origin() {
     let f = Fixture::new();
     let src = f.root.join(".zcode/skills/keepme");
     fs::create_dir_all(&src).unwrap();
@@ -1952,7 +1953,7 @@ fn direct_local_unassign_and_remove_preserve_origin_and_persist() {
     .unwrap();
     assert!(r.failures.is_empty() && r.applied == 2);
 
-    // 解除来源 Agent:只删托管记录,来源目录保留;另一个 Agent 部署保留
+    // 解除来源 Agent 后项目专属副本接替原目录，另一个 Agent 部署保留
     let rev = initial_revision(&f.library, &f.root);
     let r = assign_local(
         &f.library,
@@ -1965,7 +1966,7 @@ fn direct_local_unassign_and_remove_preserve_origin_and_persist() {
     )
     .unwrap();
     assert!(r.failures.is_empty() && r.applied == 1);
-    assert!(src.join("SKILL.md").is_file());
+    assert!(!src.exists());
 
     // 模拟重启/重新 list:重新读盘 manifest 后状态一致,local 记录仍在且只有一个托管部署
     let snap = snapshot(&f.library, &f.root, "skills").unwrap();
@@ -1979,7 +1980,7 @@ fn direct_local_unassign_and_remove_preserve_origin_and_persist() {
     assert_eq!(state.entries.len(), 1);
     assert_eq!(state.locals.len(), 1);
 
-    // 全部解除:目标副本删除,原始来源保留,local 清单记录清理
+    // 全部解除后保留可重新部署的本地来源
     let rev = initial_revision(&f.library, &f.root);
     let r = assign_local(
         &f.library,
@@ -1993,11 +1994,19 @@ fn direct_local_unassign_and_remove_preserve_origin_and_persist() {
     .unwrap();
     assert!(r.failures.is_empty() && r.applied == 1);
     assert!(!f.root.join(".claude/skills/keepme").exists());
-    assert_eq!(fs::read_to_string(src.join("SKILL.md")).unwrap(), body);
+    assert!(!src.exists());
     let state = read_manifest(&manifest_file(&f.library, &f.root), &f.root).unwrap();
-    assert!(state.entries.is_empty() && state.locals.is_empty());
+    assert!(state.entries.is_empty() && state.locals.len() == 1);
     let snap = snapshot(&f.library, &f.root, "skills").unwrap();
     assert!(snap.deployments.is_empty());
+    assert_eq!(snap.shortlist, [state.locals[0].id.clone()]);
+    let stored = sources::stored_path(&f.library, &f.root, &state.locals[0]).unwrap();
+    assert_eq!(fs::read_to_string(stored.join("SKILL.md")).unwrap(), body);
+    let r = assign_local(&f.library, &f.root, "skills", ".zcode/skills/keepme", None, &["zcode".into()], &snap.revision).unwrap();
+    assert!(r.failures.is_empty());
+    assert_eq!(fs::read_to_string(src.join("SKILL.md")).unwrap(), body);
+    remove_resource(&f.library, &f.root, "skills", &state.locals[0].id).unwrap();
+    assert!(!stored.exists());
 
     // MCP 直接只分配到非来源 Agent(来源 Agent 不进入托管记录),再全部解除
     fs::create_dir_all(f.root.join(".zcode")).unwrap();
@@ -2039,7 +2048,7 @@ fn direct_local_unassign_and_remove_preserve_origin_and_persist() {
         mcp_src
     );
 
-    // MCP 来源 Agent 先纳入托管再停用:只删来源 Agent 的托管记录,原配置条目与无关项保留,
+    // MCP 来源 Agent 先纳入托管再停用:只移除选中服务，保留无关项,
     // 其他 Agent 的部署保留,重新 list 状态一致。
     let rev = initial_revision(&f.library, &f.root);
     let r = assign_local(
@@ -2070,7 +2079,7 @@ fn direct_local_unassign_and_remove_preserve_origin_and_persist() {
             &fs::read_to_string(f.root.join(".zcode/config.json")).unwrap()
         )
         .unwrap(),
-        mcp_src
+        json!({"mcp": {"servers": {"keep": {"command": "sh"}}}})
     );
     let snap = snapshot(&f.library, &f.root, "mcp").unwrap();
     let mcp_local_entries: Vec<_> = snap
@@ -2273,13 +2282,158 @@ fn direct_local_conflicting_copy_protected_and_origin_detach_same_batch() {
         fs::read_to_string(f.root.join(".agents/skills/twin/SKILL.md")).unwrap(),
         "---\nname: twin\n---\nzcode main\n"
     );
-    assert_eq!(
-        fs::read_to_string(z.join("SKILL.md")).unwrap(),
-        "---\nname: twin\n---\nzcode main\n"
-    );
-    // zcode 来源目录仍在,但已无托管记录;部署清单仍能经 local_sources 解析到 codex 的来源
+    assert!(!z.exists());
+    // 来源已移入项目专属存储，其他 Agent 仍能解析到原内容。
     let snap = snapshot(&f.library, &f.root, "skills").unwrap();
     assert_eq!(snap.deployments.len(), 1);
     assert_eq!(snap.deployments[0].entry.agent_id, "codex");
     assert_eq!(snap.deployments[0].status, "configured");
+}
+
+#[test]
+fn direct_local_last_agent_restores_full_tree_and_single_mcp_without_library() {
+    let f = Fixture::new();
+    let original = library_disk_snapshot(&f.library);
+    let src = ".agents/skills/solo";
+    let dir = f.root.join(src);
+    fs::create_dir_all(dir.join("assets")).unwrap();
+    fs::write(dir.join("SKILL.md"), "---\nname: solo\n---\nbody").unwrap();
+    fs::write(dir.join("assets/binary"), [0, 255, 1]).unwrap();
+    let service = json!({"command":"node","env":{"TOKEN":"private-value"},"custom":true});
+    let file = f.root.join(".mcp.json");
+    fs::write(
+        &file,
+        json!({"mcpServers":{"solo":service,"keep":{"command":"sh"}}}).to_string(),
+    )
+    .unwrap();
+    for (kind, path, name, agent) in [
+        ("skills", src, None, "codex"),
+        ("mcp", ".mcp.json", Some("solo"), "claude"),
+    ] {
+        let toggle = |ids: &[String]| {
+            let result = assign_local(
+                &f.library,
+                &f.root,
+                kind,
+                path,
+                name,
+                ids,
+                &initial_revision(&f.library, &f.root),
+            )
+            .unwrap();
+            assert!(result.failures.is_empty());
+        };
+        toggle(&[]);
+        let snap = snapshot(&f.library, &f.root, kind).unwrap();
+        assert_eq!(snap.shortlist.len(), 1);
+        assert!(snap.deployments.is_empty());
+        assert!(snap.resources[0].local_source.as_ref().unwrap().stored);
+        assert!(!fs::read_to_string(manifest_file(&f.library, &f.root))
+            .unwrap()
+            .contains("private-value"));
+        if kind == "skills" {
+            assert!(!dir.exists());
+        } else {
+            assert_eq!(
+                serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap(),
+                json!({"mcpServers":{"keep":{"command":"sh"}}})
+            );
+        }
+        toggle(&["cursor".into()]);
+        toggle(&[]);
+        toggle(&[agent.into()]);
+    }
+    assert_eq!(fs::read(dir.join("assets/binary")).unwrap(), [0, 255, 1]);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&fs::read(&file).unwrap()).unwrap()["mcpServers"]["solo"],
+        service
+    );
+    assert_eq!(library_disk_snapshot(&f.library), original);
+}
+
+#[test]
+fn direct_local_two_identical_copies_survive_zero_deployments() {
+    let f = Fixture::new();
+    let src = ".agents/skills/solo";
+    let second = ".zcode/skills/solo";
+    for path in [src, second] {
+        fs::create_dir_all(f.root.join(path)).unwrap();
+        fs::write(
+            f.root.join(path).join("SKILL.md"),
+            "---\nname: solo\n---\nbody",
+        )
+        .unwrap();
+    }
+    let toggle = |ids: &[String]| {
+        let result = assign_local(
+            &f.library,
+            &f.root,
+            "skills",
+            src,
+            None,
+            ids,
+            &initial_revision(&f.library, &f.root),
+        )
+        .unwrap();
+        assert!(result.failures.is_empty());
+    };
+    toggle(&["zcode".into()]);
+    assert!(!f.root.join(src).exists());
+    assert!(f.root.join(second).exists());
+    toggle(&[]);
+    assert!(!f.root.join(second).exists());
+    let snap = snapshot(&f.library, &f.root, "skills").unwrap();
+    assert_eq!(snap.resources.len(), 1);
+    assert_eq!(snap.shortlist.len(), 1);
+    toggle(&["zcode".into(), "codex".into()]);
+    assert!(f.root.join(src).exists() && f.root.join(second).exists());
+    let stored = snap.resources[0]
+        .local_source
+        .as_ref()
+        .unwrap()
+        .stored_skill_dir
+        .as_ref()
+        .unwrap();
+    fs::write(Path::new(stored).join("SKILL.md"), "corrupted").unwrap();
+    assert!(assign_local(
+        &f.library,
+        &f.root,
+        "skills",
+        src,
+        None,
+        &[],
+        &initial_revision(&f.library, &f.root)
+    )
+    .is_err());
+    assert!(f.root.join(src).exists() && f.root.join(second).exists());
+}
+
+#[test]
+fn deleted_library_source_becomes_project_only_on_last_uncheck() {
+    let f = Fixture::new();
+    f.skill("s1", "review", "v1");
+    f.mcp();
+    for (kind, id, index) in [("skills", "s1", FILE_SKILLS), ("mcp", "m1", FILE_MCP)] {
+        assign(&f.library, &f.root, kind, id, &["claude".into()]).unwrap();
+        fs::remove_file(f.library.root().join(index)).unwrap();
+        let r = assign(&f.library, &f.root, kind, id, &[]).unwrap();
+        assert_eq!(r.applied, 1);
+        let snap = snapshot(&f.library, &f.root, kind).unwrap();
+        assert!(snap.deployments.is_empty());
+        assert_eq!(snap.shortlist, [snap.resources[0].id.clone()]);
+        let local = snap.resources[0].local_source.as_ref().unwrap();
+        assert!(local.stored);
+        let r = assign_local(
+            &f.library,
+            &f.root,
+            kind,
+            &local.source_path,
+            Some(&local.name),
+            &["codex".into()],
+            &snap.revision,
+        )
+        .unwrap();
+        assert_eq!(r.applied, 1);
+        assert!(!f.library.root().join(index).exists());
+    }
 }
