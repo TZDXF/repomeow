@@ -2,10 +2,12 @@
 import { computed, onActivated, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
-import { Pencil, Plus, Trash2 } from "@lucide/vue";
+import { Copy, Pencil, Plus, Trash2 } from "@lucide/vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
+import { DropdownMenuContent } from "@/components/common/project-floating-content";
 import {
   deleteResourceMcpServer,
   listResourceMcpServers,
@@ -16,6 +18,12 @@ import ResourceAgentBadges from "./ResourceAgentBadges.vue";
 import ResourceAgentAssignDialog from "./ResourceAgentAssignDialog.vue";
 import { useGlobalResources } from "@/composables/use-global-resources";
 import { useSettingsStore } from "@/stores/settings";
+import { copyToClipboard } from "@/lib/utils";
+import {
+  formatResourceMcpForCopy,
+  ResourceMcpFormatError,
+  type ResourceMcpCopyFormat,
+} from "@/lib/resource-mcp-format";
 
 const { t } = useI18n(),
   settings = useSettingsStore(),
@@ -27,6 +35,7 @@ const { t } = useI18n(),
   editingServer = ref<ResourceMcpServer | null>(null),
   assigningServer = ref<ResourceMcpServer | null>(null),
   assignDialogOpen = ref(false),
+  openCopyMenuId = ref<string | null>(null),
   pendingDelete = ref<ResourceMcpServer | null>(null),
   deleteConfirmOpen = computed({
     get: () => pendingDelete.value !== null,
@@ -78,6 +87,22 @@ function askDelete(server: ResourceMcpServer) {
 function openAssign(server: ResourceMcpServer) {
   assigningServer.value = server;
   assignDialogOpen.value = true;
+}
+
+function setCopyMenuOpen(serverId: string, open: boolean) {
+  openCopyMenuId.value = open ? serverId : null;
+}
+
+async function copyServerConfig(server: ResourceMcpServer, format: ResourceMcpCopyFormat) {
+  try {
+    await copyToClipboard(formatResourceMcpForCopy(server, format));
+  } catch (e) {
+    if (e instanceof ResourceMcpFormatError) {
+      toast.error(t(`settings.resources.mcp.copy.${e.code}`));
+    } else {
+      toast.error(String(e));
+    }
+  }
 }
 
 async function assignAgents(agentIds: string[]) {
@@ -147,8 +172,41 @@ async function confirmDelete() {
           </div>
 
           <span
-            class="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100"
+            class="flex shrink-0 items-center transition-opacity focus-within:opacity-100"
+            :class="
+              openCopyMenuId === server.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+            "
           >
+            <DropdownMenu
+              :open="openCopyMenuId === server.id"
+              @update:open="setCopyMenuOpen(server.id, $event)"
+            >
+              <DropdownMenuTrigger as-child>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  class="h-7 w-7"
+                  :title="t('settings.resources.mcp.copy.menu')"
+                  :aria-label="t('settings.resources.mcp.copy.menu')"
+                >
+                  <Copy class="h-3.5 w-3.5" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" class="w-48">
+                <DropdownMenuItem
+                  class="cursor-pointer text-xs"
+                  @click="copyServerConfig(server, 'codex')"
+                >
+                  {{ t("settings.resources.mcp.copy.codex") }}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  class="cursor-pointer text-xs"
+                  @click="copyServerConfig(server, 'json')"
+                >
+                  {{ t("settings.resources.mcp.copy.json") }}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
             <Button
               variant="ghost"
               size="icon"

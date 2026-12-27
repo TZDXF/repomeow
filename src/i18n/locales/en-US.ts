@@ -3014,6 +3014,13 @@ export default {
         create: "New server",
         empty: 'No MCP servers yet. Click "New server" to add one.',
         deleted: "MCP server deleted.",
+        copy: {
+          menu: "Copy configuration",
+          codex: "Copy as Codex format",
+          json: "Copy as JSON format",
+          codexSseUnsupported: "Codex does not support SSE MCP servers",
+          invalidConfig: "MCP configuration is incomplete and cannot be copied",
+        },
         deleteConfirm:
           'Delete MCP server "{name}"? The global configurations below will be removed. Linked resources will be detached. Project deployments will be kept.',
         transports: {
