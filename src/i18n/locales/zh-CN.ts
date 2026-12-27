@@ -2861,6 +2861,13 @@ export default {
         create: "新建服务器",
         empty: "还没有 MCP 服务器,点击「新建服务器」添加",
         deleted: "MCP 服务器已删除",
+        copy: {
+          menu: "复制配置",
+          codex: "复制为 Codex 格式",
+          json: "复制为 JSON 格式",
+          codexSseUnsupported: "Codex 不支持 SSE 类型的 MCP 服务器",
+          invalidConfig: "MCP 配置不完整,无法复制",
+        },
         deleteConfirm:
           "确定删除 MCP 服务器「{name}」吗?将移除下列全局配置。链接只解除管理，项目内的配置保留。",
         transports: {
