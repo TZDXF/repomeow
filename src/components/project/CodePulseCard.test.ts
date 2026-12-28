@@ -20,7 +20,7 @@ function cssRule(selector: string): string {
 describe("CodePulseCard standalone overlay", () => {
   const topbar = extractBlock(
       cardSource,
-      '<div\n      v-if="standalone"\n      data-tauri-drag-region="deep"',
+      '<div\n      v-if="standalone"\n      class="code-pulse-topbar',
       '<header v-if="!standalone"',
     ),
     toolbar = extractBlock(topbar, "<header\n", "</header>");
@@ -55,9 +55,11 @@ describe("CodePulseCard standalone overlay", () => {
     expect(toolbar).not.toContain("group-hover");
   });
 
-  it("隐藏时顶部仍可拖拽，按钮组排除拖拽以免点击被窗口拖动吞掉", () => {
-    expect(topbar).toContain('data-tauri-drag-region="deep"');
-    expect(topbar).toContain("app-drag-region");
+  it("顶栏由自定义 pointerdown 独占拖拽（不与 Tauri 原生/CSS 拖拽叠加），按钮组排除拖拽", () => {
+    expect(topbar).toContain('@pointerdown="onTopbarPointerDown"');
+    const topbarTag = topbar.slice(0, topbar.indexOf(">"));
+    expect(topbarTag).not.toContain("data-tauri-drag-region");
+    expect(topbarTag).not.toContain("app-drag-region");
     expect(topbar).toContain("@dblclick.stop.prevent");
     expect(toolbar.match(/data-tauri-drag-region="false"/g)).toHaveLength(2);
     expect(toolbar.match(/app-no-drag/g)).toHaveLength(2);
@@ -65,6 +67,14 @@ describe("CodePulseCard standalone overlay", () => {
     expect(toolbar).toContain("@click=\"mode = 'split'\"");
     expect(toolbar).toContain('@click="toggleAlwaysOnTop"');
     expect(toolbar).toContain('@click="getCurrentWindow().close()"');
+  });
+
+  it("浮窗工具栏始终提供监听开关与状态，body 仅在监听开启且有快照时显示图表", () => {
+    expect(toolbar).toContain('data-testid="code-pulse-standalone-toggle"');
+    expect(toolbar).toContain('@click="toggleMonitoring"');
+    expect(toolbar).toContain(':aria-pressed="enabled"');
+    expect(toolbar).toContain("enabled ? t('codePulse.stopWatching') : t('codePulse.start')");
+    expect(cardSource).toContain('<template v-if="enabled && snapshot">');
   });
 
   it("小白条默认透明、窗口 hover/focus-within 时显示且相对弹窗水平居中", () => {

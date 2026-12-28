@@ -27,6 +27,7 @@ import {
   codePulseCompactToolbarFit,
   isCodePulseCompactToolbar,
 } from "@/lib/titlebar";
+import { startWindowDrag } from "@/lib/window-drag";
 import type { Project } from "@/types";
 
 // vitest node 环境默认将 .vue 编译为 SSR render；与 ComposePortList.test.ts 相同，
@@ -99,6 +100,14 @@ function loadComponent(): Component {
           setAlwaysOnTop: setAlwaysOnTopMock,
           isAlwaysOnTop: async () => true,
         }),
+        LogicalPosition: class LogicalPosition {
+          x: number;
+          y: number;
+          constructor(x: number, y: number) {
+            this.x = x;
+            this.y = y;
+          }
+        },
         LogicalSize: class LogicalSize {
           width: number;
           height: number;
@@ -145,6 +154,7 @@ function loadComponent(): Component {
         isCodePulseCompactToolbar,
       },
       "@/lib/tauri": { cmd: async () => undefined },
+      "@/lib/window-drag": { startWindowDrag },
       "@/stores/settings": { useSettingsStore: () => ({ uiZoomPercent: env.zoomPercent }) },
     },
     requireStub = (id: string) => {

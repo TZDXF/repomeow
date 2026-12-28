@@ -60,14 +60,17 @@ function defaultDeps(): CodePulseMonitorDeps {
  * 代码心跳监听订阅生命周期。
  * - standalone 打开即自动订阅并监听后端快照事件；compact 默认不自动订阅，
  *   也不再被动接收其它窗口（如悬浮窗）广播的快照而呈现「假监听」状态。
- * - 悬浮窗再次点击打开（后端定向 open 事件）、原生窗口重新聚焦或 DOM 聚焦时，
- *   若当前未在订阅且未在加载，自动恢复监听（幂等）。
+ * - 开关状态采用「期望状态 enabled → 单串行循环同步后端订阅 subscribed」模型：
+ *   任意时刻本实例最多只有一个 subscribe/unsubscribe IPC 在途，杜绝快速连点、
+ *   焦点恢复与 open 事件并发时乱序到达后端（旧 unsubscribe 杀掉新 subscribe，
+ *   或旧 subscribe 迟到后误退订新订阅）导致的「后端在监听但界面显示未开启」或反向失步。
  * - 清理只退订本实例 subscriberId（或后端窗口销毁时按本窗口 label 前缀清理），
  *   后端按订阅集合引用计数，不会误停主窗口 compact 卡片仍在使用的监听会话。
  */
 export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
   const deps: CodePulseMonitorDeps = { ...defaultDeps(), ...options.deps },
     autoStart = options.standalone(),
+    /** 期望/界面展示的监听状态；后端真实订阅状态由 subscribed 跟踪并向它收敛 */
     enabled = ref(autoStart),
     snapshot = ref<CodePulseSnapshot | null>(null),
     loading = ref(false),
@@ -78,8 +81,8 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
 
   let started = false,
     subscribed = false,
-    subscriptionGeneration = 0,
-    disposed = false;
+    disposed = false,
+    currentLoop: Promise<void> | null = null;
   const cleanups: (() => void)[] = [];
 
   function safeWindowLabel(): string {
@@ -106,7 +109,7 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
       });
   }
 
-  async function unsubscribeBackend() {
+  async function safeUnsubscribe() {
     try {
       await deps.unsubscribe(options.projectId(), subscriberId);
     } catch {
@@ -114,32 +117,67 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
     }
   }
 
-  async function startMonitoring() {
-    const generation = ++subscriptionGeneration;
-    enabled.value = true;
+  async function runSyncLoop() {
     loading.value = true;
-    errorMessage.value = "";
     try {
-      const next = await deps.subscribe(options.projectId(), subscriberId);
-      if (disposed || generation !== subscriptionGeneration) {
-        await unsubscribeBackend();
-        return;
+      for (;;) {
+        if (disposed) {
+          break;
+        }
+        const want = enabled.value;
+        if (want === subscribed) {
+          break;
+        }
+        if (want) {
+          try {
+            const next = await deps.subscribe(options.projectId(), subscriberId);
+            subscribed = true;
+            if (!disposed && enabled.value) {
+              snapshot.value = next;
+              errorMessage.value = "";
+            }
+          } catch (error) {
+            subscribed = false;
+            // 仅在当前仍希望开启时判失败回退；若期间用户已切到关闭则继续走关闭分支。
+            if (!disposed && enabled.value) {
+              errorMessage.value = String(error instanceof Error ? error.message : error);
+              enabled.value = false;
+            }
+          }
+        } else {
+          await safeUnsubscribe();
+          subscribed = false;
+        }
       }
-      snapshot.value = next;
-      subscribed = true;
-    } catch (error) {
-      if (generation === subscriptionGeneration) {
-        errorMessage.value = String(error instanceof Error ? error.message : error);
-        enabled.value = false;
+      // dispose 发生在 subscribe 在途期间时，等 subscribe 落定后在这里统一补一次退订。
+      if (disposed && subscribed) {
+        await safeUnsubscribe();
+        subscribed = false;
       }
     } finally {
-      if (generation === subscriptionGeneration) {
-        loading.value = false;
-      }
+      loading.value = false;
     }
   }
 
-  /** 仅在尚未订阅且不在订阅中自动开启/恢复，重复触发不会叠加订阅或请求。 */
+  function kickSync(): Promise<void> {
+    if (!currentLoop) {
+      currentLoop = runSyncLoop().finally(() => {
+        currentLoop = null;
+        // 循环收尾的同一拍若又产生了未同步的目标状态（极端边界），立即再追一轮。
+        if (!disposed && enabled.value !== subscribed) {
+          void kickSync();
+        }
+      });
+    }
+    return currentLoop;
+  }
+
+  function startMonitoring() {
+    enabled.value = true;
+    return kickSync();
+  }
+
+  /** 仅在尚未订阅且不在同步中时恢复；autoStart 悬浮窗被重新打开/聚焦且未开启时恢复监听。 */
   function ensureListening() {
     if (disposed || loading.value || subscribed) {
       return;
@@ -147,19 +185,16 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
     if (!autoStart && !enabled.value) {
       return;
     }
-    void startMonitoring();
+    enabled.value = true;
+    void kickSync();
   }
 
-  async function toggleMonitoring() {
-    if (enabled.value) {
-      subscriptionGeneration++;
-      enabled.value = false;
-      subscribed = false;
-      loading.value = false;
-      await unsubscribeBackend();
-      return;
+  function toggleMonitoring(): Promise<void> {
+    enabled.value = !enabled.value;
+    if (!enabled.value) {
+      errorMessage.value = "";
     }
-    await startMonitoring();
+    return kickSync();
   }
 
   function handleSnapshot(payload: CodePulseSnapshot) {
@@ -213,14 +248,11 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
       return;
     }
     disposed = true;
-    subscriptionGeneration++;
     for (const cleanup of cleanups.splice(0)) {
       cleanup();
     }
-    if (subscribed || enabled.value) {
-      subscribed = false;
-      void unsubscribeBackend();
-    }
+    // 复用同一个串行循环收尾退订，绝不另发并发 unsubscribe 与在途 subscribe 乱序竞争。
+    void kickSync();
   }
 
   if (getCurrentInstance()) {

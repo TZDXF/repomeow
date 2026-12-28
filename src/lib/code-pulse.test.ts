@@ -372,7 +372,7 @@ describe("code pulse helpers", () => {
     expect(scatter.data.every((d) => d.marker.kind !== "worktree_add")).toBe(true);
   });
 
-  it("renders candle OHLC and full marker details in tooltip with escaped text", () => {
+  it("hover tooltip 只保留变化数量，去掉 OHLC/描述提示/事件明细且保留原有 axis 触发", () => {
     const c0 = { ...candle, timestampMs: T0 },
       c1 = {
         ...candle,
@@ -386,6 +386,13 @@ describe("code pulse helpers", () => {
       },
       m = makeMarker("m1", "commit", T0 + MIN),
       dirty: CodePulseMarker = { ...m, detail: "<script>x</script>", branch: "feat/<b>" },
+      ctx = {
+        candles: [c0, c1],
+        isSplit: false,
+        series: [makeSeries("all", [c0, c1])],
+        theme,
+        labels,
+      },
       html = renderCodePulseTooltip(
         [
           { seriesType: "candlestick", dataIndex: 1, value: [c1.timestampMs, 12, 18, 5, 25] },
@@ -395,23 +402,35 @@ describe("code pulse helpers", () => {
             data: { markers: [dirty] },
           },
         ],
-        {
-          candles: [c0, c1],
-          isSplit: false,
-          series: [makeSeries("all", [c0, c1])],
-          theme,
-          labels,
-        },
+        ctx,
       );
-    for (const text of ["开盘", "收盘", "最高", "最低", "净变化", "本根增删", "kind:commit"]) {
-      expect(html).toContain(text);
-    }
-    expect(html).toContain("−2");
-    expect(html).toContain("@feat/&lt;b&gt;");
-    expect(html).not.toContain("<script>");
-    expect(html).toContain("/repo");
-    expect(html).toContain(`t(${T0 + MIN})`);
 
+    // 只保留单行「净变化」标签 + 净变化数值（close-open = +6），无本根增删等其它行
+    expect(html).toContain("净变化");
+    expect(html).toContain("+6");
+    expect(html.match(/<div\b/g)).toHaveLength(1);
+    expect(html).not.toContain("本根增删");
+    expect(html).not.toContain("+10");
+    expect(html).not.toContain("−2");
+    // 不含 OHLC 基线项、描述提示文案、时间标题或事件描述/分支/路径
+    for (const banned of [
+      "开盘",
+      "收盘",
+      "最高",
+      "最低",
+      labels.ohlcHint,
+      "实体=",
+      "kind:commit",
+      "detail-m1",
+      "feat/",
+      "/repo",
+      "<script>",
+      `t(${T0 + MIN})`,
+    ]) {
+      expect(html).not.toContain(banned);
+    }
+
+    // 只落在标记点上时也按对应蜡烛给出变化数量，不弹描述文字
     const markerOnly = renderCodePulseTooltip(
       [
         {
@@ -420,15 +439,27 @@ describe("code pulse helpers", () => {
           data: { markers: [m] },
         },
       ],
-      {
-        candles: [c0, c1],
-        isSplit: false,
-        series: [makeSeries("all", [c0, c1])],
-        theme,
-        labels,
-      },
+      ctx,
     );
-    expect(markerOnly).toContain("detail-m1");
+    expect(markerOnly).toContain("净变化");
+    expect(markerOnly).not.toContain("detail-m1");
+
+    // 原有 hover 触发方式与防裁切配置不变
+    const opt = buildCodePulseOption({
+      series: [makeSeries("all", [c0, c1])],
+      markers: [],
+      isSplit: false,
+      isCompact: false,
+      spanMs: DEFAULT_WINDOW_SPAN_MS,
+      window: resolvePulseWindow(T0 + MIN, T0, DEFAULT_WINDOW_SPAN_MS, null),
+      theme,
+      labels,
+      seriesTitle: (s) => s.label,
+      seriesColors: ["#10b981"],
+    }) as { tooltip: Record<string, unknown> };
+    expect(opt.tooltip.trigger).toBe("axis");
+    expect(opt.tooltip.confine).toBe(true);
+    expect(String(opt.tooltip.extraCssText)).toContain("max-width:");
   });
 
   it("filters split mode to active worktrees only and keeps time x-axis independent of worktree count", () => {
@@ -510,12 +541,15 @@ describe("code pulse helpers", () => {
     expect(optMany.series.some((s: { type: string }) => s.type === "candlestick")).toBe(false);
 
     // tooltip 在 split 模式展示完整分支名
-    const splitHtml = renderCodePulseTooltip(
-      [{ seriesType: "line", seriesIndex: 0, value: [T0, 12] }],
-      { candles: [candle], isSplit: true, series: [activeChurn], theme, labels },
-    );
+    const dotHtml = '<span style="display:inline-block">●</span>',
+      splitHtml = renderCodePulseTooltip(
+        [{ seriesType: "line", seriesIndex: 0, value: [T0, 12], marker: dotHtml }],
+        { candles: [candle], isSplit: true, series: [activeChurn], theme, labels },
+      );
     expect(splitHtml).toContain("feat/active");
     expect(splitHtml).toContain("+12");
+    expect(splitHtml).toContain(dotHtml);
+    expect(splitHtml).not.toContain("本根增删");
 
     expect(latestPulseTimestamp([activeChurn], [], T0)).toBe(T0 + 10 * MIN);
     expect(earliestPulseTimestamp([activeChurn], [], T0)).toBe(T0);

@@ -24,6 +24,7 @@ import {
   TITLEBAR_EDGE_INSET_PX,
   isCodePulseCompactToolbar,
 } from "@/lib/titlebar";
+import { startWindowDrag } from "@/lib/window-drag";
 import type { CodePulseCandle, CodePulseMarker, CodePulseSnapshot, Project } from "@/types";
 
 // vitest node 环境无 DOM：沿用 CodePulseCardNarrow.test.ts 的客户端 SFC 编译 + 自定义 renderer，
@@ -143,6 +144,14 @@ function loadComponent(): Component {
       },
       "@tauri-apps/api/window": {
         getCurrentWindow: () => resizeWindowMock,
+        LogicalPosition: class LogicalPosition {
+          x: number;
+          y: number;
+          constructor(x: number, y: number) {
+            this.x = x;
+            this.y = y;
+          }
+        },
         LogicalSize: class LogicalSize {
           width: number;
           height: number;
@@ -186,6 +195,7 @@ function loadComponent(): Component {
         isCodePulseCompactToolbar,
       },
       "@/lib/tauri": { cmd: async () => undefined },
+      "@/lib/window-drag": { startWindowDrag },
     },
     requireStub = (id: string) => {
       if (!(id in stubs)) {

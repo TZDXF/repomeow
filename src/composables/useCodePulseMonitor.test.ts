@@ -322,4 +322,63 @@ describe("useCodePulseMonitor", () => {
     expect(monitor.snapshot.value).toBeNull();
     expect(unsubscribe).toHaveBeenCalledWith(15, "code-pulse-15:early-close");
   });
+
+  it("快速连点开始→停止→开始：IPC 严格串行，最终后端订阅与 enabled=true 一致且不会被旧退订杀掉", async () => {
+    const backend = fakeBackend({ 21: makeSnapshot(21, 0, 100) }),
+      calls: string[] = [],
+      first = deferred<CodePulseSnapshot>();
+    let callCount = 0;
+    vi.mocked(backend.deps.subscribe).mockImplementation(async (_projectId, subscriber) => {
+      callCount++;
+      const n = callCount;
+      const snap = await (n === 1 ? first.promise : Promise.resolve(makeSnapshot(21, 3, 300)));
+      calls.push(`subscribe-done-${n}`);
+      const set = backend.subscribers.get(21) ?? new Set<string>();
+      set.add(subscriber);
+      backend.subscribers.set(21, set);
+      return snap;
+    });
+    vi.mocked(backend.deps.unsubscribe).mockImplementation(async (_projectId, subscriber) => {
+      calls.push("unsubscribe");
+      backend.subscribers.get(21)?.delete(subscriber);
+    });
+
+    const monitor = useCodePulseMonitor({
+      projectId: () => 21,
+      standalone: () => true,
+      subscriberId: "code-pulse-21:rapid",
+      deps: backend.deps,
+    });
+    monitor.start();
+    expect(monitor.enabled.value).toBe(true);
+    // 扫描还在途中就连续点击停止、再开启
+    void monitor.toggleMonitoring();
+    expect(monitor.enabled.value).toBe(false);
+    void monitor.toggleMonitoring();
+    expect(monitor.enabled.value).toBe(true);
+    // 在第一次 subscribe 未返回前绝不发出并发 unsubscribe
+    expect(backend.deps.unsubscribe).not.toHaveBeenCalled();
+    expect(backend.deps.subscribe).toHaveBeenCalledTimes(1);
+
+    first.resolve(makeSnapshot(21, 1, 101));
+    await flush();
+
+    // 最终期望仍是开启且后端已订阅：直接收敛，不需要多余退订再重订
+    expect(calls).toEqual(["subscribe-done-1"]);
+    expect(monitor.enabled.value).toBe(true);
+    expect(monitor.snapshot.value?.updatedAtMs).toBe(101);
+    expect(backend.subscribers.get(21)).toEqual(new Set(["code-pulse-21:rapid"]));
+    expect(monitor.loading.value).toBe(false);
+    expect(backend.subscribers.get(21)).toEqual(new Set(["code-pulse-21:rapid"]));
+
+    // 再点一次停止：立即显示未开启且后端退订完成
+    await monitor.toggleMonitoring();
+    expect(monitor.enabled.value).toBe(false);
+    expect(backend.subscribers.get(21)?.size ?? 0).toBe(0);
+
+    // 再点一次开启：立即显示开启且后端订阅恢复
+    await monitor.toggleMonitoring();
+    expect(monitor.enabled.value).toBe(true);
+    expect(backend.subscribers.get(21)).toEqual(new Set(["code-pulse-21:rapid"]));
+  });
 });

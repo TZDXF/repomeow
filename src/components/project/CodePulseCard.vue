@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/window";
 import type { EChartsCoreOption } from "echarts/core";
 import {
   Activity,
@@ -40,6 +40,7 @@ import {
   isCodePulseCompactToolbar,
 } from "@/lib/titlebar";
 import { cmd } from "@/lib/tauri";
+import { startWindowDrag } from "@/lib/window-drag";
 import type { CodePulseMarkerKind, CodePulseSeries, CodePulseSnapshot, Project } from "@/types";
 
 type PulseMode = "merged" | "split";
@@ -84,6 +85,7 @@ let toolbarResizeObserver: ResizeObserver | null = null,
   browseSyncTimer: ReturnType<typeof setTimeout> | null = null,
   pendingBrowseEndMs: number | null = null,
   cleanupResize: (() => void) | null = null,
+  stopWindowDrag: (() => void) | null = null,
   lastAxisDomain = { min: 0, max: 1 };
 
 function cyclePulseMode() {
@@ -356,6 +358,23 @@ async function openFloatingWindow() {
   }
 }
 
+function onTopbarPointerDown(event: PointerEvent) {
+  if (!props.standalone) {
+    return;
+  }
+  stopWindowDrag?.();
+  const win = getCurrentWindow();
+  stopWindowDrag = startWindowDrag(
+    event,
+    {
+      outerPosition: () => win.outerPosition(),
+      scaleFactor: () => win.scaleFactor(),
+      setPosition: (x, y) => win.setPosition(new LogicalPosition(x, y)),
+    },
+    window,
+  );
+}
+
 async function toggleAlwaysOnTop() {
   try {
     const win = getCurrentWindow(),
@@ -462,6 +481,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   clearBrowseSyncTimer();
   cleanupResize?.();
+  stopWindowDrag?.();
   toolbarResizeObserver?.disconnect();
   toolbarResizeObserver = null;
 });
@@ -479,9 +499,9 @@ onBeforeUnmount(() => {
   >
     <div
       v-if="standalone"
-      data-tauri-drag-region="deep"
-      class="code-pulse-topbar app-drag-region absolute inset-x-0 top-0 z-20 h-9"
+      class="code-pulse-topbar absolute inset-x-0 top-0 z-20 h-9 cursor-move"
       :title="t('codePulse.dragWindow')"
+      @pointerdown="onTopbarPointerDown"
       @dblclick.stop.prevent
     >
       <header
@@ -539,6 +559,23 @@ onBeforeUnmount(() => {
           class="app-no-drag ml-auto flex shrink-0 items-center"
           :class="compactToolbar ? 'gap-0' : 'gap-0.5'"
         >
+          <Button
+            variant="ghost"
+            :size="compactToolbar ? 'icon-xs' : 'icon-sm'"
+            :class="
+              enabled
+                ? 'text-emerald-600 hover:text-emerald-600 dark:text-emerald-400'
+                : 'text-muted-foreground'
+            "
+            :title="enabled ? t('codePulse.stopWatching') : t('codePulse.start')"
+            :aria-label="enabled ? t('codePulse.stopWatching') : t('codePulse.start')"
+            :aria-pressed="enabled"
+            data-testid="code-pulse-standalone-toggle"
+            @click="toggleMonitoring"
+          >
+            <Square v-if="enabled" class="size-3" />
+            <Play v-else class="size-3.5" />
+          </Button>
           <Button
             variant="ghost"
             :size="compactToolbar ? 'icon-xs' : 'icon-sm'"
@@ -624,7 +661,7 @@ onBeforeUnmount(() => {
         {{ errorMessage }}
       </div>
 
-      <template v-if="snapshot">
+      <template v-if="enabled && snapshot">
         <div v-if="!standalone" class="flex shrink-0 items-center justify-between gap-2">
           <div class="inline-flex rounded-lg bg-muted p-0.5">
             <button
