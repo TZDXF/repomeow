@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useI18n } from "vue-i18n";
-import { getCurrentWindow, LogicalSize } from "@tauri-apps/api/window";
+import { getCurrentWindow, LogicalPosition, LogicalSize } from "@tauri-apps/api/window";
 import type { EChartsCoreOption } from "echarts/core";
 import {
   Activity,
@@ -27,6 +27,7 @@ import {
   applyPanToViewport,
   applySpanPreset,
   buildCodePulseOption,
+  buildMarkerPopoverEntries,
   earliestPulseTimestamp,
   filterActiveWorktrees,
   latestPulseTimestamp,
@@ -40,7 +41,14 @@ import {
   isCodePulseCompactToolbar,
 } from "@/lib/titlebar";
 import { cmd } from "@/lib/tauri";
-import type { CodePulseMarkerKind, CodePulseSeries, CodePulseSnapshot, Project } from "@/types";
+import { startWindowDrag } from "@/lib/window-drag";
+import type {
+  CodePulseMarker,
+  CodePulseMarkerKind,
+  CodePulseSeries,
+  CodePulseSnapshot,
+  Project,
+} from "@/types";
 
 type PulseMode = "merged" | "split";
 
@@ -69,6 +77,8 @@ const { enabled, snapshot, loading, errorMessage, toggleMonitoring } = useCodePu
   followingLatest = ref(true),
   browsingEndMs = ref<number | null>(null),
   hiddenMarkerKinds = ref<CodePulseMarkerKind[]>([]),
+  markerDetail = ref<{ markers: CodePulseMarker[]; x: number; y: number } | null>(null),
+  chartWrapRef = ref<HTMLElement | null>(null),
   alwaysOnTop = ref(true),
   resizing = ref(false),
   toolbarRef = ref<HTMLElement | null>(null),
@@ -84,6 +94,7 @@ let toolbarResizeObserver: ResizeObserver | null = null,
   browseSyncTimer: ReturnType<typeof setTimeout> | null = null,
   pendingBrowseEndMs: number | null = null,
   cleanupResize: (() => void) | null = null,
+  stopWindowDrag: (() => void) | null = null,
   lastAxisDomain = { min: 0, max: 1 };
 
 function cyclePulseMode() {
@@ -186,9 +197,59 @@ function markerBadge(kind: CodePulseMarkerKind): string {
 }
 
 function toggleMarkerKind(kind: CodePulseMarkerKind) {
+  markerDetail.value = null;
   hiddenMarkerKinds.value = hiddenMarkerKinds.value.includes(kind)
     ? hiddenMarkerKinds.value.filter((item) => item !== kind)
     : [...hiddenMarkerKinds.value, kind];
+}
+
+const markerDetailEntries = computed(() =>
+    markerDetail.value ? buildMarkerPopoverEntries(markerDetail.value.markers) : [],
+  ),
+  markerDetailHeader = computed(() => {
+    const markers = markerDetail.value?.markers ?? [];
+    return markers.length === 1 ? markerKindLabel(markers[0].kind) : t("codePulse.markers.label");
+  }),
+  markerDetailStyle = computed(() => {
+    if (!markerDetail.value) {
+      return {};
+    }
+    const fallbackWidth = typeof window !== "undefined" ? window.innerWidth : 520,
+      boxWidth = chartWrapRef.value?.clientWidth || fallbackWidth || 520,
+      boxHeight = chartWrapRef.value?.clientHeight || 260,
+      width = 288,
+      left = Math.max(8, Math.min(markerDetail.value.x + 12, boxWidth - width - 8)),
+      top = Math.max(8, Math.min(markerDetail.value.y + 14, Math.max(8, boxHeight - 120)));
+    return { left: `${Math.round(left)}px`, top: `${Math.round(top)}px` };
+  });
+
+/** 点击图表上的事件节点本身时弹出完整详情；点击其它区域关闭弹层，不影响十字准星数值 tooltip。 */
+function onChartClick(payload: unknown) {
+  const params = payload as {
+    seriesId?: string;
+    data?: { markers?: CodePulseMarker[]; marker?: CodePulseMarker };
+    event?: { offsetX?: number; offsetY?: number };
+  } | null;
+  if (!params || params.seriesId !== "pulse-markers") {
+    markerDetail.value = null;
+    return;
+  }
+  const data = params.data;
+  let markers: CodePulseMarker[] = [];
+  if (Array.isArray(data?.markers)) {
+    markers = data.markers;
+  } else if (data?.marker) {
+    markers = [data.marker];
+  }
+  if (!markers.length) {
+    markerDetail.value = null;
+    return;
+  }
+  markerDetail.value = {
+    markers,
+    x: params.event?.offsetX ?? 64,
+    y: params.event?.offsetY ?? 32,
+  };
 }
 
 const availableMarkerKinds = computed(() => {
@@ -271,6 +332,7 @@ function clearBrowseSyncTimer() {
  * 始终对齐当前视口，不会因重建 option 而跳回最新。
  */
 function onDataZoom(payload: unknown) {
+  markerDetail.value = null;
   const raw = (payload ?? {}) as Record<string, unknown>,
     batch = Array.isArray(raw.batch)
       ? (raw.batch[0] as Record<string, unknown> | undefined)
@@ -307,6 +369,7 @@ function onDataZoom(payload: unknown) {
 }
 
 function selectSpanPreset(nextSpanMs: number) {
+  markerDetail.value = null;
   if (spanMs.value === nextSpanMs) {
     return;
   }
@@ -319,6 +382,7 @@ function selectSpanPreset(nextSpanMs: number) {
 }
 
 function backToLatest() {
+  markerDetail.value = null;
   clearBrowseSyncTimer();
   browsingEndMs.value = null;
   followingLatest.value = true;
@@ -354,6 +418,23 @@ async function openFloatingWindow() {
   } catch (error) {
     errorMessage.value = String(error instanceof Error ? error.message : error);
   }
+}
+
+function onTopbarPointerDown(event: PointerEvent) {
+  if (!props.standalone) {
+    return;
+  }
+  stopWindowDrag?.();
+  const win = getCurrentWindow();
+  stopWindowDrag = startWindowDrag(
+    event,
+    {
+      outerPosition: () => win.outerPosition(),
+      scaleFactor: () => win.scaleFactor(),
+      setPosition: (x, y) => win.setPosition(new LogicalPosition(x, y)),
+    },
+    window,
+  );
 }
 
 async function toggleAlwaysOnTop() {
@@ -462,6 +543,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   clearBrowseSyncTimer();
   cleanupResize?.();
+  stopWindowDrag?.();
   toolbarResizeObserver?.disconnect();
   toolbarResizeObserver = null;
 });
@@ -479,9 +561,9 @@ onBeforeUnmount(() => {
   >
     <div
       v-if="standalone"
-      data-tauri-drag-region="deep"
-      class="code-pulse-topbar app-drag-region absolute inset-x-0 top-0 z-20 h-9"
+      class="code-pulse-topbar absolute inset-x-0 top-0 z-20 h-9 cursor-move"
       :title="t('codePulse.dragWindow')"
+      @pointerdown="onTopbarPointerDown"
       @dblclick.stop.prevent
     >
       <header
@@ -542,6 +624,23 @@ onBeforeUnmount(() => {
           <Button
             variant="ghost"
             :size="compactToolbar ? 'icon-xs' : 'icon-sm'"
+            :class="
+              enabled
+                ? 'text-emerald-600 hover:text-emerald-600 dark:text-emerald-400'
+                : 'text-muted-foreground'
+            "
+            :title="enabled ? t('codePulse.stopWatching') : t('codePulse.start')"
+            :aria-label="enabled ? t('codePulse.stopWatching') : t('codePulse.start')"
+            :aria-pressed="enabled"
+            data-testid="code-pulse-standalone-toggle"
+            @click="toggleMonitoring"
+          >
+            <Square v-if="enabled" class="size-3" />
+            <Play v-else class="size-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            :size="compactToolbar ? 'icon-xs' : 'icon-sm'"
             :class="alwaysOnTop ? 'text-primary hover:text-primary' : 'text-muted-foreground'"
             :title="t('codePulse.alwaysOnTop')"
             :aria-label="t('codePulse.alwaysOnTop')"
@@ -594,6 +693,7 @@ onBeforeUnmount(() => {
           :class="compact ? 'size-6' : 'size-8'"
           :title="enabled ? t('codePulse.stopWatching') : t('codePulse.start')"
           :aria-label="enabled ? t('codePulse.stopWatching') : t('codePulse.start')"
+          :aria-pressed="enabled"
           :disabled="loading"
           @click="toggleMonitoring"
         >
@@ -624,7 +724,7 @@ onBeforeUnmount(() => {
         {{ errorMessage }}
       </div>
 
-      <template v-if="snapshot">
+      <template v-if="enabled && snapshot">
         <div v-if="!standalone" class="flex shrink-0 items-center justify-between gap-2">
           <div class="inline-flex rounded-lg bg-muted p-0.5">
             <button
@@ -662,6 +762,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div
+          ref="chartWrapRef"
           class="relative flex flex-col border bg-background/60"
           :class="[
             standalone ? 'code-pulse-chart' : 'rounded-xl',
@@ -676,7 +777,7 @@ onBeforeUnmount(() => {
         >
           <template v-if="displayedSeries.length">
             <div class="min-h-0 flex-1">
-              <EChart :option="chartOption" @datazoom="onDataZoom" />
+              <EChart :option="chartOption" @datazoom="onDataZoom" @chart-click="onChartClick" />
             </div>
             <div
               data-testid="code-pulse-span-controls"
@@ -749,6 +850,50 @@ onBeforeUnmount(() => {
               {{ t("codePulse.switchToMerged") }}
             </Button>
           </div>
+          <div
+            v-if="markerDetail"
+            class="app-no-drag absolute z-30 flex max-h-56 w-72 max-w-[calc(100%-16px)] flex-col rounded-lg border border-border bg-popover text-popover-foreground shadow-xl"
+            :style="markerDetailStyle"
+            data-tauri-drag-region="false"
+            data-testid="code-pulse-marker-popover"
+            @pointerdown.stop
+            @click.stop
+          >
+            <div
+              class="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2.5 py-1 text-[11px] font-medium"
+            >
+              <span>{{ markerDetailHeader }}</span>
+              <button
+                type="button"
+                class="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                :aria-label="t('common.close')"
+                @click="markerDetail = null"
+              >
+                <X class="size-3" />
+              </button>
+            </div>
+            <div class="min-h-0 overflow-y-auto px-2.5 py-2">
+              <div v-for="entry in markerDetailEntries" :key="entry.id" class="mb-1.5 last:mb-0">
+                <div
+                  v-if="markerDetail.markers.length > 1"
+                  class="text-[10px] text-muted-foreground"
+                >
+                  {{ markerKindLabel(entry.kind) }}
+                </div>
+                <p
+                  class="m-0 text-xs leading-relaxed text-foreground"
+                  :style="{
+                    whiteSpace: 'pre-wrap',
+                    overflowWrap: 'anywhere',
+                    wordBreak: 'break-word',
+                  }"
+                >
+                  {{ entry.message }}
+                </p>
+              </div>
+            </div>
+          </div>
+
           <div
             v-if="!compact && availableMarkerKinds.length"
             class="flex shrink-0 flex-nowrap items-center gap-1.5 overflow-x-auto border-t border-border/50 px-2 py-1 text-[10px] text-muted-foreground"

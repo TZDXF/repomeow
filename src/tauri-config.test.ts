@@ -108,6 +108,15 @@ describe("整页缩放快捷键由前端接管", () => {
     }
   });
 
+  it("capability 授予 code-pulse 浮窗 set-position(自绘 pointer 拖拽依赖它)", () => {
+    const capFile = readRepoJson("src-tauri/capabilities/default.json") as {
+      windows: string[];
+      permissions: (string | { identifier: string })[];
+    };
+    expect(capFile.windows).toContain("code-pulse-*");
+    expect(capFile.permissions).toContain("core:window:allow-set-position");
+  });
+
   it("capability 授予 set_webview_zoom(前端 setZoom 依赖它)", () => {
     const cap = readRepoJson("src-tauri/capabilities/default.json") as {
       permissions: (string | { identifier: string })[];

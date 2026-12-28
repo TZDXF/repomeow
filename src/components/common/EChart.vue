@@ -37,7 +37,7 @@ registerLocale("ZH", langZH);
 const props = defineProps<{
     option: EChartsCoreOption;
   }>(),
-  emit = defineEmits<{ datazoom: [payload: unknown] }>(),
+  emit = defineEmits<{ datazoom: [payload: unknown]; "chart-click": [payload: unknown] }>(),
   el = ref<HTMLElement>();
 let chart: ReturnType<typeof init> | undefined, resizeObserver: ResizeObserver | undefined;
 
@@ -55,6 +55,7 @@ function createChart() {
   });
   chart.setOption(props.option);
   chart.on("datazoom", (payload: unknown) => emit("datazoom", payload));
+  chart.on("click", (payload: unknown) => emit("chart-click", payload));
 }
 
 defineExpose({ getChart: () => chart });

@@ -24,6 +24,8 @@ pub const CODE_PULSE_EVENT: &str = "code-pulse://snapshot";
 
 /// 悬浮窗已存在而被再次打开/聚焦时，定向发给该悬浮窗 label 以恢复监听的事件。
 pub const CODE_PULSE_OPEN_EVENT: &str = "code-pulse://open-window";
+/// 全局监听开关状态事件（后端为唯一事实源，广播给所有窗口同步 enabled）。
+pub const CODE_PULSE_STATE_EVENT: &str = "code-pulse://monitor-state";
 /// 基础桶周期：1 分钟；360 桶可保留约 6 小时连续活跃历史。
 const BUCKET_PERIOD_MS: i64 = 60_000;
 const MAX_CANDLES: usize = 360;
@@ -738,13 +740,8 @@ impl PulseData {
 }
 
 fn clean_marker_detail(value: &str) -> String {
-    value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(120)
-        .collect()
+    // 只折叠空白，不按 120 字截断提交日志；完整展示交由前端弹层换行承担。
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn classify_reflog_message(message: &str) -> Option<(CodePulseMarkerKind, String)> {
@@ -1005,6 +1002,49 @@ fn project_for(app: &AppHandle, project_id: i64) -> AppResult<Project> {
 
 fn emit_snapshot(app: &AppHandle, snapshot: &CodePulseSnapshot) {
     let _ = app.emit(CODE_PULSE_EVENT, snapshot);
+}
+
+fn emit_monitor_state(app: &AppHandle, project_id: i64, active: bool) {
+    let _ = app.emit(
+        CODE_PULSE_STATE_EVENT,
+        CodePulseMonitorEvent { project_id, active },
+    );
+}
+
+fn is_project_monitoring(project_id: i64) -> bool {
+    let reg = registry().lock().unwrap();
+    reg.sessions
+        .get(&project_id)
+        .is_some_and(|session| !session.stop.load(Ordering::SeqCst))
+}
+
+fn monitoring_info(project_id: i64) -> CodePulseMonitoringInfo {
+    let reg = registry().lock().unwrap();
+    if let Some(session) = reg.sessions.get(&project_id) {
+        if !session.stop.load(Ordering::SeqCst) {
+            let snapshot = session.data.lock().unwrap().snapshot.clone();
+            return CodePulseMonitoringInfo {
+                active: true,
+                snapshot: Some(snapshot),
+            };
+        }
+    }
+    CodePulseMonitoringInfo {
+        active: false,
+        snapshot: None,
+    }
+}
+
+/// 用户主动停止 = 停止该项目全局监听：作废该项目 pending 扫描并停止当前会话，
+/// 不受其它窗口是否仍持有旧 subscriberId 影响；窗口关闭退订则仍走引用计数。
+fn stop_project_monitoring(project_id: i64) {
+    let mut reg = registry().lock().unwrap();
+    reg.pending
+        .retain(|_, pending| pending.project_id != project_id);
+    if let Some(session) = reg.sessions.remove(&project_id) {
+        session.stop.store(true, Ordering::SeqCst);
+        session.subscribers.lock().unwrap().clear();
+    }
 }
 
 fn insert_subscriber(session: &PulseSession, subscriber: &str) {
@@ -1268,6 +1308,20 @@ fn run_worker(app: AppHandle, session: Arc<PulseSession>) {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodePulseMonitorEvent {
+    pub project_id: i64,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodePulseMonitoringInfo {
+    pub active: bool,
+    pub snapshot: Option<CodePulseSnapshot>,
+}
+
 enum SubscribeStart {
     AlreadyActive(CodePulseSnapshot),
     Pending(u64),
@@ -1436,6 +1490,7 @@ fn finalize_subscribe_outcome(
             return Err(AppError::coded(ErrorCode::IoError, err.to_string()));
         }
     }
+    emit_monitor_state(app, project_id, true);
     emit_snapshot(app, &outcome.snapshot);
     Ok(outcome.snapshot)
 }
@@ -1467,6 +1522,7 @@ pub async fn subscribe_code_pulse(
     // 关闭清理看不到尚未登记的订阅，迟到任务会在窗口消失后才登记并遗留无订阅者的会话。
     match prepare_subscription(project_id, &subscriber)? {
         SubscribeStart::AlreadyActive(snapshot) => {
+            emit_monitor_state(&app, project_id, true);
             emit_snapshot(&app, &snapshot);
             Ok(snapshot)
         }
@@ -1489,8 +1545,25 @@ pub async fn subscribe_code_pulse(
 }
 
 #[tauri::command]
-pub fn unsubscribe_code_pulse(project_id: i64, subscriber: String) -> AppResult<()> {
+pub fn unsubscribe_code_pulse(app: AppHandle, project_id: i64, subscriber: String) -> AppResult<()> {
     remove_subscriber(project_id, &subscriber);
+    if !is_project_monitoring(project_id) {
+        emit_monitor_state(&app, project_id, false);
+    }
+    Ok(())
+}
+
+/// 查询某项目后端是否正在监听（用于卡片/浮窗初次挂载与被动跟随同步，不新增订阅）。
+#[tauri::command]
+pub fn get_code_pulse_monitoring_state(project_id: i64) -> AppResult<CodePulseMonitoringInfo> {
+    Ok(monitoring_info(project_id))
+}
+
+/// 用户主动关闭全局监听：停止后端会话并广播 active=false，让所有窗口同步变为未监听。
+#[tauri::command]
+pub fn stop_code_pulse_monitoring(app: AppHandle, project_id: i64) -> AppResult<()> {
+    stop_project_monitoring(project_id);
+    emit_monitor_state(&app, project_id, false);
     Ok(())
 }
 
@@ -1538,12 +1611,16 @@ pub async fn open_code_pulse_window(app: AppHandle, project_id: i64) -> AppResul
     configure_code_pulse_window_corners(&window);
 
     let close_label = label.clone();
+    let cleanup_app = app.clone();
     window.on_window_event(move |event| {
         if matches!(
             event,
             WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }
         ) {
             remove_window_subscribers(project_id, &close_label);
+            if !is_project_monitoring(project_id) {
+                emit_monitor_state(&cleanup_app, project_id, false);
+            }
         }
     });
     Ok(())
@@ -2404,6 +2481,47 @@ mod tests {
         assert!(!is_code_file(Path::new("README.md")));
         assert!(relative_has_skipped_dir(Path::new(".git/index")));
         assert!(!relative_has_skipped_dir(Path::new("src/lib.rs")));
+    }
+
+    #[test]
+    fn global_stop_clears_all_subscribers_and_pending_while_refcount_unsubscribe_keeps_others() {
+        let project_id = -98_410_021;
+        // 引用计数退订：仅移除本实例 subscriber，不影响另一窗口订阅。
+        let s1 = dummy_pulse_session(&["main:card", "code-pulse-30:float"]);
+        registry()
+            .lock()
+            .unwrap()
+            .sessions
+            .insert(project_id, s1.clone());
+        assert!(monitoring_info(project_id).active);
+        remove_subscriber(project_id, "code-pulse-30:float");
+        assert!(is_project_monitoring(project_id));
+        assert_eq!(
+            session_subscribers(&s1),
+            HashSet::from(["main:card".to_string()])
+        );
+
+        // 用户主动全局停止：清空所有订阅者与 pending，状态查询返回未监听。
+        stop_project_monitoring(project_id);
+        assert!(!is_project_monitoring(project_id));
+        assert!(monitoring_info(project_id).snapshot.is_none());
+        assert!(s1.stop.load(Ordering::SeqCst));
+        assert!(registry()
+            .lock()
+            .unwrap()
+            .pending
+            .keys()
+            .all(|id| !id.starts_with("code-pulse-30:")));
+    }
+
+    #[test]
+    fn long_commit_marker_detail_is_not_truncated() {
+        let long_subject = format!("feat: {}", "很长的提交说明".repeat(60));
+        let (kind, detail) =
+            classify_reflog_message(&format!("commit: {long_subject}")).expect("commit marker");
+        assert_eq!(kind, CodePulseMarkerKind::Commit);
+        assert_eq!(detail, long_subject);
+        assert!(!detail.contains('…'));
     }
 
     #[test]

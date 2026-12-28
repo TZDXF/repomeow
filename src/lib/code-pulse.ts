@@ -392,9 +392,22 @@ export interface CodePulseMarkerPoint {
   };
 }
 
-export function truncateLabel(text: string, maxChars: number): string {
-  const trimmed = text.trim();
-  return trimmed.length > maxChars ? `${trimmed.slice(0, Math.max(1, maxChars - 1))}…` : trimmed;
+export interface MarkerPopoverEntry {
+  id: string;
+  kind: CodePulseMarkerKind;
+  message: string;
+}
+
+/**
+ * 节点详情弹层的条目：只带类型与原始 detail 文本（提交日志原样保留，绝不 slice/省略号截断），
+ * 不携带 worktreePath / branch / timestampMs 等路径或多余描述字段。
+ */
+export function buildMarkerPopoverEntries(markers: CodePulseMarker[]): MarkerPopoverEntry[] {
+  return markers.map((marker) => ({
+    id: marker.id,
+    kind: marker.kind,
+    message: marker.detail,
+  }));
 }
 
 export interface CodePulseThemeColors {
@@ -482,14 +495,9 @@ export function buildMarkerPointsFromClusters(
     } else if (!isCompact && (kind === "worktree_remove" || kind === "commit")) {
       symbolSize = 19;
     }
-    let labelText = badge;
-    if (cluster.markers.length > 1) {
-      labelText = `+${cluster.markers.length}`;
-    } else if (kind === "worktree_add") {
-      labelText = `+ ${truncateLabel(cluster.primary.branch || cluster.primary.detail || badge, 12)}`;
-    } else if (kind === "commit" && !isCompact) {
-      labelText = `${badge} ${truncateLabel(cluster.primary.detail, 8)}`;
-    }
+    // 画布常驻 label 只放短标识 badge（如「提」）或簇计数，不铺分支/提交日志以免截断与满屏重叠；
+    // 完整提交日志在点击节点后的弹层里换行完整展示（见 CodePulseCard 的 code-pulse-marker-popover）。
+    const labelText = cluster.markers.length > 1 ? `+${cluster.markers.length}` : badge;
     return {
       value: [cluster.timestampMs, cluster.laneY],
       marker: cluster.primary,
@@ -524,31 +532,6 @@ export function buildMarkerPointsFromClusters(
   });
 }
 
-function markerListHtml(
-  markers: CodePulseMarker[],
-  theme: CodePulseThemeColors,
-  labels: CodePulseLabels,
-): string {
-  if (!markers.length) {
-    return "";
-  }
-  const rows = markers
-    .map((marker) => {
-      const branch = marker.branch
-          ? ` <span style="color:${theme.axis};font-size:10px">@${escapePulseHtml(marker.branch)}</span>`
-          : "",
-        path = marker.worktreePath
-          ? `<div style="margin:1px 0 0 10px;color:${theme.axis};font-size:10px;overflow-wrap:anywhere">${escapePulseHtml(marker.worktreePath)}</div>`
-          : "",
-        detail = marker.detail
-          ? `<span style="overflow-wrap:anywhere"> ${escapePulseHtml(marker.detail)}</span>`
-          : "";
-      return `<div style="margin:3px 0;line-height:1.35;overflow-wrap:anywhere"><span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${MARKER_COLORS[marker.kind]};margin-right:4px"></span><b>${escapePulseHtml(labels.markerKind(marker.kind))}</b>${detail}${branch} <span style="color:${theme.axis};font-size:10px;margin-left:4px">${escapePulseHtml(labels.formatTime(marker.timestampMs))}</span>${path}</div>`;
-    })
-    .join("");
-  return `<div style="margin-top:5px;padding-top:4px;border-top:1px solid ${theme.border}">${rows}</div>`;
-}
-
 interface TooltipParamItem {
   seriesId?: string;
   seriesName?: string;
@@ -570,7 +553,10 @@ function itemClusterMarkers(data: unknown): CodePulseMarker[] {
   return [];
 }
 
-/** 十字准星 tooltip：展示该桶 OHLC / 增删与全部命中事件节点的完整信息。 */
+/**
+ * 十字准星 tooltip：只展示一个变化数量（合并态为单行净变化，分 worktree 态为各 worktree 一行净变化）。
+ * 不展示开/收/高/低基线说明、ohlcHint 提示文案或事件节点的描述/分支/路径明细，避免浮窗内 hover 信息过载。
+ */
 export function renderCodePulseTooltip(
   params: unknown,
   context: {
@@ -582,24 +568,14 @@ export function renderCodePulseTooltip(
   },
 ): string {
   const items = (Array.isArray(params) ? params : [params]) as TooltipParamItem[],
-    uniqueMarkers = [
-      ...new Map(
-        items
-          .flatMap((item) => itemClusterMarkers(item.data))
-          .map((marker) => [marker.id, marker] as const),
-      ).values(),
-    ].sort((a, b) => a.timestampMs - b.timestampMs),
-    markerHtml = markerListHtml(uniqueMarkers, context.theme, context.labels),
     normalItems = items.filter(
       (item) =>
         itemClusterMarkers(item.data).length === 0 &&
         (item.seriesType === "candlestick" || item.seriesType === "line"),
     ),
     firstValue = normalItems.find((item) => Array.isArray(item.value))?.value,
-    ts =
-      (Array.isArray(firstValue) ? Number(firstValue[0]) : undefined) ??
-      uniqueMarkers[0]?.timestampMs ??
-      context.candles[0]?.timestampMs;
+    markerTs = items.flatMap((item) => itemClusterMarkers(item.data).map((m) => m.timestampMs))[0],
+    ts = Array.isArray(firstValue) ? Number(firstValue[0]) : markerTs;
 
   if (context.isSplit) {
     const rows = normalItems
@@ -611,48 +587,36 @@ export function renderCodePulseTooltip(
         return `<div style="display:flex;align-items:baseline;justify-content:space-between;gap:12px"><span style="min-width:0;overflow-wrap:anywhere">${item.marker ?? ""}${escapePulseHtml(fullName)}</span><b style="flex-shrink:0">${signedLines(value)}</b></div>`;
       })
       .join("");
-    if (!rows && !markerHtml) {
-      return "";
-    }
-    return `<div style="font-weight:600;margin-bottom:3px">${escapePulseHtml(context.labels.formatTime(ts))}</div>${rows}${markerHtml}`;
+    return rows;
   }
 
-  const candleItem = normalItems.find((item) => item.seriesType === "candlestick"),
-    index = candleItem?.dataIndex ?? -1,
-    candle = index >= 0 ? context.candles[index] : undefined;
-  if (!candle && !markerHtml) {
+  let candle = context.candles[candleIndex(normalItems)];
+  if (!candle && ts !== undefined && Number.isFinite(ts)) {
+    // 仅悬停在事件标记点上时也按该时间点所属蜡烛给出变化数量，不渲染事件描述。
+    for (const candidate of context.candles) {
+      if (candidate.timestampMs <= ts) {
+        candle = candidate;
+      } else {
+        break;
+      }
+    }
+  }
+  if (!candle) {
     return "";
   }
-  const baseline = context.candles[0]?.open ?? 0;
-  if (!candle) {
-    return `<div style="font-weight:600">${escapePulseHtml(context.labels.formatTime(ts))}</div>${markerHtml}`;
-  }
-  const delta = candle.close - candle.open,
-    rel = (v: number) => signedLines(v - baseline),
-    row = (label: string, valueHtml: string) =>
-      `<div style="display:flex;justify-content:space-between;gap:16px"><span style="color:${context.theme.axis}">${escapePulseHtml(label)}</span><b>${valueHtml}</b></div>`,
-    churnHtml = `<span style="color:${UP_COLOR}">+${candle.added.toLocaleString()}</span> / <span style="color:${DOWN_COLOR}">−${candle.removed.toLocaleString()}</span>`;
+  const delta = candle.close - candle.open;
   let deltaColor: string | undefined;
   if (delta > 0) {
     deltaColor = UP_COLOR;
   } else if (delta < 0) {
     deltaColor = DOWN_COLOR;
   }
-  return (
-    [
-      `<div style="font-weight:600;margin-bottom:3px">${escapePulseHtml(context.labels.formatTime(candle.timestampMs))}</div>`,
-      row(context.labels.open, rel(candle.open)),
-      row(context.labels.close, rel(candle.close)),
-      row(context.labels.high, rel(candle.high)),
-      row(context.labels.low, rel(candle.low)),
-      row(
-        context.labels.netChange,
-        `<b${deltaColor ? ` style="color:${deltaColor}"` : ""}>${signedLines(delta)}</b>`,
-      ),
-      row(context.labels.lastChurn, churnHtml),
-      `<div style="margin-top:4px;color:${context.theme.axis};font-size:10px">${escapePulseHtml(context.labels.ohlcHint)}</div>`,
-    ].join("") + markerHtml
-  );
+  return `<div style="display:flex;justify-content:space-between;gap:16px"><span style="color:${context.theme.axis}">${escapePulseHtml(context.labels.netChange)}</span><b><span${deltaColor ? ` style="color:${deltaColor}"` : ""}>${signedLines(delta)}</span></b></div>`;
+}
+
+function candleIndex(items: TooltipParamItem[]): number {
+  const index = items.find((item) => item.seriesType === "candlestick")?.dataIndex;
+  return typeof index === "number" ? index : -1;
 }
 
 /**

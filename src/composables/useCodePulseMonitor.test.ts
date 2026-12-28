@@ -32,16 +32,27 @@ function makeSnapshot(projectId: number, netLines = 0, updatedAtMs = 1): CodePul
   };
 }
 
-/** 模拟后端按订阅集合引用计数的会话表：所有实例共享同一套模拟后端。 */
+/** 模拟后端按订阅集合引用计数的会话表 + 全局监听状态广播：所有实例共享同一套模拟后端。 */
 function fakeBackend(initialSnapshots: Record<number, CodePulseSnapshot> = {}) {
   const subscribers = new Map<number, Set<string>>();
   const snapshotHandlers = new Set<(payload: CodePulseSnapshot) => void>();
+  const stateHandlers = new Set<(payload: { projectId: number; active: boolean }) => void>();
   const openHandlers = new Set<(payload: { projectId?: number } | undefined) => void>();
   const focusHandlers = new Set<(focused: boolean) => void>();
   const unsubscribeCalls: { projectId: number; subscriber: string }[] = [];
+  const lastSnapshots = new Map<number, CodePulseSnapshot>();
+
+  const isActive = (projectId: number) => (subscribers.get(projectId)?.size ?? 0) > 0;
+
+  const broadcastState = (projectId: number, active: boolean) => {
+    for (const handler of [...stateHandlers]) {
+      handler({ projectId, active });
+    }
+  };
 
   const emitToAll = (payload: CodePulseSnapshot) => {
-    for (const handler of snapshotHandlers) {
+    lastSnapshots.set(payload.projectId, payload);
+    for (const handler of [...snapshotHandlers]) {
       handler(payload);
     }
   };
@@ -54,12 +65,40 @@ function fakeBackend(initialSnapshots: Record<number, CodePulseSnapshot> = {}) {
         subscribers.set(projectId, set);
       }
       set.add(subscriber);
-      return initialSnapshots[projectId] ?? makeSnapshot(projectId, 0, 100);
+      const snap =
+        lastSnapshots.get(projectId) ??
+        initialSnapshots[projectId] ??
+        makeSnapshot(projectId, 0, 100);
+      lastSnapshots.set(projectId, snap);
+      broadcastState(projectId, true);
+      return snap;
     }),
     unsubscribe: vi.fn(async (projectId, subscriber) => {
       unsubscribeCalls.push({ projectId, subscriber });
       subscribers.get(projectId)?.delete(subscriber);
+      if (!isActive(projectId)) {
+        broadcastState(projectId, false);
+      }
     }),
+    queryState: vi.fn(async (projectId) => {
+      const active = isActive(projectId);
+      return {
+        active,
+        snapshot: active
+          ? (lastSnapshots.get(projectId) ?? initialSnapshots[projectId] ?? makeSnapshot(projectId))
+          : null,
+      };
+    }),
+    stopGlobal: vi.fn(async (projectId) => {
+      subscribers.set(projectId, new Set());
+      broadcastState(projectId, false);
+    }),
+    listenMonitorState: async (handler) => {
+      stateHandlers.add(handler);
+      return () => {
+        stateHandlers.delete(handler);
+      };
+    },
     listenSnapshot: async (handler) => {
       snapshotHandlers.add(handler);
       return () => {
@@ -130,49 +169,84 @@ describe("useCodePulseMonitor", () => {
     expect(monitor.snapshot.value).toEqual(next);
   });
 
-  it("compact 卡片未开启监听时不订阅也不消费悬浮窗的广播快照", async () => {
+  it("监听状态在浮窗与项目页卡片间全局同步：开启互相跟随、停止互相关闭、dispose 不误杀另一端", async () => {
     const backend = fakeBackend({ 7: makeSnapshot(7, 0, 1) });
-    const compact = useCodePulseMonitor({
+    const card = useCodePulseMonitor({
       projectId: () => 7,
       standalone: () => false,
-      subscriberId: "main:compact-1",
+      subscriberId: "main:card-sync",
       deps: backend.deps,
     });
     const floating = useCodePulseMonitor({
       projectId: () => 7,
       standalone: () => true,
-      subscriberId: "code-pulse-7:float-1",
+      subscriberId: "code-pulse-7:float-sync",
       deps: backend.deps,
     });
+    card.start();
+    await flush();
+    // 初始全局未开启：卡片显示未开启且不订阅后端
+    expect(card.enabled.value).toBe(false);
+    expect(backend.deps.subscribe).not.toHaveBeenCalled();
 
-    compact.start();
+    // 1) 浮窗开启（standalone 自动订阅）→ 卡片同步 enabled=true，且不重复调 subscribe、能消费广播快照
     floating.start();
     await flush();
-
-    expect(backend.deps.subscribe).toHaveBeenCalledTimes(1);
-    expect(backend.subscribers.get(7)).toEqual(new Set(["code-pulse-7:float-1"]));
-
+    expect(floating.enabled.value).toBe(true);
+    expect(card.enabled.value).toBe(true);
+    expect(
+      vi.mocked(backend.deps.subscribe).mock.calls.filter((c) => c[1] === "main:card-sync"),
+    ).toHaveLength(0);
     backend.emitToAll(makeSnapshot(7, 3, 2));
-    expect(compact.snapshot.value).toBeNull();
+    expect(card.snapshot.value?.netLines).toBe(3);
     expect(floating.snapshot.value?.netLines).toBe(3);
 
-    // 用户手动在 compact 开启监听后，两个订阅者并存；compact 关闭不影响悬浮窗。
-    await compact.toggleMonitoring();
-    expect(backend.subscribers.get(7)).toEqual(new Set(["code-pulse-7:float-1", "main:compact-1"]));
+    // 2) 卡片点击停止 → 两端同步变未监听，后端会话停止，广播快照不再被消费
+    await card.toggleMonitoring();
+    await flush();
+    expect(card.enabled.value).toBe(false);
+    expect(floating.enabled.value).toBe(false);
+    expect(backend.subscribers.get(7)?.size ?? 0).toBe(0);
+    expect(backend.deps.stopGlobal).toHaveBeenCalledWith(7);
+    backend.emitToAll(makeSnapshot(7, 9, 9));
+    expect(card.snapshot.value?.netLines).toBe(3);
+
+    // 3) 卡片开启 → 浮窗同步开启；随后 dispose 浮窗只退订浮窗自己，卡片仍在监听
+    await card.toggleMonitoring();
+    await flush();
+    expect(card.enabled.value).toBe(true);
+    expect(floating.enabled.value).toBe(true);
+    expect(backend.subscribers.get(7)).toEqual(new Set(["main:card-sync"]));
+
+    // 浮窗手动开启本实例订阅后关闭浮窗：只移除浮窗 subscriberId，卡片订阅仍在 → 监听不被误杀
+    await floating.startMonitoring();
+    expect(backend.subscribers.get(7)?.size).toBe(2);
     floating.dispose();
     await flush();
-    expect(backend.subscribers.get(7)).toEqual(new Set(["main:compact-1"]));
+    expect(backend.subscribers.get(7)).toEqual(new Set(["main:card-sync"]));
+    expect(card.enabled.value).toBe(true);
+    backend.emitToAll(makeSnapshot(7, 5, 5));
+    expect(card.snapshot.value?.netLines).toBe(5);
 
-    backend.emitToAll(makeSnapshot(7, 6, 3));
-    expect(compact.snapshot.value?.netLines).toBe(6);
-
-    // compact 用户手动暂停后，焦点/恢复信号不会违背用户意图重启监听。
-    await compact.toggleMonitoring();
-    expect(backend.subscribers.get(7)?.size ?? 0).toBe(0);
-    backend.fireNativeFocus(true);
-    backend.fireOpenRequest(7);
+    // 4) 被动跟随端 dispose 不影响仍在主动订阅的另一端
+    const follower = useCodePulseMonitor({
+      projectId: () => 7,
+      standalone: () => false,
+      subscriberId: "main:follower",
+      deps: backend.deps,
+    });
+    follower.start();
     await flush();
-    expect(backend.deps.subscribe).toHaveBeenCalledTimes(2);
+    expect(follower.enabled.value).toBe(true); // reconcileInitial 查询到后端已在监听
+    expect(follower.snapshot.value?.netLines).toBe(5);
+    follower.dispose();
+    await flush();
+    expect(card.enabled.value).toBe(true);
+    expect(backend.subscribers.get(7)).toEqual(new Set(["main:card-sync"]));
+
+    card.dispose();
+    await flush();
+    expect(backend.subscribers.get(7)?.size ?? 0).toBe(0);
   });
 
   it("悬浮窗首次订阅失败后，再次点击打开（open 定向事件）或窗口聚焦会自动恢复监听", async () => {
@@ -302,6 +376,9 @@ describe("useCodePulseMonitor", () => {
       standalone: () => true,
       subscriberId: "code-pulse-15:early-close",
       deps: {
+        queryState: async () => ({ active: false, snapshot: null }),
+        stopGlobal: async () => {},
+        listenMonitorState: async () => () => {},
         subscribe: () => pending.promise,
         unsubscribe,
         listenSnapshot: () => listenPromise,
@@ -321,5 +398,64 @@ describe("useCodePulseMonitor", () => {
     expect(unlistenSnapshot).toHaveBeenCalledTimes(1);
     expect(monitor.snapshot.value).toBeNull();
     expect(unsubscribe).toHaveBeenCalledWith(15, "code-pulse-15:early-close");
+  });
+
+  it("快速连点开始→停止→开始：IPC 严格串行，最终后端订阅与 enabled=true 一致且不会被旧退订杀掉", async () => {
+    const backend = fakeBackend({ 21: makeSnapshot(21, 0, 100) }),
+      calls: string[] = [],
+      first = deferred<CodePulseSnapshot>();
+    let callCount = 0;
+    vi.mocked(backend.deps.subscribe).mockImplementation(async (_projectId, subscriber) => {
+      callCount++;
+      const n = callCount;
+      const snap = await (n === 1 ? first.promise : Promise.resolve(makeSnapshot(21, 3, 300)));
+      calls.push(`subscribe-done-${n}`);
+      const set = backend.subscribers.get(21) ?? new Set<string>();
+      set.add(subscriber);
+      backend.subscribers.set(21, set);
+      return snap;
+    });
+    vi.mocked(backend.deps.unsubscribe).mockImplementation(async (_projectId, subscriber) => {
+      calls.push("unsubscribe");
+      backend.subscribers.get(21)?.delete(subscriber);
+    });
+
+    const monitor = useCodePulseMonitor({
+      projectId: () => 21,
+      standalone: () => true,
+      subscriberId: "code-pulse-21:rapid",
+      deps: backend.deps,
+    });
+    monitor.start();
+    expect(monitor.enabled.value).toBe(true);
+    // 扫描还在途中就连续点击停止、再开启
+    void monitor.toggleMonitoring();
+    expect(monitor.enabled.value).toBe(false);
+    void monitor.toggleMonitoring();
+    expect(monitor.enabled.value).toBe(true);
+    // 在第一次 subscribe 未返回前绝不发出并发 unsubscribe
+    expect(backend.deps.unsubscribe).not.toHaveBeenCalled();
+    expect(backend.deps.subscribe).toHaveBeenCalledTimes(1);
+
+    first.resolve(makeSnapshot(21, 1, 101));
+    await flush();
+
+    // 最终期望仍是开启且后端已订阅：直接收敛，不需要多余退订再重订
+    expect(calls).toEqual(["subscribe-done-1"]);
+    expect(monitor.enabled.value).toBe(true);
+    expect(monitor.snapshot.value?.updatedAtMs).toBe(101);
+    expect(backend.subscribers.get(21)).toEqual(new Set(["code-pulse-21:rapid"]));
+    expect(monitor.loading.value).toBe(false);
+    expect(backend.subscribers.get(21)).toEqual(new Set(["code-pulse-21:rapid"]));
+
+    // 再点一次停止：立即显示未开启且后端退订完成
+    await monitor.toggleMonitoring();
+    expect(monitor.enabled.value).toBe(false);
+    expect(backend.subscribers.get(21)?.size ?? 0).toBe(0);
+
+    // 再点一次开启：立即显示开启且后端订阅恢复
+    await monitor.toggleMonitoring();
+    expect(monitor.enabled.value).toBe(true);
+    expect(backend.subscribers.get(21)).toEqual(new Set(["code-pulse-21:rapid"]));
   });
 });

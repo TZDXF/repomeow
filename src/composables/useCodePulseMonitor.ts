@@ -6,6 +6,7 @@ import { cmd, onListen } from "@/lib/tauri";
 import type { CodePulseSnapshot } from "@/types";
 
 export const CODE_PULSE_SNAPSHOT_EVENT = "code-pulse://snapshot";
+export const CODE_PULSE_STATE_EVENT = "code-pulse://monitor-state";
 /**
  * 后端 open_code_pulse_window 在悬浮窗已存在、被再次点击打开/聚焦时，
  * 定向发给该悬浮窗 label 的事件；避免只依赖 DOM window focus（在 WebView2 / macOS
@@ -13,9 +14,26 @@ export const CODE_PULSE_SNAPSHOT_EVENT = "code-pulse://snapshot";
  */
 export const CODE_PULSE_OPEN_EVENT = "code-pulse://open-window";
 
+export interface CodePulseMonitorStateEvent {
+  projectId: number;
+  active: boolean;
+}
+
+export interface CodePulseMonitoringInfo {
+  active: boolean;
+  snapshot: CodePulseSnapshot | null;
+}
+
 export interface CodePulseMonitorDeps {
   subscribe: (projectId: number, subscriber: string) => Promise<CodePulseSnapshot>;
   unsubscribe: (projectId: number, subscriber: string) => Promise<unknown>;
+  /** 查询后端真实监听状态与最新快照（只读，不新增订阅）。 */
+  queryState: (projectId: number) => Promise<CodePulseMonitoringInfo>;
+  /** 用户主动停止全局监听（停止后端会话并广播 active=false）。 */
+  stopGlobal: (projectId: number) => Promise<unknown>;
+  listenMonitorState: (
+    handler: (payload: CodePulseMonitorStateEvent) => void,
+  ) => Promise<UnlistenFn>;
   listenSnapshot: (handler: (payload: CodePulseSnapshot) => void) => Promise<UnlistenFn>;
   listenOpenRequest: (
     handler: (payload: { projectId?: number } | undefined) => void,
@@ -39,6 +57,13 @@ function defaultDeps(): CodePulseMonitorDeps {
       cmd<CodePulseSnapshot>("subscribe_code_pulse", { projectId, subscriber }),
     unsubscribe: (projectId, subscriber) =>
       cmd("unsubscribe_code_pulse", { projectId, subscriber }),
+    queryState: (projectId) =>
+      cmd<CodePulseMonitoringInfo>("get_code_pulse_monitoring_state", { projectId }),
+    stopGlobal: (projectId) => cmd("stop_code_pulse_monitoring", { projectId }),
+    listenMonitorState: (handler) =>
+      onListen<CodePulseMonitorStateEvent>(CODE_PULSE_STATE_EVENT, (payload) =>
+        handler(payload as CodePulseMonitorStateEvent),
+      ),
     listenSnapshot: (handler) => onListen<CodePulseSnapshot>(CODE_PULSE_SNAPSHOT_EVENT, handler),
     listenOpenRequest: (handler) =>
       onListen<{ projectId?: number } | undefined>(CODE_PULSE_OPEN_EVENT, (payload) =>
@@ -57,13 +82,15 @@ function defaultDeps(): CodePulseMonitorDeps {
 }
 
 /**
- * 代码心跳监听订阅生命周期。
- * - standalone 打开即自动订阅并监听后端快照事件；compact 默认不自动订阅，
- *   也不再被动接收其它窗口（如悬浮窗）广播的快照而呈现「假监听」状态。
- * - 悬浮窗再次点击打开（后端定向 open 事件）、原生窗口重新聚焦或 DOM 聚焦时，
- *   若当前未在订阅且未在加载，自动恢复监听（幂等）。
- * - 清理只退订本实例 subscriberId（或后端窗口销毁时按本窗口 label 前缀清理），
- *   后端按订阅集合引用计数，不会误停主窗口 compact 卡片仍在使用的监听会话。
+ * 代码心跳监听订阅生命周期（跨窗口全局状态同步）。
+ * - 「是否正在监听 enabled」是同一项目的全局事实，以后端会话与后端广播的
+ *   code-pulse://monitor-state 事件为唯一事实源，项目页卡片与浮窗共享同一状态。
+ * - 用户主动开启：本实例经单串行循环调用 subscribe（持有本实例 subscriberId），后端广播 active=true，
+ *   其它窗口收到后 passive 跟随（enabled=true、消费快照广播，不重复 subscribe）。
+ * - 用户主动停止：任一窗口 toggleMonitoring 走 stopGlobal 停掉后端会话并广播 active=false，
+ *   所有窗口（无论是否持有订阅）同步变为未监听。
+ * - 窗口关闭 dispose：只释放本实例自己的 subscriberId（引用计数退订），不调用 stopGlobal，
+ *   只要其它窗口仍在订阅，监听就不会被误杀。
  */
 export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
   const deps: CodePulseMonitorDeps = { ...defaultDeps(), ...options.deps },
@@ -78,8 +105,10 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
 
   let started = false,
     subscribed = false,
-    subscriptionGeneration = 0,
-    disposed = false;
+    localSubWant = false,
+    disposed = false,
+    epoch = 0,
+    currentLoop: Promise<void> | null = null;
   const cleanups: (() => void)[] = [];
 
   function safeWindowLabel(): string {
@@ -106,64 +135,122 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
       });
   }
 
-  async function unsubscribeBackend() {
-    try {
-      await deps.unsubscribe(options.projectId(), subscriberId);
-    } catch {
-      // 窗口关闭或后端会话已回收时忽略
-    }
-  }
-
-  async function startMonitoring() {
-    const generation = ++subscriptionGeneration;
-    enabled.value = true;
+  /** 串行同步本实例对后端 session 的订阅占用（localSubWant → subscribed），不处理其它窗口的订阅。 */
+  async function runSyncLoop() {
     loading.value = true;
-    errorMessage.value = "";
     try {
-      const next = await deps.subscribe(options.projectId(), subscriberId);
-      if (disposed || generation !== subscriptionGeneration) {
-        await unsubscribeBackend();
-        return;
-      }
-      snapshot.value = next;
-      subscribed = true;
-    } catch (error) {
-      if (generation === subscriptionGeneration) {
-        errorMessage.value = String(error instanceof Error ? error.message : error);
-        enabled.value = false;
+      for (;;) {
+        const wantLocal = !disposed && localSubWant && enabled.value;
+        if (wantLocal && !subscribed) {
+          try {
+            const next = await deps.subscribe(options.projectId(), subscriberId);
+            subscribed = true;
+            if (!disposed && localSubWant && enabled.value) {
+              snapshot.value = next;
+              errorMessage.value = "";
+            }
+          } catch (error) {
+            subscribed = false;
+            if (!disposed && localSubWant && enabled.value) {
+              errorMessage.value = String(error instanceof Error ? error.message : error);
+              enabled.value = false;
+            }
+          }
+        } else if (!wantLocal && subscribed) {
+          subscribed = false;
+          try {
+            await deps.unsubscribe(options.projectId(), subscriberId);
+          } catch {
+            // 后端会话已全局停止或窗口已回收时忽略
+          }
+        } else {
+          break;
+        }
       }
     } finally {
-      if (generation === subscriptionGeneration) {
-        loading.value = false;
-      }
+      loading.value = false;
     }
   }
 
-  /** 仅在尚未订阅且不在订阅中自动开启/恢复，重复触发不会叠加订阅或请求。 */
+  function kickSync(): Promise<void> {
+    if (!currentLoop) {
+      currentLoop = runSyncLoop().finally(() => {
+        currentLoop = null;
+        const wantLocal = !disposed && localSubWant && enabled.value;
+        if (wantLocal !== subscribed) {
+          void kickSync();
+        }
+      });
+    }
+    return currentLoop;
+  }
+
+  function startMonitoring(): Promise<void> {
+    epoch++;
+    enabled.value = true;
+    localSubWant = true;
+    return kickSync();
+  }
+
+  /** 仅在尚未监听时恢复（悬浮窗再次打开/聚焦）；已在监听时不重复订阅。 */
   function ensureListening() {
-    if (disposed || loading.value || subscribed) {
+    if (disposed || loading.value || enabled.value) {
       return;
     }
-    if (!autoStart && !enabled.value) {
+    if (!autoStart) {
       return;
     }
     void startMonitoring();
   }
 
-  async function toggleMonitoring() {
-    if (enabled.value) {
-      subscriptionGeneration++;
-      enabled.value = false;
-      subscribed = false;
-      loading.value = false;
-      await unsubscribeBackend();
+  function toggleMonitoring(): Promise<void> {
+    if (!enabled.value) {
+      return startMonitoring();
+    }
+    // 用户主动停止 = 全局停止监听：两端同步关闭，后端会话停止。
+    epoch++;
+    enabled.value = false;
+    errorMessage.value = "";
+    localSubWant = false;
+    const localDone = kickSync();
+    return Promise.all([
+      deps.stopGlobal(options.projectId()).catch(() => undefined),
+      localDone,
+    ]).then(() => {});
+  }
+
+  function handleMonitorState(ev: CodePulseMonitorStateEvent) {
+    if (disposed || !ev || ev.projectId !== options.projectId()) {
       return;
     }
-    await startMonitoring();
+    epoch++;
+    const wasEnabled = enabled.value;
+    enabled.value = ev.active;
+    if (ev.active) {
+      // 被动跟随窗口不重复 subscribe；若刚从关闭切到开启且尚无快照，补拉一次当前快照。
+      if (!wasEnabled && !subscribed) {
+        const token = epoch;
+        void deps
+          .queryState(options.projectId())
+          .then((info) => {
+            if (disposed || token !== epoch || !enabled.value || !info.active) {
+              return;
+            }
+            if (info.snapshot) {
+              snapshot.value = info.snapshot;
+            }
+          })
+          .catch(() => {});
+      }
+      return;
+    }
+    // 全局已停止：本地若还持有 subscriberId 记账，串行释放掉（幂等）。
+    localSubWant = false;
+    void kickSync();
   }
 
   function handleSnapshot(payload: CodePulseSnapshot) {
-    // 未开启监听的卡片（如主窗口 compact 卡片）不消费其它窗口订阅产生的广播
+    // 全局已开启时所有窗口共享快照；仅在全局未开启时不消费广播
     if (disposed || !enabled.value || payload.projectId !== options.projectId()) {
       return;
     }
@@ -173,6 +260,26 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
     snapshot.value = payload;
   }
 
+  /** 初次挂载对齐后端真实状态：后端已在监听则直接显示监听中并取回当前快照。 */
+  function reconcileInitialState() {
+    const token = epoch;
+    void deps
+      .queryState(options.projectId())
+      .then((info) => {
+        if (disposed || token !== epoch) {
+          return;
+        }
+        epoch++;
+        enabled.value = info.active;
+        if (info.active && info.snapshot) {
+          snapshot.value = info.snapshot;
+        }
+      })
+      .catch(() => {
+        // 状态查询失败时保持现有逻辑（standalone 已由 startMonitoring 自动订阅）
+      });
+  }
+
   function start() {
     if (started || disposed) {
       return;
@@ -180,6 +287,7 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
     started = true;
 
     trackUnlisten(deps.listenSnapshot(handleSnapshot));
+    trackUnlisten(deps.listenMonitorState(handleMonitorState));
     trackUnlisten(
       deps.listenOpenRequest((payload) => {
         if (payload?.projectId === undefined || payload.projectId === options.projectId()) {
@@ -202,8 +310,9 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
       }
     }
 
-    // 打开悬浮窗立即开始监听，不等待窗口置顶状态查询。
-    if (enabled.value) {
+    // 先订阅监听事件，再对齐后端初始状态；standalone 默认开启立即订阅并广播给其它窗口。
+    reconcileInitialState();
+    if (enabled.value && autoStart) {
       void startMonitoring();
     }
   }
@@ -213,14 +322,13 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
       return;
     }
     disposed = true;
-    subscriptionGeneration++;
+    epoch++;
+    localSubWant = false;
     for (const cleanup of cleanups.splice(0)) {
       cleanup();
     }
-    if (subscribed || enabled.value) {
-      subscribed = false;
-      void unsubscribeBackend();
-    }
+    // 只退订本实例自己的 subscriberId（引用计数），绝不 stopGlobal 误杀其它窗口仍在用的监听。
+    void kickSync();
   }
 
   if (getCurrentInstance()) {

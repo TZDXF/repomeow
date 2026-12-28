@@ -85,7 +85,7 @@ export function macosLeadInsetPx(zoomPercent: number): number {
 /**
  * 代码心跳浮窗悬浮工具栏切换到紧凑形态的容器宽度阈值(CSS px)。
  * 浮窗全平台无边框(无交通灯),工具栏左内边距统一为 12px({@link TITLEBAR_EDGE_INSET_PX});
- * 非紧凑双按钮文字模式组 + 居中拖拽小白条(w-8,32px) + 右侧置顶/关闭按钮需要约 360px 才不互相挤压,
+ * 非紧凑双按钮文字模式组 + 居中拖拽小白条(w-8,32px) + 右侧开启/置顶/关闭按钮需要约 360px 才不互相挤压,
  * 更窄时切到单图标模式组(28px),文字模式下小白条居中显示也有充足净空。
  */
 export const CODE_PULSE_TOOLBAR_COMPACT_BREAKPOINT_PX = 360;
@@ -94,7 +94,7 @@ export const CODE_PULSE_TOOLBAR_COMPACT_BREAKPOINT_PX = 360;
 export const CODE_PULSE_COMPACT_RIGHT_INSET_PX = 4;
 /** 紧凑模式单图标按钮组外框宽度（size-6 按钮 24px + 两侧 p-0.5 各 2px）。 */
 export const CODE_PULSE_COMPACT_MODE_WIDTH_PX = 28;
-/** 紧凑模式单个置顶/关闭按钮宽度（Button size="icon-xs" 为 size-6）。 */
+/** 紧凑模式单个开启/置顶/关闭按钮宽度（Button size="icon-xs" 为 size-6，共 3 个）。 */
 export const CODE_PULSE_COMPACT_ACTION_BUTTON_PX = 24;
 
 export function isCodePulseCompactToolbar(widthCssPx: number): boolean {
@@ -125,7 +125,7 @@ export function codePulseCompactToolbarFit(
     width = Number.isFinite(containerWidthPx) ? Math.max(0, containerWidthPx) : 0,
     availableContentPx = Math.max(0, width - leadInsetPx - rightInsetPx),
     modeWidthPx = CODE_PULSE_COMPACT_MODE_WIDTH_PX,
-    actionsWidthPx = CODE_PULSE_COMPACT_ACTION_BUTTON_PX * 2;
+    actionsWidthPx = CODE_PULSE_COMPACT_ACTION_BUTTON_PX * 3;
   return {
     leadInsetPx,
     rightInsetPx,
