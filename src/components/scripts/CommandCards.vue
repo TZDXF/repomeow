@@ -2,7 +2,7 @@
 import { computed, ref, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { VueDraggable } from "vue-draggable-plus";
-import { Copy, Play, Plus, StarOff, Pencil, Terminal, Hammer, RotateCw, Square } from "@lucide/vue";
+import { Copy, Play, Plus, StarOff, Pencil, Terminal, Hammer } from "@lucide/vue";
 import CommandEditor from "@/components/scripts/CommandEditor.vue";
 import { cmd } from "@/lib/tauri";
 import { copyToClipboard } from "@/lib/utils";
@@ -20,13 +20,15 @@ import { useTerminalStore } from "@/stores/terminal";
 import { useProjectAssetsStore } from "@/stores/project-assets";
 import { onProjectPageReactivated } from "@/composables/useProjectPageState";
 import { onCliDataChanged, PROJECT_ASSET_CHANGED_DOMAINS } from "@/lib/cli-sync";
+import ComposeActionMenu from "@/components/project/ComposeActionMenu.vue";
+import ComposeExportDialog from "@/components/project/ComposeExportDialog.vue";
 import ComposePortList from "@/components/project/ComposePortList.vue";
-import { composePortsForPin } from "@/lib/docker-ports";
+import { composePortsForPin, type CardPort } from "@/lib/docker-ports";
 import { cardSessionId, cardIcon, orderCards, composeCommand } from "@/lib/command-cards";
 import { COMMAND_ICONS, commandIcon } from "@/lib/command-icons";
 import { usePinnedRunner } from "@/composables/usePinnedRunner";
 import { usePinsStore } from "@/stores/pins";
-import type { ComposePort, Project, PinnedCommand } from "@/types";
+import type { Project, PinnedCommand } from "@/types";
 
 interface Appearance {
   name?: string;
@@ -88,6 +90,14 @@ watch(favorites, (items) => {
   }
 });
 
+const exportDialog = ref<InstanceType<typeof ComposeExportDialog>>();
+function exportCompose(pin: PinnedCommand, kind: "container" | "image") {
+  const [file, service] = pin.target_key.split("\n");
+  if (pin.kind === "composeService" && !service) {
+    return;
+  }
+  exportDialog.value?.openExportOptions(file, pin.kind === "composeService" ? service : "", kind);
+}
 function compose(p: PinnedCommand) {
   return p.kind === "composeService" || p.kind === "composeFile";
 }
@@ -97,7 +107,7 @@ const composeFiles = computed(() => assetsStore.assetsOf(props.project)?.compose
   ),
   hasComposeCards = computed(() => favorites.value.some(compose));
 
-function cardPorts(p: PinnedCommand): ComposePort[] {
+function cardPorts(p: PinnedCommand): CardPort[] {
   return cardPortsMap.value.get(p.id) ?? [];
 }
 
@@ -327,31 +337,18 @@ async function save() {
             </div>
           </ContextMenuTrigger>
           <ContextMenuContent class="w-44">
-            <ContextMenuItem @select="start(pin)"
+            <template v-if="compose(pin)">
+              <ComposeActionMenu
+                kind="context"
+                :service="pin.kind === 'composeService'"
+                @run="runCompose(pin, $event)"
+                @export="exportCompose(pin, $event)"
+              />
+              <ContextMenuSeparator class="-mx-1 my-1 h-px bg-border" />
+            </template>
+            <ContextMenuItem v-else @select="start(pin)"
               ><Play class="size-4 text-emerald-600" />{{ t("scripts.item.run") }}</ContextMenuItem
             >
-            <!-- 三点菜单移除后,compose 的其余动作并入右键菜单,避免功能丢失 -->
-            <template v-if="compose(pin)">
-              <ContextMenuItem @select="buildUp(pin)"
-                ><Hammer class="size-4 text-emerald-600" />{{
-                  t("docker.buildUp")
-                }}</ContextMenuItem
-              >
-              <ContextMenuItem @select="runCompose(pin, 'build')"
-                ><Hammer class="size-4 text-sky-600" />{{ t("docker.build") }}</ContextMenuItem
-              >
-              <ContextMenuItem @select="runCompose(pin, 'restart')"
-                ><RotateCw class="size-4 text-amber-600" />{{
-                  t("docker.restart")
-                }}</ContextMenuItem
-              >
-              <ContextMenuItem
-                @select="runCompose(pin, pin.kind === 'composeFile' ? 'down' : 'stop')"
-                ><Square class="size-4 text-red-600" />{{
-                  t(pin.kind === "composeFile" ? "docker.down" : "docker.stop")
-                }}</ContextMenuItem
-              >
-            </template>
             <ContextMenuItem
               @select="copyToClipboard(compose(pin) ? composeCommand(pin, 'up -d') : pin.command)"
               ><Copy class="size-4" />{{ t("scripts.item.copy") }}</ContextMenuItem
@@ -424,6 +421,7 @@ async function save() {
         >
       </DialogContent></Dialog
     >
+    <ComposeExportDialog ref="exportDialog" :project-path="project.path" />
     <AddCardDialog v-model:open="addOpen" :project="project" />
   </div>
 </template>

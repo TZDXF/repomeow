@@ -48,7 +48,10 @@ describe("docker compose 可访问端口", () => {
   it("composeService 只返回对应文件对应服务的端口,不混入同名文件其他服务或其他文件端口", () => {
     expect(
       composePortsForPin({ kind: "composeService", target_key: "deploy/compose.yml\nweb" }, files),
-    ).toEqual([port(8080, 80), port(8443, 443)]);
+    ).toEqual([
+      { published: 8080, mappings: [{ service: "web", target: 80 }] },
+      { published: 8443, mappings: [{ service: "web", target: 443 }] },
+    ]);
     expect(
       composePortsForPin({ kind: "composeService", target_key: "compose.yml\nweb" }, files),
     ).toEqual([]);
@@ -57,7 +60,17 @@ describe("docker compose 可访问端口", () => {
   it("composeFile 聚合该文件全部服务端口并按发布端口去重升序", () => {
     expect(
       composePortsForPin({ kind: "composeFile", target_key: "deploy/compose.yml" }, files),
-    ).toEqual([port(3000, 3000), port(8080, 80), port(8443, 443)]);
+    ).toEqual([
+      { published: 3000, mappings: [{ service: "api", target: 3000 }] },
+      {
+        published: 8080,
+        mappings: [
+          { service: "web", target: 80 },
+          { service: "api", target: 8081 },
+        ],
+      },
+      { published: 8443, mappings: [{ service: "web", target: 443 }] },
+    ]);
   });
 
   it("无端口、非 compose 卡片或无效发布端口不返回入口", () => {
