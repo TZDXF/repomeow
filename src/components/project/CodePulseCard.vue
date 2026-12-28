@@ -693,6 +693,7 @@ onBeforeUnmount(() => {
           :class="compact ? 'size-6' : 'size-8'"
           :title="enabled ? t('codePulse.stopWatching') : t('codePulse.start')"
           :aria-label="enabled ? t('codePulse.stopWatching') : t('codePulse.start')"
+          :aria-pressed="enabled"
           :disabled="loading"
           @click="toggleMonitoring"
         >

@@ -78,6 +78,13 @@ function makeFakeWindow() {
 }
 
 const nodeRequire = createRequire(import.meta.url);
+let listenHandlers: Map<string, Set<(payload: unknown) => void>>;
+
+function emitMockEvent(event: string, payload: unknown) {
+  for (const fn of [...(listenHandlers.get(event) ?? [])]) {
+    fn(payload);
+  }
+}
 let fakeWindow: ReturnType<typeof makeFakeWindow>,
   setPositionMock: ReturnType<typeof vi.fn>,
   setAlwaysOnTopMock: ReturnType<typeof vi.fn>,
@@ -337,7 +344,7 @@ const flush = async () => {
 describe("CodePulseCard 独立浮窗拖拽与监听状态同步", () => {
   let Card: Component;
 
-  function mountStandalone() {
+  function mountCardView(standalone: boolean) {
     const root: TestNode = {
       tag: "root",
       props: {},
@@ -346,17 +353,25 @@ describe("CodePulseCard 独立浮窗拖拽与监听状态同步", () => {
       clientWidth: 520,
     };
     const project = { id: 42, name: "demo" } as Project,
-      app: App = renderer.createApp(h(Card, { project, standalone: true }));
+      app: App = renderer.createApp(h(Card, { project, standalone }));
     app.mount(root);
     return {
       root,
       unmount: () => app.unmount(),
       topbar: () => findAll(root, (n) => classOf(n).includes("code-pulse-topbar"))[0]!,
       toggleBtn: () =>
-        findAll(root, (n) => n.props["data-testid"] === "code-pulse-standalone-toggle")[0]!,
+        findAll(root, (n) =>
+          standalone
+            ? n.props["data-testid"] === "code-pulse-standalone-toggle"
+            : n.props["aria-label"] === "codePulse.start" ||
+              n.props["aria-label"] === "codePulse.stopWatching",
+        )[0]!,
     };
   }
 
+  function mountStandalone() {
+    return mountCardView(true);
+  }
   beforeEach(() => {
     backendSubscribers = new Set();
     fakeWindow = makeFakeWindow();
@@ -377,18 +392,45 @@ describe("CodePulseCard 独立浮窗拖拽与监听状态同步", () => {
     sharedMocks.win = windowApiMock;
     tauriMocks.cmd.mockReset();
     tauriMocks.onListen.mockReset();
+    listenHandlers = new Map();
     tauriMocks.cmd.mockImplementation(async (name: string, args: Record<string, unknown>) => {
       if (name === "subscribe_code_pulse") {
         backendSubscribers.add(String(args.subscriber));
-        return makeSnapshot(Number(args.projectId));
+        const projectId = Number(args.projectId);
+        emitMockEvent("code-pulse://monitor-state", { projectId, active: true });
+        const snap = makeSnapshot(projectId);
+        emitMockEvent("code-pulse://snapshot", snap);
+        return snap;
       }
       if (name === "unsubscribe_code_pulse") {
         backendSubscribers.delete(String(args.subscriber));
+        if (backendSubscribers.size === 0) {
+          emitMockEvent("code-pulse://monitor-state", { projectId: 42, active: false });
+        }
+        return undefined;
+      }
+      if (name === "get_code_pulse_monitoring_state") {
+        const active = backendSubscribers.size > 0;
+        return { active, snapshot: active ? makeSnapshot(42) : null };
+      }
+      if (name === "stop_code_pulse_monitoring") {
+        backendSubscribers.clear();
+        emitMockEvent("code-pulse://monitor-state", { projectId: 42, active: false });
         return undefined;
       }
       return undefined;
     });
-    tauriMocks.onListen.mockImplementation(async () => () => {});
+    tauriMocks.onListen.mockImplementation(async (event: string, handler: (p: unknown) => void) => {
+      let set = listenHandlers.get(event);
+      if (!set) {
+        set = new Set();
+        listenHandlers.set(event, set);
+      }
+      set.add(handler);
+      return () => {
+        set.delete(handler);
+      };
+    });
     Card = loadComponent();
   });
 
@@ -564,6 +606,44 @@ describe("CodePulseCard 独立浮窗拖拽与监听状态同步", () => {
       expect(backendSubscribers.size === 1).toBe(view.toggleBtn().props["aria-pressed"] === true);
     } finally {
       view.unmount();
+    }
+  });
+  it("跨窗口 UI：浮窗开启→项目页卡片变监听中并显示图表；任一端停止→两端同步未监听；dispose 不误杀", async () => {
+    const cardView = mountCardView(false),
+      floatView = mountCardView(true);
+    try {
+      await flush();
+      // 初始两端都在监听（standalone 自动开启广播了 active=true，卡片被动跟随）
+      expect(backendSubscribers.size).toBe(1);
+      expect(cardView.toggleBtn().props["aria-label"]).toBe("codePulse.stopWatching");
+      expect(cardView.toggleBtn().props["aria-pressed"]).toBe(true);
+      expect(findAll(cardView.root, (n) => n.props["data-testid"] === "mock-echart")).toHaveLength(
+        1,
+      );
+
+      // 任一端点击停止（卡片停止）→ 两端同步变未监听且显示开启监听入口
+      await (cardView.toggleBtn().props.onClick as () => Promise<void>)();
+      await flush();
+      expect(backendSubscribers.size).toBe(0);
+      expect(cardView.toggleBtn().props["aria-pressed"]).toBe(false);
+      expect(floatView.toggleBtn().props["aria-pressed"]).toBe(false);
+      expect(floatView.toggleBtn().props["aria-label"]).toBe("codePulse.start");
+      expect(buttonTexts(cardView.root)).toContain("codePulse.start");
+
+      // 从卡片重新开启 → 浮窗同步恢复监听中
+      await (cardView.toggleBtn().props.onClick as () => Promise<void>)();
+      await flush();
+      expect(backendSubscribers.size).toBe(1);
+      expect(cardView.toggleBtn().props["aria-pressed"]).toBe(true);
+      expect(floatView.toggleBtn().props["aria-pressed"]).toBe(true);
+
+      // 关闭浮窗（unmount）→ 不误杀项目页卡片仍在持有的监听
+      floatView.unmount();
+      await flush();
+      expect(backendSubscribers.size).toBe(1);
+      expect(cardView.toggleBtn().props["aria-label"]).toBe("codePulse.stopWatching");
+    } finally {
+      cardView.unmount();
     }
   });
 });
