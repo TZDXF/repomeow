@@ -1,6 +1,6 @@
 ---
 name: repomeow
-description: 用 RepoMeow CLI 管理 RepoMeow 的本地开发项目:项目登记/归档、Wiki 生成/更新/查询与配置、标签/自定义命令/常用标记/隐藏项、日报周报与调度、AI 配置/提示词/用量、Git 平台账号、项目文件搜索与写入、桌面终端 Tab 启停、项目阶段 Hook 查询/配置/触发、跨会话共享的项目服务(长驻 dev server / watch / 后端)。当任务涉及 RepoMeow 登记项目的管理或自动化操作时使用。
+description: 用 RepoMeow CLI 管理 RepoMeow 的本地开发项目:项目登记/归档、Wiki 生成/更新/查询与配置、标签/自定义命令/常用标记/隐藏项、日报周报与调度、Skill 与 MCP 资源库检索、部署状态查询、AI 配置/提示词/用量、Git 平台账号、项目文件搜索与写入、桌面终端 Tab 启停、项目阶段 Hook 查询/配置/触发、跨会话共享的项目服务(长驻 dev server / watch / 后端)。当任务涉及 RepoMeow 登记项目的管理或自动化操作时使用。
 ---
 
 # RepoMeow CLI
@@ -22,6 +22,7 @@ description: 用 RepoMeow CLI 管理 RepoMeow 的本地开发项目:项目登记
 | `report` | 生成日报/周报、报告历史与报告调度;另含 Git 后台检查的系统调度 | [references/report.md](references/report.md) |
 | `tag` / `script` / `pin` / `hidden` | 标签、自定义命令、常用卡片标记/编辑/排序/重置、条目隐藏 | [references/manage.md](references/manage.md) |
 | `hook` | 项目阶段 Hook 阶段与配置查询、新增（仅创建不支持 `--id` 更新，改配置需删除后重建）、启停、删除、触发执行与运行历史 | [references/manage.md](references/manage.md#项目阶段-hook) |
+| `resource` | 查询资源库 Skill、分组和附件、MCP 配置、项目及全局部署 | [references/settings.md](references/settings.md#资源库与部署) |
 | `ai` / `prompt` / `account` / `file` | AI 配置/模型/连接测试/用量、提示词、Git 平台账号、项目文件搜索与写入 | [references/settings.md](references/settings.md) |
 | `terminal` | 桌面终端 Tab 列表、输出、输入、创建、启动、停止与重启 | [references/manage.md](references/manage.md) |
 | `service` | 跨会话共享的长驻服务(dev server/watch/本地后端):幂等启动、日志、历史、重启/停止/删除 | [references/manage.md](references/manage.md) |

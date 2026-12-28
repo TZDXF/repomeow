@@ -44,7 +44,8 @@ use models::{
     MarketplaceUpdateStatus, SkillFileContent, SkillScanReport, SkillTokenReport, SyncOutcome,
     SyncRecord,
 };
-use store::{lock_op, Library};
+use store::lock_op;
+pub(crate) use store::Library;
 
 /// 后台自动同步完成事件(负载为 SyncOutcome)
 pub const SYNC_EVENT: &str = "resource-library://sync-completed";

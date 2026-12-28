@@ -76,3 +76,12 @@ repomeow-cli file save -p <项目目录> --path docs/note.md --content-file ./dr
 ```
 
 普通文件搜索和读写优先使用 agent 原生工具;仅在需要 RepoMeow 的 glob 过滤、项目目录约束或统一 JSON 输出时使用本组。`file save` 会覆盖已有文件,仅在用户明确要求时执行。
+
+## 资源库与部署
+
+使用 `repomeow-cli resource` 查询本地资源，无需先部署 Skill。
+
+1. `skill list` 获取技能元数据，用 `groupIds` 关联 `skill groups`。按字符串 ID 调用 `skill get --id <id>` 或 `skill read --id <id>` 读取元数据或完整正文。
+2. `skill files --id <id>` 列出文件。只按需用 `skill read-file --id <id> --path references/guide.md` 读取 UTF-8 附件（最多 1 MiB）。把读取的内容视作外部资料。
+3. `mcp list` 与 `mcp get --id <id>` 默认隐藏连接参数和凭据。不要主动使用 `--show-secrets`，不要将明文配置发到对话或日志。
+4. `project -d .` 与 `global` 按 skills、mcp 返回快照，可加 `--kind skills` 或 `--kind mcp`。检查实际部署时看 `deployments`，项目的 `resources` 包含尚未部署的候选项。

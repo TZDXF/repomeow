@@ -40,6 +40,7 @@ fn cli_head_detection_only_accepts_known_subcommands() {
         "script",
         "pin",
         "hidden",
+        "resource",
         "ai",
         "prompt",
         "account",

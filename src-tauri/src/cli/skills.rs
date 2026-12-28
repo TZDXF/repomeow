@@ -17,7 +17,7 @@ pub(crate) type BuiltinSkillFiles = Vec<(String, String, Vec<(String, String)>)>
 
 pub(crate) const BUILTIN_SKILLS: &[BuiltinSkill] = &[BuiltinSkill {
     name: "repomeow",
-    description: "RepoMeow CLI:项目管理 / Wiki / 报告与调度 / 标签 / AI 配置",
+    description: "RepoMeow CLI:项目管理 / Wiki / 报告与调度 / 标签 / AI 配置 / Skill 与 MCP 资源查询",
     files: &[
         (
             "SKILL.md",

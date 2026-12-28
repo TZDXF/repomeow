@@ -17,6 +17,7 @@ mod hook_tool;
 mod pin_tool;
 mod project_tool;
 mod report_tool;
+mod resource_tool;
 mod script_tool;
 mod service_tool;
 pub(crate) mod skills;
@@ -48,7 +49,7 @@ use workbench_tool::*;
 #[command(
     name = "repomeow",
     version,
-    about = "RepoMeow CLI:项目管理 / Wiki / 报告 / 标签 / 命令 / AI 配置(命令结果输出 JSON)",
+    about = "RepoMeow CLI:项目管理 / Wiki / 报告 / 标签 / 命令 / AI 配置 / 资源库(命令结果输出 JSON)",
     disable_help_subcommand = true
 )]
 struct Cli {
@@ -85,6 +86,9 @@ enum Commands {
     /// 项目条目隐藏
     #[command(subcommand)]
     Hidden(HiddenCommands),
+    /// 只读查询资源库 Skill、MCP 与项目/全局部署
+    #[command(subcommand)]
+    Resource(resource_tool::ResourceCommands),
     /// AI 接入配置、模型探测、连接测试与用量
     #[command(subcommand)]
     Ai(AiCommands),
@@ -932,6 +936,7 @@ fn is_cli_head(arg: &str) -> bool {
                 | "hook"
                 | "pin"
                 | "hidden"
+                | "resource"
                 | "ai"
                 | "prompt"
                 | "account"
@@ -1372,6 +1377,9 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
             hidden,
         }) => set_hidden_impl(&project_directory, &kind, &target_key, hidden, None),
         // ── AI 配置 / 用量 / 提示词 ───────────────────────────────────
+        Commands::Resource(command) => {
+            blocking_tool("读取 AI 资源失败", move || resource_tool::run(command)).await
+        }
         Commands::Ai(AiCommands::ConfigGet) => ai_config_get_impl(None),
         Commands::Ai(AiCommands::ConfigSave { file }) => ai_config_save_impl(&file, None),
         Commands::Ai(AiCommands::BuiltinProviders) => ai_builtin_providers_impl(),

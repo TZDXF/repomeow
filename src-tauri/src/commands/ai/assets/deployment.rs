@@ -247,12 +247,19 @@ pub async fn project_ai_resources(
     tokio::task::spawn_blocking(move || {
         let _guard = lock_op();
         let library = Library::app(&app)?;
-        let root = project_root(&path)?;
-        snapshot(&library, &root, &kind)
+        project_resource_snapshot(&library, &path, &kind)
     })
     .await
     .map_err(|e| problem(e.to_string()))?
 }
+pub(crate) fn project_resource_snapshot(
+    library: &Library,
+    path: &str,
+    kind: &str,
+) -> RlResult<ProjectResourceSnapshot> {
+    snapshot(library, &project_root(path)?, kind)
+}
+
 fn project_root(path: &str) -> RlResult<PathBuf> {
     let root = fs::canonicalize(crate::path_util::clean_str(path))?;
     if !root.is_dir() {

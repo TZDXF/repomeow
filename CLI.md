@@ -211,6 +211,28 @@ repomeow-cli hidden set -p <项目目录> --kind <类型> --target-key <标识> 
 
 pin 的 kind:`packageScript`/`composeFile`/`composeService`/`composeAction`/`customCommand`/`javaBuild`;hidden 的 kind:`packageFile`/`packageScript`/`composeFile`/`javaBuild`。
 
+### `resource`
+
+从当前数据目录只读查询资源库。即使 Skill 尚未部署，也可以读取正文和附件。先用 `list` 获取字符串 ID。
+
+```text
+repomeow-cli resource skill list
+repomeow-cli resource skill groups
+repomeow-cli resource skill get --id <技能ID>
+repomeow-cli resource skill read --id <技能ID>
+repomeow-cli resource skill files --id <技能ID>
+repomeow-cli resource skill read-file --id <技能ID> --path references/guide.md
+repomeow-cli resource mcp list
+repomeow-cli resource mcp get --id <服务器ID> [--show-secrets]
+repomeow-cli resource project -d . [--kind skills|mcp]
+repomeow-cli resource global [--kind skills|mcp]
+```
+
+- `list` 和 `groups` 返回数组，按技能的 `groupIds` 关联分组。`get` 返回单条元数据。`read` 返回 `{id, content}`，包含完整 SKILL.md。
+- `files` 返回 `{id, files: [{path, bytes}]}`，沿用部署目录的 64 MiB、10000 个文件和 32 层深度限制。`read-file` 返回 `{id, path, content}`，支持 1 MiB 以内的 UTF-8 文本。路径相对技能目录，使用 `/` 分隔，拒绝路径穿越与链接。
+- MCP 列表与详情默认以 `***` 隐藏 command、args、env 值、headers 值和 URL。仅单条详情支持 `--show-secrets`，会明文输出凭据，请勿写入日志或聊天记录。
+- `project` 支持 `-d`、`--directory` 或 `-p`，目录须存在，无需登记。`resources` 为候选资源，`shortlist` 为已加入项目的 ID，`deployments` 才是部署记录。`global` 扫描当前用户主目录，返回目标和部署状态，不保存新发现的条目。两者默认返回 `{skills, mcp}`，指定 `--kind` 时只保留对应键。
+
 ### `ai`
 
 ```powershell

@@ -85,6 +85,57 @@ impl Library {
         Self { root }
     }
 
+    /// CLI 只读访问，不调用 ensure，避免创建目录、索引或 Git 仓库。
+    pub(crate) fn from_data_dir(data: &Path) -> Self {
+        Self::new(data.join(LIBRARY_DIR_NAME))
+    }
+
+    fn index_or_empty<T: DeserializeOwned + Default>(&self, file: &str) -> RlResult<T> {
+        safe_path(&self.root, file)?;
+        match self.read_plain_json(file) {
+            Err(RlError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+            result => result,
+        }
+    }
+
+    pub(crate) fn skills(&self) -> RlResult<SkillLibrary> {
+        self.index_or_empty(FILE_SKILLS)
+    }
+
+    pub(crate) fn servers(&self) -> RlResult<Vec<McpServer>> {
+        self.index_or_empty(FILE_MCP)
+    }
+
+    pub(crate) fn skill_files(&self, directory: &str) -> RlResult<Vec<(String, usize)>> {
+        let root = self.skill_dir(directory)?;
+        if !root.try_exists()? {
+            return Ok(Vec::new());
+        }
+        let tree = super::super::assets::deployment_io::read_tree(&root)?;
+        Ok(tree
+            .into_iter()
+            .map(|(path, file)| (path, file.bytes.len()))
+            .collect())
+    }
+
+    pub(crate) fn skill_text(&self, directory: &str, path: &str) -> RlResult<String> {
+        if path.is_empty()
+            || path.split('/').any(|p| matches!(p, "" | "." | ".."))
+            || path.contains('\\')
+        {
+            return Err(RlError::coded(codes::DIRECTORY_INVALID, path));
+        }
+        let target = safe_path(&self.skill_dir(directory)?, path)?;
+        let meta = fs::metadata(&target)?;
+        if !meta.is_file() || meta.len() > 1024 * 1024 {
+            return Err(RlError::coded(
+                "invalid_file",
+                "仅支持 1 MiB 以内的文本文件",
+            ));
+        }
+        Ok(fs::read_to_string(target)?)
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }

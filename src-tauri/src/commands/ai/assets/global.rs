@@ -442,6 +442,15 @@ fn status(library: &Library, root: &Path, entry: &GlobalDeployment) -> String {
     .to_string()
 }
 fn snapshot(library: &Library, root: &Path, kind: &str) -> RlResult<GlobalResourceSnapshot> {
+    global_resource_snapshot(library, root, kind, true)
+}
+
+pub(crate) fn global_resource_snapshot(
+    library: &Library,
+    root: &Path,
+    kind: &str,
+    persist_discovered: bool,
+) -> RlResult<GlobalResourceSnapshot> {
     if !matches!(kind, "skills" | "mcp") {
         return Err(problem(kind));
     }
@@ -449,7 +458,7 @@ fn snapshot(library: &Library, root: &Path, kind: &str) -> RlResult<GlobalResour
     let mut state = read_state(&path, root)?;
     let before = state.deployments.len();
     let linked_locals = enlist_existing(root, &mut state, kind);
-    if state.deployments.len() != before {
+    if persist_discovered && state.deployments.len() != before {
         save_state(&path, &state)?;
     }
     let deployments = state
