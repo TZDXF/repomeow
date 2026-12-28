@@ -392,9 +392,22 @@ export interface CodePulseMarkerPoint {
   };
 }
 
-export function truncateLabel(text: string, maxChars: number): string {
-  const trimmed = text.trim();
-  return trimmed.length > maxChars ? `${trimmed.slice(0, Math.max(1, maxChars - 1))}…` : trimmed;
+export interface MarkerPopoverEntry {
+  id: string;
+  kind: CodePulseMarkerKind;
+  message: string;
+}
+
+/**
+ * 节点详情弹层的条目：只带类型与原始 detail 文本（提交日志原样保留，绝不 slice/省略号截断），
+ * 不携带 worktreePath / branch / timestampMs 等路径或多余描述字段。
+ */
+export function buildMarkerPopoverEntries(markers: CodePulseMarker[]): MarkerPopoverEntry[] {
+  return markers.map((marker) => ({
+    id: marker.id,
+    kind: marker.kind,
+    message: marker.detail,
+  }));
 }
 
 export interface CodePulseThemeColors {
@@ -482,14 +495,9 @@ export function buildMarkerPointsFromClusters(
     } else if (!isCompact && (kind === "worktree_remove" || kind === "commit")) {
       symbolSize = 19;
     }
-    let labelText = badge;
-    if (cluster.markers.length > 1) {
-      labelText = `+${cluster.markers.length}`;
-    } else if (kind === "worktree_add") {
-      labelText = `+ ${truncateLabel(cluster.primary.branch || cluster.primary.detail || badge, 12)}`;
-    } else if (kind === "commit" && !isCompact) {
-      labelText = `${badge} ${truncateLabel(cluster.primary.detail, 8)}`;
-    }
+    // 画布常驻 label 只放短标识 badge（如「提」）或簇计数，不铺分支/提交日志以免截断与满屏重叠；
+    // 完整提交日志在点击节点后的弹层里换行完整展示（见 CodePulseCard 的 code-pulse-marker-popover）。
+    const labelText = cluster.markers.length > 1 ? `+${cluster.markers.length}` : badge;
     return {
       value: [cluster.timestampMs, cluster.laneY],
       marker: cluster.primary,

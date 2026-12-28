@@ -738,13 +738,8 @@ impl PulseData {
 }
 
 fn clean_marker_detail(value: &str) -> String {
-    value
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(120)
-        .collect()
+    // 只折叠空白，不按 120 字截断提交日志；完整展示交由前端弹层换行承担。
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn classify_reflog_message(message: &str) -> Option<(CodePulseMarkerKind, String)> {
@@ -2404,6 +2399,16 @@ mod tests {
         assert!(!is_code_file(Path::new("README.md")));
         assert!(relative_has_skipped_dir(Path::new(".git/index")));
         assert!(!relative_has_skipped_dir(Path::new("src/lib.rs")));
+    }
+
+    #[test]
+    fn long_commit_marker_detail_is_not_truncated() {
+        let long_subject = format!("feat: {}", "很长的提交说明".repeat(60));
+        let (kind, detail) =
+            classify_reflog_message(&format!("commit: {long_subject}")).expect("commit marker");
+        assert_eq!(kind, CodePulseMarkerKind::Commit);
+        assert_eq!(detail, long_subject);
+        assert!(!detail.contains('…'));
     }
 
     #[test]

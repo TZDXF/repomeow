@@ -13,6 +13,7 @@ import {
   applyPanToViewport,
   applySpanPreset,
   buildCodePulseOption,
+  buildMarkerPopoverEntries,
   earliestPulseTimestamp,
   filterActiveWorktrees,
   latestPulseTimestamp,
@@ -26,7 +27,7 @@ import {
 } from "@/lib/titlebar";
 import { startWindowDrag } from "@/lib/window-drag";
 import { useCodePulseMonitor } from "@/composables/useCodePulseMonitor";
-import type { CodePulseSnapshot, Project } from "@/types";
+import type { CodePulseMarker, CodePulseSnapshot, Project } from "@/types";
 
 // 真实 useCodePulseMonitor 走 vi.mock 的 cmd/onListen；真实 startWindowDrag 直接放进 SFC require stubs。
 const sharedMocks = vi.hoisted(() => ({
@@ -191,6 +192,7 @@ function loadComponent(): Component {
         applyPanToViewport,
         applySpanPreset,
         buildCodePulseOption,
+        buildMarkerPopoverEntries,
         earliestPulseTimestamp,
         filterActiveWorktrees,
         latestPulseTimestamp,
@@ -450,6 +452,70 @@ describe("CodePulseCard 独立浮窗拖拽与监听状态同步", () => {
       await flush();
       expect(setPositionMock).not.toHaveBeenCalled();
       expect(setAlwaysOnTopMock).toHaveBeenCalledWith(false);
+    } finally {
+      view.unmount();
+    }
+  });
+
+  it("点击事件节点弹层完整换行显示长提交日志、不含路径，数值 tooltip 不受影响", async () => {
+    const view = mountStandalone();
+    try {
+      await flush();
+      const longCommit: CodePulseMarker = {
+          id: "m-long",
+          kind: "commit",
+          timestampMs: 1_700_000_000_000,
+          detail: `fix: ${"超长提交日志内容必须完整保留".repeat(25)}`,
+          branch: "feat/hidden-branch",
+          worktreePath: "/secret/path/to/repomeow-worktree",
+        },
+        echart = findAll(view.root, (n) => n.props["data-testid"] === "mock-echart")[0]!,
+        onChartClick = echart.props.onChartClick as (payload: unknown) => void;
+
+      onChartClick({
+        seriesId: "pulse-markers",
+        data: { marker: longCommit, markers: [longCommit] },
+        event: { offsetX: 50, offsetY: 30 },
+      });
+      await nextTick();
+
+      const popovers = findAll(
+        view.root,
+        (n) => n.props["data-testid"] === "code-pulse-marker-popover",
+      );
+      expect(popovers).toHaveLength(1);
+      const popover = popovers[0]!,
+        allText = findAll(popover, (n) => n.tag === "#text")
+          .map((n) => String(n.props.text ?? ""))
+          .join(" ");
+
+      // 完整日志一字不差，无省略号/截断；不含路径或分支
+      expect(allText).toContain(longCommit.detail);
+      expect(longCommit.detail.length).toBeGreaterThan(300);
+      expect(allText).not.toContain("…");
+      expect(allText).not.toContain("/secret/path");
+      expect(allText).not.toContain("feat/hidden-branch");
+      // 标题是「代码提交」的 i18n key
+      expect(allText).toContain("codePulse.markers.commit");
+
+      // 弹层内没有任何 truncate / line-clamp / overflow-hidden 文本裁切类，且显式 anywhere 换行
+      const paragraphs = findAll(popover, (n) => n.tag === "p");
+      expect(paragraphs).toHaveLength(1);
+      for (const node of findAll(popover, () => true)) {
+        const cls = classOf(node);
+        expect(cls).not.toContain("truncate");
+        expect(cls).not.toContain("line-clamp");
+      }
+      const pStyle = paragraphs[0]!.props.style as Record<string, string>;
+      expect(pStyle.overflowWrap).toBe("anywhere");
+      expect(pStyle.whiteSpace).toBe("pre-wrap");
+
+      // 点击非节点区域关闭弹层
+      onChartClick({ seriesId: "pulse-candles" });
+      await nextTick();
+      expect(
+        findAll(view.root, (n) => n.props["data-testid"] === "code-pulse-marker-popover"),
+      ).toHaveLength(0);
     } finally {
       view.unmount();
     }

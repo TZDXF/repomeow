@@ -13,6 +13,7 @@ import {
   buildCodePulseOption,
   buildMarkerClusters,
   buildMarkerPointsFromClusters,
+  buildMarkerPopoverEntries,
   createInitialViewport,
   displayBucketSizeMs,
   earliestPulseTimestamp,
@@ -344,7 +345,7 @@ describe("code pulse helpers", () => {
     expect(wtPoint.itemStyle.borderWidth).toBe(2);
     expect(wtPoint.itemStyle.color).toBe(MARKER_COLORS.worktree_add);
     expect(wtPoint.label.show).toBe(true);
-    expect(wtPoint.label.formatter).toContain("+ ");
+    expect(wtPoint.label.formatter).toBe(labels.markerBadge("worktree_add"));
     expect(wtPoint.count).toBe(1);
 
     const clusterPoint = buildMarkerPointsFromClusters(clusters, false, theme, labels)[0];
@@ -370,6 +371,53 @@ describe("code pulse helpers", () => {
     expect(scatter.yAxisIndex).toBe(1);
     expect(scatter.labelLayout.hideOverlap).toBe(true);
     expect(scatter.data.every((d) => d.marker.kind !== "worktree_add")).toBe(true);
+  });
+
+  it("画布节点 label 只放短标识不截断提交日志，节点详情条目保留完整长日志且无路径", () => {
+    const longMessage = `feat(code-pulse): ${"支持超长提交说明的完整换行展示与多段详情解析".repeat(20)}`,
+      m = {
+        ...makeMarker("long-commit", "commit", T0),
+        detail: longMessage,
+        branch: "feat/very-long-branch-name",
+        worktreePath: "/Users/someone/worktrees/super-long-path/repomeow",
+      },
+      points = buildMarkerPointsFromClusters(
+        buildMarkerClusters([m], T0 - MIN, T0 + MIN, 30 * MIN, false),
+        false,
+        theme,
+        labels,
+      ),
+      entries = buildMarkerPopoverEntries([m]);
+
+    // 画布 label 只保留「提」badge，不拼 detail、不 slice、不带省略号
+    expect(points[0].label.formatter).toBe("提");
+    expect(points[0].label.formatter).not.toContain("…");
+    expect(points[0].label).not.toHaveProperty("overflow");
+
+    // 详情条目只含 id/kind/message，完整 message 一字不差且不含路径字段
+    expect(entries).toEqual([{ id: "long-commit", kind: "commit", message: longMessage }]);
+    expect(entries[0].message.length).toBe(longMessage.length);
+    expect(entries[0]).not.toHaveProperty("worktreePath");
+    expect(entries[0]).not.toHaveProperty("branch");
+    expect(entries[0].message).not.toContain("…");
+
+    // 数值十字准星 tooltip 仍只含净变化（不含 commit message 或路径）
+    const axisHtml = renderCodePulseTooltip(
+      [
+        { seriesType: "candlestick", dataIndex: 0, value: [T0, 1, 2, 0, 3] },
+        { seriesType: "scatter", data: { markers: [m] } },
+      ],
+      {
+        candles: [{ ...candle, timestampMs: T0 }],
+        isSplit: false,
+        series: [makeSeries("all", [candle])],
+        theme,
+        labels,
+      },
+    );
+    expect(axisHtml).toContain("净变化");
+    expect(axisHtml).not.toContain(longMessage.slice(0, 20));
+    expect(axisHtml).not.toContain("/Users/someone");
   });
 
   it("hover tooltip 只保留变化数量，去掉 OHLC/描述提示/事件明细且保留原有 axis 触发", () => {
