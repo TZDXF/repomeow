@@ -17,6 +17,11 @@ export async function openComposePort(port: ComposePort | number): Promise<void>
   }
 }
 
+export interface CardPort {
+  published: number;
+  mappings: { service: string; target: number }[];
+}
+
 /**
  * 简化视图 Docker 卡片要展示的端口:
  * - composeService(target_key 为 `<file>\n<service>`):仅该服务的可访问端口
@@ -26,7 +31,7 @@ export async function openComposePort(port: ComposePort | number): Promise<void>
 export function composePortsForPin(
   pin: Pick<PinnedCommand, "kind" | "target_key">,
   files: readonly ComposeFile[],
-): ComposePort[] {
+): CardPort[] {
   if (pin.kind !== "composeFile" && pin.kind !== "composeService") {
     return [];
   }
@@ -41,17 +46,16 @@ export function composePortsForPin(
       pin.kind === "composeService"
         ? file.services.filter((s) => s.name === serviceName)
         : file.services,
-    byPublished = new Map<number, ComposePort>();
+    byPublished = new Map<number, CardPort>();
   for (const service of services) {
     for (const port of service.ports) {
-      // 宿主机发布端口必须有效且唯一(URL 只取决于 published,不能打开容器内部端口 target)
-      if (
-        Number.isInteger(port.published) &&
-        port.published > 0 &&
-        !byPublished.has(port.published)
-      ) {
-        byPublished.set(port.published, port);
+      const { published, target } = port;
+      if (!Number.isInteger(published) || published <= 0 || published > 65535) {
+        continue;
       }
+      const entry = byPublished.get(published) ?? { published, mappings: [] };
+      entry.mappings.push({ service: service.name, target });
+      byPublished.set(published, entry);
     }
   }
   return [...byPublished.values()].sort((a, b) => a.published - b.published);

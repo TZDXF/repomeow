@@ -8,7 +8,7 @@ import ts from "typescript";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { composePortUrl, openComposePort } from "@/lib/docker-ports";
-import type { ComposePort } from "@/types";
+import type { CardPort } from "@/lib/docker-ports";
 
 vi.mock("@tauri-apps/plugin-opener", () => ({ openUrl: vi.fn() }));
 vi.mock("vue-sonner", () => ({ toast: { error: vi.fn() } }));
@@ -136,7 +136,7 @@ function textOf(node: TestNode): string {
 
 describe("ComposePortList 可点击端口标签", () => {
   let app: App | undefined;
-  function mountList(ports: ComposePort[]) {
+  function mountList(ports: CardPort[]) {
     const root = createNode("element", { tag: "root" });
     app = renderer.createApp(h(loadComponent(), { ports }));
     app.mount(root);
@@ -153,17 +153,25 @@ describe("ComposePortList 可点击端口标签", () => {
   });
 
   it("单端口:展示端口标签,点击只打开 http://localhost:<published> 并阻止冒泡", async () => {
-    const root = mountList([{ published: 8080, target: 80 }]);
+    const root = mountList([
+      {
+        published: 8080,
+        mappings: [
+          { service: "web", target: 80 },
+          { service: "api", target: 8081 },
+        ],
+      },
+    ]);
     try {
       const buttons = descendants(root, "button");
       expect(buttons).toHaveLength(1);
       const btn = buttons[0];
-      expect(textOf(btn)).toBe("8080:80");
+      expect(textOf(btn)).toBe("8080");
       expect(btn.props.type).toBe("button");
       expect(String(btn.props.class)).toContain("cursor-pointer");
       expect(String(btn.props.class)).toContain("focus-visible:ring-2");
       expect(String(btn.props.class)).toContain("card-action");
-      expect(String(btn.props.title)).toContain("http://localhost:8080");
+      expect(String(btn.props.title)).toBe("web · 8080:80\napi · 8080:8081");
       expect(String(btn.props["aria-label"])).toContain("http://localhost:8080");
 
       const stopPropagation = vi.fn();
@@ -178,12 +186,12 @@ describe("ComposePortList 可点击端口标签", () => {
   });
 
   it("多端口:全部展示且各自 URL 正确,容器支持换行且窄宽不溢出", async () => {
-    const ports: ComposePort[] = [
-      { published: 8080, target: 80 },
-      { published: 8443, target: 443 },
-      { published: 3000, target: 3000 },
-      { published: 5432, target: 5432 },
-      { published: 6379, target: 6379 },
+    const ports: CardPort[] = [
+      { published: 8080, mappings: [{ service: "web", target: 80 }] },
+      { published: 8443, mappings: [{ service: "web", target: 443 }] },
+      { published: 3000, mappings: [{ service: "web", target: 3000 }] },
+      { published: 5432, mappings: [{ service: "web", target: 5432 }] },
+      { published: 6379, mappings: [{ service: "web", target: 6379 }] },
     ];
     const root = mountList(ports);
     try {
@@ -196,7 +204,7 @@ describe("ComposePortList 可点击端口标签", () => {
       expect(String(container.props.class)).toContain("gap-1");
 
       for (const [i, port] of ports.entries()) {
-        expect(textOf(buttons[i])).toBe(`${port.published}:${port.target}`);
+        expect(textOf(buttons[i])).toBe(`${port.published}`);
         (buttons[i].props.onClick as (e: unknown) => void)({ stopPropagation: vi.fn() });
       }
       await vi.waitFor(() => expect(openUrl).toHaveBeenCalledTimes(ports.length));

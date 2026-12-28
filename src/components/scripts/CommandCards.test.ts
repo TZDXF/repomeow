@@ -18,8 +18,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cmd } from "@/lib/tauri";
 import { applyCliRevisions, onCliDataChanged, PROJECT_ASSET_CHANGED_DOMAINS } from "@/lib/cli-sync";
 import { useProjectAssetsStore } from "@/stores/project-assets";
-import { composePortsForPin } from "@/lib/docker-ports";
-import type { ComposePort, PinnedCommand, Project, ProjectAssets } from "@/types";
+import { composePortsForPin, type CardPort } from "@/lib/docker-ports";
+import type { PinnedCommand, Project, ProjectAssets } from "@/types";
 
 vi.mock("@/lib/tauri", () => ({ cmd: vi.fn() }));
 
@@ -116,11 +116,12 @@ const ComposePortListStub = defineComponent({
     h(
       "output",
       { class: "compose-ports" },
-      (props.ports as ComposePort[]).map((p) => p.published).join(","),
+      (props.ports as CardPort[]).map((p) => p.published).join(","),
     ),
 });
 
-function loadComponent() {
+const openExportOptions = vi.fn();
+function loadComponent(pin: PinnedCommand) {
   const componentUrl = new URL("./CommandCards.vue", import.meta.url),
     filename = fileURLToPath(componentUrl),
     source = readFileSync(componentUrl, "utf8"),
@@ -140,7 +141,7 @@ function loadComponent() {
     iconProxy = new Proxy({}, { get: () => Stub }),
     uiProxy = new Proxy({}, { get: () => Stub }),
     pinsState = {
-      pinsOf: () => [composePin],
+      pinsOf: () => [pin],
     },
     stubs: Record<string, unknown> = {
       vue: nodeRequire("vue"),
@@ -164,6 +165,16 @@ function loadComponent() {
       "@/stores/project-assets": { useProjectAssetsStore },
       "@/composables/useProjectPageState": { onProjectPageReactivated: () => {} },
       "@/lib/cli-sync": { onCliDataChanged, PROJECT_ASSET_CHANGED_DOMAINS },
+      "@/components/project/ComposeActionMenu.vue": defaultStub,
+      "@/components/project/ComposeExportDialog.vue": {
+        __esModule: true,
+        default: defineComponent({
+          setup(_, { expose }) {
+            expose({ openExportOptions });
+            return () => null;
+          },
+        }),
+      },
       "@/components/project/ComposePortList.vue": {
         __esModule: true,
         default: ComposePortListStub,
@@ -246,7 +257,7 @@ describe("CommandCards 资产缓存与 CLI 同步域", () => {
     appScope = effectScope();
   });
 
-  function mountCards(assetsStore: ReturnType<typeof useProjectAssetsStore>) {
+  function mountCards(assetsStore: ReturnType<typeof useProjectAssetsStore>, pin = composePin) {
     appScope.run(() => {
       // 与 App.vue 一致:App 先注册资产缓存失效,子组件后注册重扫。
       onCliDataChanged(PROJECT_ASSET_CHANGED_DOMAINS, () => {
@@ -254,7 +265,7 @@ describe("CommandCards 资产缓存与 CLI 同步域", () => {
       });
     });
     const root = createNode("element", { tag: "root" });
-    app = renderer.createApp(h(loadComponent(), { project }));
+    app = renderer.createApp(h(loadComponent(pin), { project }));
     app.mount(root);
     return root;
   }
@@ -263,6 +274,19 @@ describe("CommandCards 资产缓存与 CLI 同步域", () => {
     const outputs = descendants(root, "output");
     return outputs.length ? textOf(outputs[0]) : "";
   }
+
+  it.each([
+    ["composeService", "deploy/compose.yml\nweb", "web", "image"],
+    ["composeFile", "deploy/compose.yml", "", "container"],
+  ] as const)("右键导出 %s 使用原始文件和服务名", async (kind, target_key, service, target) => {
+    vi.mocked(cmd).mockResolvedValueOnce(assetsWithPort(8080));
+    const root = mountCards(useProjectAssetsStore(), { ...composePin, kind, target_key });
+    await nextTick();
+    const menu = descendants(root, "div").find((node) => node.props.kind === "context");
+    expect(menu?.props.service).toBe(Boolean(service));
+    (menu!.props.onExport as (kind: string) => void)(target);
+    expect(openExportOptions).toHaveBeenCalledWith("deploy/compose.yml", service, target);
+  });
 
   it("Hook 所在 script 域变更不清资产缓存也不重扫,8080 端口保持;file 域变更后同步刷新", async () => {
     const assetsStore = useProjectAssetsStore();
