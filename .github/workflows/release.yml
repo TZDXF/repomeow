@@ -23,21 +23,25 @@ jobs:
         include:
           # Windows:NSIS 安装包(tauri.conf.json bundle.targets 默认 nsis)
           - platform: windows-latest
+            runs_on: windows-latest
             target: x86_64-pc-windows-msvc
             args: "--bundles nsis"
-          # macOS:arm64 / x64 各构建一次;Apple 工具链可在 arm64 机器上原生编译
-          # x86_64 目标,无需独立 Intel runner。
+          # macOS:arm64 / x64 跑在组织 self-hosted runner(mac-local,Apple Silicon 本机);
+          # Apple 工具链可在 arm64 机器上交叉编译 x86_64 目标。platform 保留作 macOS 逻辑标识。
           - platform: macos-15
+            runs_on: [self-hosted, macOS, ARM64, mac-local]
             target: aarch64-apple-darwin
             args: "--target aarch64-apple-darwin --bundles dmg app"
           - platform: macos-15
+            runs_on: [self-hosted, macOS, ARM64, mac-local]
             target: x86_64-apple-darwin
             args: "--target x86_64-apple-darwin --bundles dmg app"
           # Linux:选 22.04 而非 24.04——WebKitGTK 4.1 依赖齐全,AppImage 工具链(libfuse2)开箱可用
           - platform: ubuntu-22.04
+            runs_on: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             args: "--bundles deb appimage"
-    runs-on: ${{ matrix.platform }}
+    runs-on: ${{ matrix.runs_on }}
     # 显式声明环境,让 ${{ secrets.* }} 能拿到 update 这个 Environment 下的私钥;
     # 仓库级 Repository secrets 当前为空,如果不声明 environment,CI 读不到密钥。
     environment: update
