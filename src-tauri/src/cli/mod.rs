@@ -1523,20 +1523,37 @@ pub fn run_cli_blocking() -> i32 {
     }
     #[cfg(windows)]
     attach_parent_console();
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(runtime) => runtime,
+    // Windows 主线程默认栈仅 1 MiB,debug 下大型 async 状态机(wiki 生成/更新等)会栈溢出;
+    // 在显式 16 MiB 栈的工作线程内创建并驱动运行时。
+    let worker = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| error.to_string())?;
+            Ok::<i32, String>(runtime.block_on(run_cli()))
+        });
+    match worker {
+        Ok(handle) => match handle.join() {
+            Ok(Ok(code)) => code,
+            Ok(Err(detail)) => {
+                eprintln!(
+                    "{}",
+                    json!({"code": "runtime_init_failed", "message": "初始化 CLI 运行时失败", "detail": detail})
+                );
+                1
+            }
+            Err(_) => 1,
+        },
         Err(error) => {
             eprintln!(
                 "{}",
-                json!({"code": "runtime_init_failed", "message": "初始化 CLI 运行时失败", "detail": error.to_string()})
+                json!({"code": "runtime_init_failed", "message": "启动 CLI 工作线程失败", "detail": error.to_string()})
             );
-            return 1;
+            1
         }
-    };
-    runtime.block_on(run_cli())
+    }
 }
 
 /// release 为 windows_subsystem="windows" 的 GUI 进程,默认无控制台;

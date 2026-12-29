@@ -195,7 +195,15 @@ struct StagingCleanup {
 
 impl Drop for StagingCleanup {
     fn drop(&mut self) {
-        let _ = wiki::cancel_wiki_page_staging_in(&self.wiki_dir, &self.run_id, &self.file_name);
+        // Windows 下文件刚被读写后句柄释放/杀软扫描可能短暂占用,删除失败做有限次短重试。
+        for _ in 0..6 {
+            if wiki::cancel_wiki_page_staging_in(&self.wiki_dir, &self.run_id, &self.file_name)
+                .is_ok()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
     }
 }
 
