@@ -1,7 +1,7 @@
 //! 无头友好的桌面桥接:区分「仅通知已在运行的桌面」与「允许拉起桌面」。
 //! 这里绝不 spawn GUI 进程;`try_notify_desktop_ipc` 直接复用 single-instance 的本地 IPC 通道。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use serde_json::Value;
@@ -102,7 +102,7 @@ async fn forward_to_running_instance(
 #[cfg(target_os = "macos")]
 fn forward_blocking(request_path: &Path, response_path: &Path) -> Result<bool, ToolFailure> {
     let identifier = "com.repomeow.desktop".replace(['.', '-'], "_");
-    let socket = PathBuf::from(format!("/tmp/{identifier}_si.sock"));
+    let socket = std::path::PathBuf::from(format!("/tmp/{identifier}_si.sock"));
     send_to_unix_socket(&socket, request_path, response_path)
 }
 
@@ -171,14 +171,17 @@ fn forward_blocking(request_path: &Path, response_path: &Path) -> Result<bool, T
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
+    // tauri-plugin-single-instance 的 WMCOPYDATA_SINGLE_INSTANCE_DATA_NUL 协议使用
+    // UTF-8 字节串（cwd\0arg1\0arg2，末尾不带额外 NUL），接收端按 cbData 字节数做 from_utf8_lossy。
     let text = format!(
         "{cwd}\0{}",
         ipc_args(request_path, response_path).join("\0")
-    ); // WM_COPYDATA_NUL 格式
+    );
+    let bytes = text.as_bytes();
     let data = COPYDATASTRUCT {
         dwData: 1543,
-        cbData: text.len() as u32,
-        lpData: text.as_mut_ptr() as *mut core::ffi::c_void,
+        cbData: bytes.len() as u32,
+        lpData: bytes.as_ptr() as *mut core::ffi::c_void,
     };
     let sent = unsafe {
         SendMessageTimeoutW(
