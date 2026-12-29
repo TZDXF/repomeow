@@ -32,13 +32,13 @@ use crate::models::{SystemInfo, ToolchainRemoteVersion, ToolchainStatus, Toolcha
 
 use detect::{detect_toolchains_blocking, TOOLS};
 use operation::{resolve_op, unsupported};
+pub(crate) use process::cli_hits_on_path;
 #[cfg(target_os = "macos")]
 pub(crate) use process::macos_child_path;
 /// 启动阶段预热登录 Shell 的 PATH(避开 async 任务里的首次阻塞探测)
 pub(crate) use process::warm_startup;
 /// 子进程 PATH 注入的唯一入口(docker / git / 工具链三家共用,勿再各自拼候选目录)
 pub(crate) use process::{apply_child_path, apply_child_path_tokio};
-pub(crate) use process::cli_hits_on_path;
 use process::{classify_source, display_path, user_home_path};
 use remote::list_toolchain_versions_blocking;
 /// 运行期进程架构与唯一取值点:JDK 在线安装按它选包(Rosetta 下仍是 x86_64),
@@ -50,6 +50,23 @@ pub async fn detect_toolchains() -> AppResult<Vec<ToolchainStatus>> {
     tokio::task::spawn_blocking(detect_toolchains_blocking)
         .await
         .map_err(|error| AppError::coded(ErrorCode::IoError, error.to_string()))
+}
+
+/// 供无 AppHandle 的 CLI 只读调用:本机工具链探测与在线更新检查(不执行任何安装/切换)。
+pub(crate) fn cli_detect_toolchains_blocking() -> Vec<ToolchainStatus> {
+    detect_toolchains_blocking()
+}
+
+pub(crate) fn cli_is_supported_tool(tool: &str) -> bool {
+    TOOLS.iter().any(|spec| spec.id == tool)
+}
+
+pub(crate) fn cli_check_toolchain_update_blocking(
+    tool: &str,
+    current: Option<&str>,
+    refresh: bool,
+) -> ToolchainUpdateInfo {
+    update_check::check_toolchain_update_blocking(tool, current, refresh)
 }
 
 /// 「关于」页的系统信息:macOS 版本 / 构建号、内核架构、是否跑在 Rosetta 下。
@@ -142,4 +159,3 @@ pub fn toolchain_op(
 
 #[cfg(test)]
 mod tests;
-

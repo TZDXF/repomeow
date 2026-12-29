@@ -51,6 +51,9 @@ fn cli_head_detection_only_accepts_known_subcommands() {
         "file",
         "terminal",
         "service",
+        "settings",
+        "toolchain",
+        "jdk",
     ] {
         assert!(is_cli_head(head), "should enter CLI mode: {head}");
     }

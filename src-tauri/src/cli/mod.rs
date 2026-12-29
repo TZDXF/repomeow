@@ -15,9 +15,12 @@ mod ai_tool;
 pub(crate) mod desktop_bridge;
 mod file_tool;
 mod hook_tool;
+mod jdk_tool;
 pub(crate) mod lock_policy;
 mod notify_tool;
 use notify_tool::NotifyCommands;
+#[cfg(test)]
+mod parser_settings_tools_tests;
 #[cfg(test)]
 mod parser_tests;
 mod pin_tool;
@@ -26,11 +29,13 @@ mod report_tool;
 mod resource_tool;
 mod script_tool;
 mod service_tool;
+mod settings_tool;
 pub(crate) mod skills;
 mod tag_tool;
 mod terminal_tool;
 #[cfg(test)]
 mod tests;
+mod toolchain_tool;
 mod types;
 pub(crate) mod util;
 mod wiki_tool;
@@ -116,6 +121,15 @@ enum Commands {
     /// 项目服务:跨会话共享、无头运行、输出仅保留在内存的项目命令
     #[command(subcommand)]
     Service(ServiceCommands),
+    /// 全局应用设置白名单读取与原子合并更新(不含凭据)
+    #[command(subcommand)]
+    Settings(settings_tool::SettingsCommands),
+    /// 开发工具链只读探测与远端更新检查(只读查询/探测,不安装、不修改工具链)
+    #[command(subcommand)]
+    Toolchain(toolchain_tool::ToolchainCommands),
+    /// JDK 配置/本机探测与远端版本只读查询(只读查询/探测,不下载安装 JDK)
+    #[command(subcommand)]
+    Jdk(jdk_tool::JdkCommands),
 }
 
 #[derive(Debug, Subcommand)]
@@ -996,6 +1010,9 @@ fn is_cli_head(arg: &str) -> bool {
                 | "file"
                 | "terminal"
                 | "service"
+                | "settings"
+                | "toolchain"
+                | "jdk"
                 | "-h"
                 | "--help"
                 | "-V"
@@ -1096,6 +1113,13 @@ async fn run_cli() -> i32 {
     }
     if let Commands::Notify(command) = &mut cli.command {
         if let Err(error) = command.load_input() {
+            eprintln!("{}", error.to_json());
+            return failure_exit_code(&error);
+        }
+    }
+    // settings set 的 stdin / --patch-file 同样在拿跨进程写锁前读完并校验 JSON 语法。
+    if let Commands::Settings(settings_tool::SettingsCommands::Set { patch }) = &mut cli.command {
+        if let Err(error) = patch.load() {
             eprintln!("{}", error.to_json());
             return failure_exit_code(&error);
         }
@@ -1215,6 +1239,10 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
             | AccountCommands::Remove { .. },
         ) => &["account"],
         Commands::File(FileCommands::Save { .. }) => &["file", "script", "wiki"],
+        Commands::Settings(settings_tool::SettingsCommands::Set { .. }) => &["settings"],
+        Commands::Settings(settings_tool::SettingsCommands::Get { .. })
+        | Commands::Toolchain(_)
+        | Commands::Jdk(_) => &[],
         _ => &[],
     }
 }
@@ -1669,5 +1697,19 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
             content.as_deref(),
             content_file.as_deref(),
         ),
+        Commands::Settings(settings_tool::SettingsCommands::Get { keys }) => {
+            blocking_tool("读取全局设置任务失败", move || {
+                settings_tool::get_impl(keys)
+            })
+            .await
+        }
+        Commands::Settings(settings_tool::SettingsCommands::Set { patch }) => {
+            blocking_tool("写入全局设置任务失败", move || {
+                settings_tool::set_impl(&patch)
+            })
+            .await
+        }
+        Commands::Toolchain(command) => toolchain_tool::execute(command).await,
+        Commands::Jdk(command) => jdk_tool::execute(command).await,
     }
 }
