@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::terminal::{
     self, list_command_sessions_impl, run_command_session_impl, stop_command_session_impl,
@@ -80,6 +80,11 @@ pub(crate) enum TerminalIpcRequest {
         project_directory: String,
         work_dir: Option<String>,
         updated_page_ids: Vec<String>,
+    },
+    /// CLI 请求已运行的桌面实例向 WebView 广播轻量事件(不启动新实例)。
+    EmitEvent {
+        event: String,
+        payload: Value,
     },
 }
 
@@ -348,6 +353,18 @@ fn dispatch(app: &AppHandle, request: TerminalIpcRequest) -> AppResult<Value> {
                 "triggered": true,
                 "projectId": project_id,
             }))
+        }
+        TerminalIpcRequest::EmitEvent { event, payload } => {
+            // 仅放行需要无头补发的前端缓存刷新事件,避免把 IPC 变成任意事件注入面。
+            if event != "report://generated" {
+                return Err(AppError::coded(
+                    ErrorCode::InvalidPath,
+                    format!("不允许经 CLI IPC 广播事件: {event}"),
+                ));
+            }
+            app.emit(&event, payload)
+                .map_err(|error| AppError::coded(ErrorCode::IoError, error.to_string()))?;
+            Ok(json!({ "emitted": true, "event": event }))
         }
     }
 }

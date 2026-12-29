@@ -12,10 +12,14 @@ use serde_json::{json, Value};
 
 mod account_tool;
 mod ai_tool;
+pub(crate) mod desktop_bridge;
 mod file_tool;
 mod hook_tool;
+pub(crate) mod lock_policy;
 mod notify_tool;
 use notify_tool::NotifyCommands;
+#[cfg(test)]
+mod parser_tests;
 mod pin_tool;
 mod project_tool;
 mod report_tool;
@@ -28,7 +32,7 @@ mod terminal_tool;
 #[cfg(test)]
 mod tests;
 mod types;
-mod util;
+pub(crate) mod util;
 mod wiki_tool;
 mod workbench_tool;
 
@@ -1087,33 +1091,40 @@ async fn run_cli() -> i32 {
     {
         if let Err(error) = body.load() {
             eprintln!("{}", error.to_json());
-            return 1;
+            return failure_exit_code(&error);
         }
     }
     if let Commands::Notify(command) = &mut cli.command {
         if let Err(error) = command.load_input() {
             eprintln!("{}", error.to_json());
-            return 1;
+            return failure_exit_code(&error);
         }
     }
     let domains = write_domains(&cli.command);
+    let lock_mode = lock_policy::lock_mode_for_command(&cli.command);
     let guard = if domains.is_empty() {
         Ok(None)
     } else {
         repomeow_data_root().and_then(|root| {
-            crate::data_sync::begin_write(&root, domains)
-                .map(Some)
-                .map_err(|error| {
-                    ToolFailure::new("data_sync_failed", "准备数据同步失败")
-                        .with_detail(error.to_string())
-                })
+            let result = match lock_mode {
+                lock_policy::LockMode::Exclusive => {
+                    crate::data_sync::begin_write(&root, domains).map(Some)
+                }
+                lock_policy::LockMode::ShortTransactionOnly => {
+                    crate::data_sync::publish_write_intent(&root, domains).map(|()| None)
+                }
+            };
+            result.map_err(|error| {
+                ToolFailure::new("data_sync_failed", "准备数据同步失败")
+                    .with_detail(error.to_string())
+            })
         })
     };
     let _guard = match guard {
         Ok(guard) => guard,
         Err(failure) => {
             eprintln!("{}", failure.to_json());
-            return 1;
+            return failure_exit_code(&failure);
         }
     };
     match dispatch(cli.command).await {
@@ -1123,8 +1134,17 @@ async fn run_cli() -> i32 {
         }
         Err(failure) => {
             eprintln!("{}", failure.to_json());
-            1
+            failure_exit_code(&failure)
         }
+    }
+}
+
+/// 统一退出码契约:`invalid_arguments` 恒为 2(含运行时正文/stdin 校验),其余错误为 1。
+fn failure_exit_code(failure: &ToolFailure) -> i32 {
+    if failure.code == "invalid_arguments" {
+        2
+    } else {
+        1
     }
 }
 

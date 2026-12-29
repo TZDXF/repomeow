@@ -128,8 +128,8 @@ const result = await withTemp('repomeow-console-', async root => {
   const create = ['report', 'history-create', '-p', project, '--period-type', 'weekly'];
   await call(create, 2);
   await call([...create, '--content', 'a', '--stdin'], 2);
-  await call([...create, '--content', 'a', '--date-from', '2026-02-30'], 1);
-  await call([...create, '--content', 'a', '--date-from', '2026-03-02', '--date-to', '2026-03-01'], 1);
+  await call([...create, '--content', 'a', '--date-from', '2026-02-30'], 2);
+  await call([...create, '--content', 'a', '--date-from', '2026-03-02', '--date-to', '2026-03-01'], 2);
   const content = '# 周报\n\n- 完成测试  \n  详情\n';
   const { historyId } = await call([...create, '--stdin'], 0, env, root, content);
   const getReport = ['report', 'history-get', '--id', historyId];
@@ -139,7 +139,9 @@ const result = await withTemp('repomeow-console-', async root => {
   assert.deepEqual(reportSnapshot.projectIds, [added.id]);
   assert.equal(reportSnapshot.periodType, 'weekly');
   assert.deepEqual(reportSnapshot.commits, []);
-  await call([...updateReport, '--content', '   '], 1);
+  assert.equal((await call([...updateReport, '--content', '   '], 2)).code, 'invalid_arguments');
+  assert.equal((await call([...create, '--stdin'], 2, env, root, ' \n\t ')).code, 'invalid_arguments');
+  assert.equal((await call([...create, '--stdin'], 2, env, root, '\ufeff')).code, 'invalid_arguments');
   assert.deepEqual(await call(getReport), reportSnapshot);
   const markdown = join(root, '周报.md');
   writeFileSync(markdown, '\ufeff# 更新\r\n');
@@ -166,8 +168,17 @@ const result = await withTemp('repomeow-console-', async root => {
     0, env, root, JSON.stringify({ secret: 'private-token' }));
   assert.equal(bot.secretSet, true);
   assert.deepEqual(await call(['notify', 'update', '--id', bot.id, '--enabled', 'true']), bot);
-  const badInput = await call(['notify', 'update', '--id', bot.id, '--stdin'], 1, env, root, '{"secret":"private-token","unexpected":true}');
+  const badInput = await call(['notify', 'update', '--id', bot.id, '--stdin'], 2, env, root, '{"secret":"private-token","unexpected":true}');
   assert(!JSON.stringify(badInput).includes('private-token'));
+  for (const input of [
+    '{"secret":',
+    JSON.stringify({ secret: '   ' }),
+    JSON.stringify({ webhookUrl: '' }),
+    '{}',
+    'x'.repeat(64 * 1024 + 1),
+  ]) {
+    assert.equal((await call(['notify', 'update', '--id', bot.id, '--stdin'], 2, env, root, input)).code, 'invalid_arguments');
+  }
   assert.equal((await call(['notify', 'update', '--id', bot.id, '--clear-secret'], 1)).code, 'notify_channel_invalid');
   const receiver = createServer((req, res) => {
     req.resume();
@@ -206,11 +217,11 @@ const result = await withTemp('repomeow-console-', async root => {
   assert.equal(hookStages.kinds.length, 6);
   assert.equal(hookStages.stages.find(s => s.name === 'before_pull').blocking, true);
   assert.deepEqual(await call(['hook', 'runs', '--project-id', added.id, '--limit', '5']), { runs: [] });
-  assert.equal((await call(['hook', 'list'], 1)).code, 'invalid_arguments');
-  assert.equal((await call(['hook', 'list', '-p', project, '--project-id', added.id], 1)).code, 'invalid_arguments');
+  assert.equal((await call(['hook', 'list'], 2)).code, 'invalid_arguments');
+  assert.equal((await call(['hook', 'list', '-p', project, '--project-id', added.id], 2)).code, 'invalid_arguments');
   assert.equal((await call(['hook', 'list', '--project-id', 999999], 1)).code, 'project_not_found');
-  assert.equal((await call(['hook', 'save', '--project-id', added.id, '--kind', 'inlineCommand', '--target-key', 'echo hi'], 1)).code, 'invalid_arguments');
-  assert.equal((await call(['hook', 'runs', '--project-id', added.id, '--limit', '0'], 1)).code, 'invalid_arguments');
+  assert.equal((await call(['hook', 'save', '--project-id', added.id, '--kind', 'inlineCommand', '--target-key', 'echo hi'], 2)).code, 'invalid_arguments');
+  assert.equal((await call(['hook', 'runs', '--project-id', added.id, '--limit', '0'], 2)).code, 'invalid_arguments');
   const script = await call(['script', 'create', '-p', project, '--name', 'custom', '--command', 'echo first']);
   await call(['script', 'update', '--id', script.id, '--name', 'custom', '--command', 'echo updated']);
   await call(['pin', 'set', '-p', project, '--kind', 'customCommand', '--target-key', script.id,
@@ -324,7 +335,7 @@ const result = await withTemp('repomeow-console-', async root => {
   await call(['tag', 'delete', '--id', tag.id]);
   await call(['project', 'delete', '-p', project]);
   assert.equal((await call(['project', 'list'])).projects.length, 0);
-  assert.equal(calls, process.platform === 'win32' ? 148 : 145);
+  assert.equal(calls, process.platform === 'win32' ? 155 : 152);
   return { passed: true, calls, exe, tag };
 });
 console.log(JSON.stringify(result));

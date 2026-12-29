@@ -108,16 +108,19 @@ pub(crate) fn save_report_history_impl(
     let ids_json = serde_json::to_string(&project_ids).unwrap_or_default();
     let authors_json = crate::commands::report::authors_to_json(authors);
 
-    conn.execute(
+    // BEGIN IMMEDIATE 短事务保证 report_history 与 report_commits 原子落库;
+    // 事务在提交后即释放,长 AI 推理与前端事件广播都不占用写事务或全局 CLI 锁。
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute(
         "INSERT INTO report_history (project_ids, date_from, date_to, range_label, author_mode, authors, split_by_author, language, period_type, result, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
         params![ids_json, date_from, date_to, range_label, author_mode, authors_json, split_by_author as i64, language, period_type, result, now],
     )?;
-    let report_id = conn.last_insert_rowid();
+    let report_id = tx.last_insert_rowid();
 
     for item in commit_data {
         let commits_json = serde_json::to_string(&item.commits).unwrap_or_default();
-        conn.execute(
+        tx.execute(
             "INSERT INTO report_commits (report_id, project_id, project_name, project_description, commit_data)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
@@ -129,6 +132,7 @@ pub(crate) fn save_report_history_impl(
             ],
         )?;
     }
+    tx.commit()?;
 
     // 通知前端刷新(报告历史页日历/列表);与 scheduler 定时生成共用同一事件,
     // 手动/批量生成没有任务名,schedule_name 置空

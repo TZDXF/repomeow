@@ -1,4 +1,6 @@
-use super::util::{open_db, repomeow_data_root, ToolFailure};
+use super::util::{
+    open_db, read_stdin_limited, repomeow_data_root, ToolFailure, NOTIFY_STDIN_MAX_BYTES,
+};
 use crate::commands::notify::{self, ChannelKind, NotifyChannel, NotifyChannelInput};
 use crate::error::{AppError, AppResult, ErrorCode};
 use clap::{Args, Subcommand};
@@ -103,15 +105,19 @@ impl NotifyCommands {
             Self::Add { config, .. } | Self::Update { config, .. } if config.stdin => config,
             _ => return Ok(()),
         };
-        let input: Credentials =
-            serde_json::from_reader(std::io::stdin().lock()).map_err(|_| {
-                ToolFailure::new(
-                    "invalid_arguments",
-                    "标准输入需要包含 webhookUrl 或 secret 的 JSON 对象",
-                )
-            })?;
-        if input.webhook_url.is_none() && input.secret.is_none()
+        let raw = read_stdin_limited(NOTIFY_STDIN_MAX_BYTES)?;
+        let input: Credentials = serde_json::from_str(&raw).map_err(|_| {
+            ToolFailure::new(
+                "invalid_arguments",
+                "标准输入需要包含 webhookUrl 或 secret 的 JSON 对象",
+            )
+        })?;
+        if input
+            .webhook_url
+            .as_ref()
+            .is_some_and(|value| value.trim().is_empty())
             || input.secret.as_ref().is_some_and(|v| v.trim().is_empty())
+            || (input.webhook_url.is_none() && input.secret.is_none())
         {
             return Err(ToolFailure::new(
                 "invalid_arguments",

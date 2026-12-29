@@ -1,5 +1,6 @@
 //! Durable CLI invalidation, scoped to the selected data root. The OS releases
 //! the writer lock on crash; the intent revision then exposes partial commits.
+//! Revisions live in an atomically replaced JSON file so readers never block on writers.
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
@@ -49,6 +50,7 @@ pub(crate) fn atomic_write(path: &Path, body: &[u8]) -> std::io::Result<()> {
     let mut file = options.open(&temporary)?;
     let result = (|| {
         file.write_all(body)?;
+        file.sync_all()?;
         #[cfg(unix)]
         if let Some(mode) = original_mode {
             use std::os::unix::fs::PermissionsExt;
@@ -71,8 +73,7 @@ fn revisions(root: &Path) -> std::io::Result<Revisions> {
     }
 }
 
-pub(crate) fn begin_write(root: &Path, domains: &[&str]) -> std::io::Result<File> {
-    let guard = lock_file(&root.join("cli-write.lock"))?;
+fn publish_revisions_locked(root: &Path, domains: &[&str]) -> std::io::Result<()> {
     let mut current = revisions(root)?;
     let revision = (current
         .values()
@@ -89,24 +90,26 @@ pub(crate) fn begin_write(root: &Path, domains: &[&str]) -> std::io::Result<File
     atomic_write(
         &root.join("cli-revisions.json"),
         &serde_json::to_vec(&current)?,
-    )?;
+    )
+}
+
+/// Exclusive writers hold the returned guard for the whole command.
+pub(crate) fn begin_write(root: &Path, domains: &[&str]) -> std::io::Result<File> {
+    let guard = lock_file(&root.join("cli-write.lock"))?;
+    publish_revisions_locked(root, domains)?;
     Ok(guard)
 }
 
+/// Long-running tasks only publish write intent under a short critical section,
+/// then release `cli-write.lock` before AI/network/disk work begins.
+pub(crate) fn publish_write_intent(root: &Path, domains: &[&str]) -> std::io::Result<()> {
+    let _guard = lock_file(&root.join("cli-write.lock"))?;
+    publish_revisions_locked(root, domains)
+}
+
+/// Lock-free snapshot of atomically replaced revisions. Never blocks on `cli-write.lock`.
 pub(crate) fn snapshot(root: &Path) -> std::io::Result<Option<Revisions>> {
-    let path = root.join("cli-write.lock");
-    let file = match OpenOptions::new().read(true).write(true).open(path) {
-        Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Some(Revisions::new()))
-        }
-        Err(error) => return Err(error),
-    };
-    match file.try_lock_shared() {
-        Ok(()) => revisions(root).map(Some),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(error)) => Err(error),
-    }
+    revisions(root).map(Some)
 }
 
 /// All desktop paths, including plugin-store, are derived from this command.
@@ -117,7 +120,14 @@ pub(crate) fn get_app_data_dir(app: AppHandle) -> crate::error::AppResult<PathBu
 
 #[tauri::command]
 pub(crate) fn cli_data_revisions(app: AppHandle) -> crate::error::AppResult<Option<Revisions>> {
-    let current = snapshot(&crate::app_data_dir(&app)?)?;
+    let current = match snapshot(&crate::app_data_dir(&app)?) {
+        Ok(current) => current,
+        Err(error) => {
+            // 保留上次成功值,绝不清空 revision 触发误刷新;下个 tick 会重试。
+            eprintln!("[data-sync][debug] 读取 cli-revisions.json 失败,沿用上次版本: {error}");
+            return Ok(None);
+        }
+    };
     if let Some(current) = &current {
         let state = app.state::<std::sync::Mutex<Revisions>>();
         let mut previous = state.lock().unwrap();
@@ -193,14 +203,17 @@ mod tests {
     }
 
     #[test]
-    fn readers_wait_for_writer_and_failed_or_crashed_writes_still_invalidate() {
+    fn readers_never_block_on_writer_and_failed_or_crashed_writes_still_invalidate() {
         let root = std::env::temp_dir().join(format!(
             "repomeow-sync-{}",
             crate::time_util::now_ts_nanos()
         ));
         let other = root.join("isolated");
         let guard = begin_write(&root, &["project", "tag"]).unwrap();
-        assert!(snapshot(&root).unwrap().is_none());
+        assert!(
+            snapshot(&root).unwrap().unwrap().contains_key("tag"),
+            "reader must observe published intent even while writer lock is held"
+        );
         assert_eq!(snapshot(&other).unwrap(), Some(Revisions::new()));
         drop(guard); // Also what happens when a command fails, or a process exits.
         let first = snapshot(&root).unwrap().unwrap();
@@ -210,6 +223,35 @@ mod tests {
         let second = snapshot(&root).unwrap().unwrap();
         assert_ne!(first["project"], second["project"]);
         assert_eq!(first["tag"], second["tag"]);
+        // Short-transaction writers also release the lock immediately after publishing intent.
+        publish_write_intent(&root, &["settings"]).unwrap();
+        let third = snapshot(&root).unwrap().unwrap();
+        assert_eq!(third["project"], second["project"]);
+        assert!(third.contains_key("settings") && third["settings"] != "0");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn future_domains_are_open_strings_and_unreadable_revisions_are_recoverable() {
+        let root = std::env::temp_dir().join(format!(
+            "repomeow-sync-domains-{}",
+            crate::time_util::now_ts_nanos()
+        ));
+        publish_write_intent(&root, &["resource", "project-ai", "settings"]).unwrap();
+        let published = snapshot(&root).unwrap().unwrap();
+        for domain in ["resource", "project-ai", "settings"] {
+            assert!(published.contains_key(domain), "missing {domain}");
+        }
+        fs::write(root.join("cli-revisions.json"), b"{").unwrap();
+        assert!(
+            snapshot(&root).is_err(),
+            "partial/corrupt JSON surfaces as Err"
+        );
+        publish_write_intent(&root, &["tag"]).unwrap_err(); // corrupt base is not silently overwritten
+                                                            // Restore a complete atomic write and confirm revisions recover cleanly.
+        fs::remove_file(root.join("cli-revisions.json")).unwrap();
+        publish_write_intent(&root, &["tag"]).unwrap();
+        assert!(snapshot(&root).unwrap().unwrap().contains_key("tag"));
         fs::remove_dir_all(root).unwrap();
     }
 

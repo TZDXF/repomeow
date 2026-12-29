@@ -4,7 +4,10 @@ use crate::commands::ai::{cli_generate_and_save_reports, GenerateAndSaveReportRe
 use crate::commands::report::parse_author_spec;
 
 use super::types::GenerateReportInput;
-use super::util::{data_root_or_default, open_db, resolve_project_id, truncate_text, ToolFailure};
+use super::util::{
+    data_root_or_default, open_db, read_stdin_limited, resolve_project_id, truncate_text,
+    ToolFailure, REPORT_STDIN_MAX_BYTES,
+};
 use crate::path_util::clean_str;
 use std::path::{Path, PathBuf};
 
@@ -24,18 +27,20 @@ pub(super) struct ReportBody {
 
 impl ReportBody {
     pub(super) fn load(&mut self) -> Result<(), ToolFailure> {
-        let raw = if let Some(path) = &self.file {
-            std::fs::read_to_string(path)
-        } else if self.stdin {
-            std::io::read_to_string(std::io::stdin().lock())
+        if self.stdin {
+            self.content = Some(read_stdin_limited(REPORT_STDIN_MAX_BYTES)?);
         } else {
-            Ok(self.content.take().unwrap_or_default())
+            let raw = if let Some(path) = &self.file {
+                std::fs::read_to_string(path)
+            } else {
+                Ok(self.content.take().unwrap_or_default())
+            }
+            .map_err(|e| {
+                ToolFailure::new("report_read_failed", "读取 UTF-8 报告正文失败")
+                    .with_detail(e.to_string())
+            })?;
+            self.content = Some(raw);
         }
-        .map_err(|e| {
-            ToolFailure::new("report_read_failed", "读取 UTF-8 报告正文失败")
-                .with_detail(e.to_string())
-        })?;
-        self.content = Some(raw);
         self.text().map(|_| ())
     }
 
