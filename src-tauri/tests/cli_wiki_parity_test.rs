@@ -634,3 +634,110 @@ fn wiki_regenerate_page_failure_keeps_existing_page() {
         .collect();
     assert!(leftovers.is_empty(), "暂存文件应被清理: {leftovers:?}");
 }
+
+#[test]
+fn wiki_update_runs_wiki_update_hooks_headless_locally_and_supports_no_hooks() {
+    let env = TestEnv::new("wiki-update-hooks");
+    let (dir, _overview, _detail) = seed_completed_wiki(&env);
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(&env.project)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["config", "user.email", "test@example.local"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "initial"]);
+    let base_sha = git(&["rev-parse", "HEAD"]);
+    let mut meta: Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("meta.json")).unwrap()).unwrap();
+    meta["headSha"] = json!(base_sha);
+    fs::write(
+        dir.join("meta.json"),
+        serde_json::to_string_pretty(&meta).unwrap(),
+    )
+    .unwrap();
+
+    let project = env.project.to_string_lossy().into_owned();
+    env.run_ok(&["project", "add", "-p", &project]);
+
+    let updated_page = page_md(
+        "Overview",
+        "Updated overview body via local mock LLM.",
+        &["README.md:1", "src/a.rs:1", "src/b.rs:1"],
+    );
+    let server = MockLlmServer::start(updated_page, String::new(), false);
+    seed_ai_catalog(&env.data_root, &server.base_url);
+    fs::write(
+        dir.join("config.json"),
+        serde_json::to_string_pretty(&json!({
+            "version": 1,
+            "model": "mock/mock-model",
+            "thinking": "off",
+            "concurrency": 2
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let marker = env.data_root.parent().unwrap().join("wiki-hook-marker.txt");
+    let hook_cmd = format!("echo wiki-hook-ran > {}", marker.display());
+    env.run_ok(&[
+        "hook",
+        "save",
+        "-p",
+        &project,
+        "--stage",
+        "wiki_update",
+        "--kind",
+        "inlineCommand",
+        "--target-key",
+        &hook_cmd,
+    ]);
+
+    // 第一次:改动 src/a.rs 触发 overview 更新;Hook 在 CLI 本地无头执行,不依赖桌面 IPC
+    fs::write(
+        env.project.join("src/a.rs"),
+        "// changed for hook 1\npub fn a1() {}\n",
+    )
+    .unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "change a1"]);
+    let result1 = env.run_ok(&["wiki", "update", "-p", &project]);
+    assert_eq!(result1["updated"], json!(true));
+    assert!(
+        result1["updatedPageIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|v| v == "overview"),
+        "overview should be updated: {result1}"
+    );
+    assert_eq!(
+        fs::read_to_string(&marker).unwrap().trim(),
+        "wiki-hook-ran",
+        "wiki_update inlineCommand hook must execute locally"
+    );
+
+    // 第二次:加 --no-hooks 显式跳过 Hook,即使页面再次更新也不生成 marker
+    fs::remove_file(&marker).unwrap();
+    fs::write(
+        env.project.join("src/a.rs"),
+        "// changed for no-hooks\npub fn a2() {}\n",
+    )
+    .unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "change a2"]);
+    let result2 = env.run_ok(&["wiki", "update", "-p", &project, "--no-hooks"]);
+    assert_eq!(result2["updated"], json!(true));
+    assert!(!marker.exists(), "--no-hooks must skip wiki_update hooks");
+}

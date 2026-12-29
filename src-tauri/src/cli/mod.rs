@@ -311,6 +311,9 @@ enum WikiCommands {
         /// 增量更新失败时自动回退整本重生成(默认 false 直接报错;开启后回退成功返回 fellBackToGenerate=true 与整本 pageIds)
         #[arg(long)]
         fallback_regenerate: bool,
+        /// 跳过 wiki_update 阶段 Hook(默认在有页面更新时于 CLI 本地无头执行 Hook,不拉起桌面 GUI)
+        #[arg(long = "no-hooks")]
+        no_hooks: bool,
     },
     /// 只重生成指定单页 Wiki,不会整本重建也不覆盖其它页面(调用 AI 并消耗额度)。依赖已存在且已生成完成的 Wiki 大纲,请先确保 wiki 已存在;复用项目 config.json 的模型/思考配置。与 GUI 单页重生成一致,不触发 wiki_update Hook
     RegeneratePage {
@@ -1872,7 +1875,17 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
             project_directory,
             language,
             fallback_regenerate,
-        }) => update_wiki_impl(project_directory, language, fallback_regenerate, None).await,
+            no_hooks,
+        }) => {
+            update_wiki_impl(
+                project_directory,
+                language,
+                fallback_regenerate,
+                no_hooks,
+                None,
+            )
+            .await
+        }
         Commands::Wiki(WikiCommands::RegeneratePage {
             project_directory,
             page_id,

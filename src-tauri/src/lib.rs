@@ -369,6 +369,7 @@ pub fn run() {
             commands::script::delete_custom_command,
             commands::hook::list_project_hooks,
             commands::hook::create_project_hook,
+            commands::hook::update_project_hook,
             commands::hook::set_project_hook_enabled,
             commands::hook::delete_project_hook,
             commands::hook::reorder_project_hooks,

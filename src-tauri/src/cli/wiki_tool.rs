@@ -309,6 +309,7 @@ pub(super) async fn update_wiki_impl(
     project_directory: String,
     language: Option<String>,
     fallback_regenerate: bool,
+    no_hooks: bool,
     data_root: Option<&Path>,
 ) -> Result<Value, ToolFailure> {
     let project_directory = wiki_project_directory(&project_directory)?;
@@ -351,14 +352,16 @@ pub(super) async fn update_wiki_impl(
         }
         Err(error) => return Err(ToolFailure::from_app("更新 Wiki 失败", error)),
     };
-    if !result.updated_page_ids.is_empty() {
-        let main_path = {
-            let conn = db.0.lock().unwrap();
-            crate::commands::hook::store::resolve_project_for_path(&conn, &project_directory)
-                .map(|(_, _, main_path)| main_path)
-                .unwrap_or_else(|| clean_str(&project_directory))
-        };
-        trigger_wiki_update_hooks(&main_path, &project_directory, &result.updated_page_ids).await;
+    if !no_hooks && !result.updated_page_ids.is_empty() {
+        // 与 GUI ai_update_wiki 一致:update_wiki_at 返回时 operation_guard 已释放,
+        // 在 Wiki 写入锁之外本地无头执行 wiki_update 阶段 Hook,绝不拉起桌面 GUI。
+        trigger_wiki_update_hooks(
+            &db,
+            &data_root,
+            &project_directory,
+            &result.updated_page_ids,
+        )
+        .await;
     }
     Ok(json!({
         "updated": !result.updated_page_ids.is_empty(),
@@ -420,27 +423,40 @@ pub(super) async fn regenerate_page_wiki_impl(
     }))
 }
 
-/// CLI Wiki 增量更新实际更新了页面后,经桌面 IPC 触发 wiki_update 阶段 Hook。
-/// 桌面触发失败或超时只输出 stderr 诊断,不影响已完成的 Wiki 更新结果。
+/// CLI Wiki 增量更新实际更新了页面后,在 CLI 进程内本地无头执行 wiki_update 阶段 Hook。
+/// 上下文与过滤规则与桌面端一致;Hook 属事后旁路,失败只输出 stderr 诊断,不影响已完成的 Wiki 更新结果。
 async fn trigger_wiki_update_hooks(
-    main_path: &str,
+    db: &crate::db::Db,
+    data_root: &Path,
     project_directory: &str,
     updated_page_ids: &[String],
 ) {
-    let request = crate::terminal_ipc::TerminalIpcRequest::TriggerWikiUpdateHooks {
-        project_directory: main_path.to_string(),
-        work_dir: Some(clean_str(project_directory)),
-        updated_page_ids: updated_page_ids.to_vec(),
+    let work_dir = clean_str(project_directory);
+    let ctx = {
+        let conn = db.0.lock().unwrap();
+        crate::commands::hook::runner::build_wiki_update_context(
+            &conn,
+            data_root,
+            &work_dir,
+            Some(&work_dir),
+            updated_page_ids,
+        )
     };
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(20),
-        super::terminal_tool::execute_via_desktop(request),
-    )
-    .await
-    {
-        Ok(Ok(_)) => {}
-        Ok(Err(error)) => eprintln!("[hook] 触发 Wiki Hook 失败: {}", error.message),
-        Err(_) => eprintln!("[hook] 触发 Wiki Hook 超时(20s),已忽略"),
+    let ctx = match ctx {
+        Ok(ctx) if ctx.project_id > 0 => ctx,
+        Ok(_) => return,
+        Err(error) => {
+            eprintln!("[hook] 构造 Wiki Hook 上下文失败: {error}");
+            return;
+        }
+    };
+    match crate::commands::hook::runner::run_stage_hooks_headless(db, data_root, &ctx).await {
+        Ok(outcome) if outcome.failed == 0 => {}
+        Ok(outcome) => eprintln!(
+            "[hook] wiki_update Hook 部分失败: {}",
+            outcome.failures.join("; ")
+        ),
+        Err(error) => eprintln!("[hook] wiki_update Hook 执行失败: {error}"),
     }
 }
 
