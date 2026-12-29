@@ -6,17 +6,113 @@ use crate::commands::report::parse_author_spec;
 use super::types::GenerateReportInput;
 use super::util::{data_root_or_default, open_db, resolve_project_id, truncate_text, ToolFailure};
 use crate::path_util::clean_str;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, clap::Args)]
+#[group(required = true, multiple = false)]
+pub(super) struct ReportBody {
+    /// 直接传入 Markdown 正文
+    #[arg(long)]
+    content: Option<String>,
+    /// 从 UTF-8 文件读取正文
+    #[arg(long)]
+    file: Option<PathBuf>,
+    /// 从标准输入读取 UTF-8 正文直到 EOF
+    #[arg(long)]
+    stdin: bool,
+}
+
+impl ReportBody {
+    pub(super) fn load(&mut self) -> Result<(), ToolFailure> {
+        let raw = if let Some(path) = &self.file {
+            std::fs::read_to_string(path)
+        } else if self.stdin {
+            std::io::read_to_string(std::io::stdin().lock())
+        } else {
+            Ok(self.content.take().unwrap_or_default())
+        }
+        .map_err(|e| {
+            ToolFailure::new("report_read_failed", "读取 UTF-8 报告正文失败")
+                .with_detail(e.to_string())
+        })?;
+        self.content = Some(raw);
+        self.text().map(|_| ())
+    }
+
+    pub(super) fn text(&self) -> Result<&str, ToolFailure> {
+        let raw = self.content.as_deref().unwrap_or_default();
+        let text = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+        if text.trim().is_empty() {
+            return Err(ToolFailure::new("invalid_arguments", "报告正文不能为空"));
+        }
+        Ok(text)
+    }
+}
+
+struct PreparedReport {
+    data_root: PathBuf,
+    db: crate::db::Db,
+    request: GenerateAndSaveReportRequest,
+}
+
+pub(super) fn create_report_impl(
+    input: GenerateReportInput,
+    body: &str,
+) -> Result<Value, ToolFailure> {
+    let PreparedReport { db, request: r, .. } = prepare_report(input, None)?;
+    let valid_date = |date: &str| {
+        chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok_and(|d| d.to_string() == date)
+    };
+    if !valid_date(&r.date_from) || !valid_date(&r.date_to) || r.date_from > r.date_to {
+        return Err(ToolFailure::new(
+            "invalid_arguments",
+            "日期须为 YYYY-MM-DD，起始日期不能晚于结束日期",
+        ));
+    }
+    let conn = db.0.lock().unwrap();
+    let id = crate::commands::report::save_report_history_impl(
+        None,
+        &conn,
+        &r.project_ids,
+        &r.date_from,
+        &r.date_to,
+        &r.range_label,
+        &r.author_mode,
+        &r.authors,
+        r.split_by_author,
+        &r.language,
+        &r.period_type,
+        body,
+        &[],
+    )
+    .map_err(|e| ToolFailure::from_app("保存报告失败", e))?;
+    Ok(json!({"historyId": id, "rangeLabel": r.range_label}))
+}
+
+pub(super) fn update_report_impl(id: i64, body: &str) -> Result<Value, ToolFailure> {
+    let db = open_db(&data_root_or_default(None)?)?;
+    let conn = db.0.lock().unwrap();
+    let changed = conn
+        .execute(
+            "UPDATE report_history SET result = ?1 WHERE id = ?2",
+            rusqlite::params![body, id],
+        )
+        .map_err(|e| ToolFailure::from_app("更新报告失败", e.into()))?;
+    if changed == 0 {
+        return Err(ToolFailure::new("report_not_found", "报告不存在"));
+    }
+    Ok(json!({"historyId": id, "updated": true}))
+}
 
 /// generate_report 返回正文的字节上限(对齐 chat 工具)。
 const REPORT_RESULT_MAX_BYTES: usize = 4 * 1024;
 
 // ── 报告生成 ──────────────────────────────────────────────────────────
 
-pub(super) async fn generate_report_impl(
+fn prepare_report(
     input: GenerateReportInput,
     data_root: Option<&Path>,
-) -> Result<Value, ToolFailure> {
+) -> Result<PreparedReport, ToolFailure> {
     let period_type = match input.period_type.trim() {
         "daily" => "daily",
         "weekly" => "weekly",
@@ -130,13 +226,30 @@ pub(super) async fn generate_report_impl(
         project_ids,
         date_from,
         date_to,
-        range_label: range_label.clone(),
+        range_label,
         author_mode: author_mode.to_string(),
         authors: authors.clone(),
         split_by_author,
         language: language.to_string(),
         period_type: period_type.to_string(),
     };
+    Ok(PreparedReport {
+        data_root,
+        db,
+        request,
+    })
+}
+
+pub(super) async fn generate_report_impl(
+    input: GenerateReportInput,
+    data_root: Option<&Path>,
+) -> Result<Value, ToolFailure> {
+    let PreparedReport {
+        data_root,
+        db,
+        request,
+    } = prepare_report(input, data_root)?;
+    let range_label = &request.range_label;
     let reports = cli_generate_and_save_reports(&data_root, &db, &request)
         .await
         .map_err(|error| ToolFailure::from_app("生成报告失败", error))?;

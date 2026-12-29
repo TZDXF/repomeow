@@ -33,7 +33,20 @@ repomeow-cli report generate -p <项目目录> --period-type daily --author-mode
 
 ## 报告历史
 
+`history-create` 将外部 Markdown 写入报告历史，返回 `historyId` 和 `rangeLabel`。项目须已登记且未归档，日报默认今天，周报默认截至今天的最近 7 天。每次新增一条，不调用 AI，不采集 Git 提交。`history-update` 按 ID 整体替换正文，保留原有项目、日期、作者和提交记录，返回 `historyId` 和 `updated`。
+
+正文必须非空，`--content`、`--file`、`--stdin` 三选一。文件和标准输入使用 UTF-8。长文本或敏感内容建议用管道，避免出现在命令行参数中。Windows PowerShell 5.1 通过管道传中文前可设置 `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`。
+
 ```powershell
+# 直接传正文
+repomeow-cli report history-create -p . --period-type daily --content "完成登录测试"
+
+# 将外部工具输出的 Markdown 通过管道传入
+$markdown | repomeow-cli report history-create -p . --period-type weekly --stdin
+
+# 按返回的 historyId 更新正文
+repomeow-cli report history-update --id 123 --file revised.md
+
 # 列表(-p 可省略;更多用 project reports)
 repomeow-cli project reports [-p <项目目录>] [--limit 10]
 

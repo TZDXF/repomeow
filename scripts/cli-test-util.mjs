@@ -16,7 +16,7 @@ export function strictUTF8(bytes) {
   return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
 }
 
-export function run(file, args, options = {}) {
+export function run(file, args, options = {}, input) {
   return new Promise((resolve, reject) => {
     const child = execFile(file, args.map(String), {
       ...options, encoding: 'buffer', timeout: 60_000,
@@ -29,7 +29,7 @@ export function run(file, args, options = {}) {
         resolve({ code: error?.code ?? 0, stdout, stderr });
       }
     });
-    child.stdin.end();
+    child.stdin.end(input);
   });
 }
 

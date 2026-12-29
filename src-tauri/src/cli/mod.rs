@@ -352,6 +352,31 @@ enum ReportCommands {
         #[arg(long)]
         language: Option<String>,
     },
+    /// 导入外部 Markdown 日报或周报，不调用 AI，不采集提交
+    HistoryCreate {
+        /// 已登记项目目录，可重复或逗号分隔
+        #[arg(short = 'p', long, value_delimiter = ',', required = true, value_parser = crate::path_util::absolute_project_path)]
+        project_directories: Vec<String>,
+        #[arg(long, value_parser = ["daily", "weekly"])]
+        period_type: String,
+        /// 起始日期 YYYY-MM-DD，默认日报今天、周报六天前
+        #[arg(long)]
+        date_from: Option<String>,
+        /// 结束日期 YYYY-MM-DD，默认今天
+        #[arg(long)]
+        date_to: Option<String>,
+        #[arg(long, default_value = "zh-CN", value_parser = ["zh-CN", "en-US"])]
+        language: String,
+        #[command(flatten)]
+        body: ReportBody,
+    },
+    /// 仅替换报告正文，保留原有元数据和提交记录
+    HistoryUpdate {
+        #[arg(long)]
+        id: i64,
+        #[command(flatten)]
+        body: ReportBody,
+    },
     /// 读取单条报告详情(含 Markdown 正文与提交记录)
     HistoryGet {
         /// 报告历史 id(来自 project reports)
@@ -1019,7 +1044,7 @@ fn format_parse_error(error: clap::Error) -> (i32, String) {
 }
 
 async fn run_cli() -> i32 {
-    let cli = match Cli::try_parse() {
+    let mut cli = match Cli::try_parse() {
         Ok(cli) => cli,
         Err(error) => {
             let (exit_code, output) = format_parse_error(error);
@@ -1031,6 +1056,16 @@ async fn run_cli() -> i32 {
             return exit_code;
         }
     };
+    // 在获取跨进程写锁前读完正文，避免等待管道 EOF 时阻塞其他命令。
+    if let Commands::Report(
+        ReportCommands::HistoryCreate { body, .. } | ReportCommands::HistoryUpdate { body, .. },
+    ) = &mut cli.command
+    {
+        if let Err(error) = body.load() {
+            eprintln!("{}", error.to_json());
+            return 1;
+        }
+    }
     let domains = write_domains(&cli.command);
     let guard = if domains.is_empty() {
         Ok(None)
@@ -1081,6 +1116,9 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
             &["wiki", "ai"]
         }
         Commands::Wiki(WikiCommands::ConfigSet { .. } | WikiCommands::Delete { .. }) => &["wiki"],
+        Commands::Report(
+            ReportCommands::HistoryCreate { .. } | ReportCommands::HistoryUpdate { .. },
+        ) => &["report"],
         Commands::Report(
             ReportCommands::Generate { .. }
             | ReportCommands::HistoryDelete { .. }
@@ -1264,6 +1302,29 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
             enabled,
         }) => set_project_flag_impl(&project_directory, "wikiAutoUpdate", enabled, None),
         // ── 报告历史与调度 ───────────────────────────────────────────
+        Commands::Report(ReportCommands::HistoryCreate {
+            project_directories,
+            period_type,
+            date_from,
+            date_to,
+            language,
+            body,
+        }) => create_report_impl(
+            GenerateReportInput {
+                project_directories,
+                period_type,
+                date_from,
+                date_to,
+                language: Some(language),
+                author_mode: None,
+                authors: vec![],
+                split_by_author: false,
+            },
+            body.text()?,
+        ),
+        Commands::Report(ReportCommands::HistoryUpdate { id, body }) => {
+            update_report_impl(id, body.text()?)
+        }
         Commands::Report(ReportCommands::HistoryGet { id }) => get_report_impl(id, None),
         Commands::Report(ReportCommands::HistoryDelete { id }) => delete_report_impl(id, None),
         Commands::Report(ReportCommands::Schedules) => list_schedules_impl(None),
@@ -1378,7 +1439,10 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
         }) => set_hidden_impl(&project_directory, &kind, &target_key, hidden, None),
         // ── AI 配置 / 用量 / 提示词 ───────────────────────────────────
         Commands::Resource(command) => {
-            blocking_tool("读取 AI 资源失败", move || resource_tool::run(command)).await
+            blocking_tool("读取 AI 资源失败", move || {
+                resource_tool::run(command)
+            })
+            .await
         }
         Commands::Ai(AiCommands::ConfigGet) => ai_config_get_impl(None),
         Commands::Ai(AiCommands::ConfigSave { file }) => ai_config_save_impl(&file, None),

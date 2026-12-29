@@ -119,6 +119,8 @@ repomeow-cli workspace delete --id <工作空间id>
 
 ```powershell
 repomeow-cli report generate -p <项目目录1>,<项目目录2> --period-type daily|weekly [--date-from YYYY-MM-DD] [--date-to YYYY-MM-DD] [--author-mode all|me|custom [--author "姓名 <邮箱>"]... [--split-by-author]] [--language zh-CN|en-US]
+repomeow-cli report history-create -p <项目目录1>,<项目目录2> --period-type daily|weekly [--date-from YYYY-MM-DD] [--date-to YYYY-MM-DD] [--language zh-CN|en-US] (--content <正文> | --file <文件> | --stdin)
+repomeow-cli report history-update --id <报告id> (--content <正文> | --file <文件> | --stdin)
 repomeow-cli report history-get --id <报告id>
 repomeow-cli report history-delete --id <报告id>
 repomeow-cli report schedules
@@ -126,6 +128,10 @@ repomeow-cli report schedules-save --file <调度.json>
 repomeow-cli report system-schedules
 repomeow-cli report system-schedule-save --enabled true|false --interval-minutes 10
 ```
+
+`history-create` 将外部 Markdown 写入报告历史，返回 `historyId` 和 `rangeLabel`。项目须已登记且未归档，日报默认今天，周报默认截至今天的最近 7 天。每次新增一条，不调用 AI，不采集 Git 提交。`history-update` 按 ID 整体替换正文，保留原有项目、日期、作者和提交记录，返回 `historyId` 和 `updated`。
+
+正文必须非空，`--content`、`--file`、`--stdin` 三选一。文件和标准输入使用 UTF-8。长文本或敏感内容建议用管道，避免出现在命令行参数中。Windows PowerShell 5.1 通过管道传中文前可设置 `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`。
 
 其中 `system-schedules` / `system-schedule-save` 管理的是 Git 后台检查,不是报告调度。
 

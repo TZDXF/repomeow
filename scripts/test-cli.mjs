@@ -18,8 +18,8 @@ const result = await withTemp('repomeow-console-', async root => {
   const data = join(root, 'data');
   const env = { ...process.env, REPOMEOW_DATA_DIR: data };
   let calls = 0;
-  async function call(command, code = 0, selectedEnv = env, cwd) {
-    const p = await run(exe, command, { env: selectedEnv, cwd });
+  async function call(command, code = 0, selectedEnv = env, cwd, input) {
+    const p = await run(exe, command, { env: selectedEnv, cwd }, input);
     assert.equal(p.code, code, JSON.stringify({ command, ...p }));
     const stdout = strictUTF8(p.stdout);
     const stderr = strictUTF8(p.stderr);
@@ -112,12 +112,44 @@ const result = await withTemp('repomeow-console-', async root => {
   assert.notEqual(first.id, second.id);
   assert.equal((await call(['project', 'get', '-p', a], 0, relativeEnv, b)).id, first.id);
   assert.equal((await call(['project', 'get', '-p', '.'], 0, relativeEnv, b)).id, second.id);
+  const daily = await call(['report', 'history-create', '-p', a, '-p', b, '--period-type', 'daily',
+    '--date-from', '2026-03-02', '--date-to', '2026-03-02', '--content', '跨项目日报'], 0, relativeEnv);
+  assert.equal(daily.rangeLabel, '2026-03-02');
+  const detail = await call(['report', 'history-get', '--id', daily.historyId], 0, relativeEnv);
+  assert.deepEqual(detail.projectIds, [first.id, second.id]);
+  assert.equal(detail.periodType, 'daily');
+  assert.equal(detail.result, '跨项目日报');
   const project = join(root, '中文项目');
   mkdirSync(project);
   const added = await call(['project', 'add', '-p', project, '--name', '中文项目', '--description', '初始']);
   assert(JSON.stringify(added).includes('中文项目'));
   await call(['project', 'update', '-p', project, '--name', '更新名称', '--description', '更新']);
   assert(JSON.stringify(await call(['project', 'list'])).includes('更新名称'));
+  const create = ['report', 'history-create', '-p', project, '--period-type', 'weekly'];
+  await call(create, 2);
+  await call([...create, '--content', 'a', '--stdin'], 2);
+  await call([...create, '--content', 'a', '--date-from', '2026-02-30'], 1);
+  await call([...create, '--content', 'a', '--date-from', '2026-03-02', '--date-to', '2026-03-01'], 1);
+  const content = '# 周报\n\n- 完成测试  \n  详情\n';
+  const { historyId } = await call([...create, '--stdin'], 0, env, root, content);
+  const getReport = ['report', 'history-get', '--id', historyId];
+  const updateReport = ['report', 'history-update', '--id', historyId];
+  const reportSnapshot = await call(getReport);
+  assert.equal(reportSnapshot.result, content);
+  assert.deepEqual(reportSnapshot.projectIds, [added.id]);
+  assert.equal(reportSnapshot.periodType, 'weekly');
+  assert.deepEqual(reportSnapshot.commits, []);
+  await call([...updateReport, '--content', '   '], 1);
+  assert.deepEqual(await call(getReport), reportSnapshot);
+  const markdown = join(root, '周报.md');
+  writeFileSync(markdown, '\ufeff# 更新\r\n');
+  await call([...updateReport, '--file', markdown]);
+  assert.deepEqual(await call(getReport), { ...reportSnapshot, result: '# 更新\r\n' });
+  await call([...updateReport, '--content', '再次更新']);
+  assert.deepEqual(await call(getReport), { ...reportSnapshot, result: '再次更新' });
+  await call(['report', 'history-delete', '--id', historyId]);
+  assert.equal((await call([...updateReport, '--content', '已删除'], 1)).code, 'report_not_found');
+
   const tag = await call(['tag', 'create', '--name', '中文标签']);
   await call(['tag', 'update', '--id', tag.id, '--name', '中文标签', '--color', '#ff0000']);
   await call(['tag', 'set-project', '-p', project, '--tag-ids', tag.id]);
@@ -240,11 +272,11 @@ const result = await withTemp('repomeow-console-', async root => {
     }
   }
   const revisions = JSON.parse(strictUTF8(readFileSync(join(data, 'cli-revisions.json'))));
-  assert(['project', 'tag', 'file', 'wiki', 'ai', 'prompt'].every(domain => domain in revisions));
+  assert(['project', 'tag', 'file', 'wiki', 'ai', 'prompt', 'report'].every(domain => domain in revisions));
   await call(['tag', 'delete', '--id', tag.id]);
   await call(['project', 'delete', '-p', project]);
   assert.equal((await call(['project', 'list'])).projects.length, 0);
-  assert.equal(calls, process.platform === 'win32' ? 105 : 102);
+  assert.equal(calls, process.platform === 'win32' ? 121 : 118);
   return { passed: true, calls, exe, tag };
 });
 console.log(JSON.stringify(result));
