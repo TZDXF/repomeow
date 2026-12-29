@@ -7,17 +7,17 @@
 //! - 配置了 remote 后自动触发后台同步(全局串行),同步结果写回
 //!   `library.json.lastSync` 并经 `resource-library://sync-completed` 事件推送,
 //!   **本地保存不因网络失败整体报错**;
-//! - 互斥:进程内 `Mutex`(应用 single-instance 单进程),git 网络操作另经
+//! - 互斥:进程内 `Mutex` + `resource-op.lock` 跨进程文件锁,git 网络操作另经
 //!   异步 `SYNC_LOCK` 串行,避免并发 fetch/push 争抢 refs。
 
 mod errors;
 mod frontmatter;
 mod git;
-mod import;
+pub(crate) mod import;
 mod marketplace;
 mod marketplace_remote;
 mod models;
-mod ops;
+pub(crate) mod ops;
 mod scan;
 mod scan_agent;
 pub(super) mod store;
@@ -35,7 +35,7 @@ use std::sync::LazyLock;
 use tauri::{AppHandle, Emitter, State};
 
 use super::run::RegisteredRun;
-use crate::ai::prompts::{fixed_system_prompt, DEFAULT_SKILL_SCAN_PROMPT};
+use crate::ai::prompts::{DEFAULT_SKILL_SCAN_PROMPT, fixed_system_prompt};
 use crate::db::Db;
 use crate::error::{AppError, ErrorCode};
 
@@ -44,8 +44,8 @@ use models::{
     MarketplaceUpdateStatus, SkillFileContent, SkillScanReport, SkillTokenReport, SyncOutcome,
     SyncRecord,
 };
-use store::lock_op;
 pub(crate) use store::Library;
+use store::lock_op_for_library;
 
 /// 后台自动同步完成事件(负载为 SyncOutcome)
 pub const SYNC_EVENT: &str = "resource-library://sync-completed";
@@ -146,7 +146,7 @@ where
     let lib = Library::app(app)?;
     let lib_work = lib.clone();
     let result = blocking(move || {
-        let _guard = lock_op();
+        let _guard = lock_op_for_library(&lib_work)?;
         f(&lib_work)
     })
     .await?;
@@ -162,7 +162,7 @@ where
 {
     let lib = Library::app(app)?;
     blocking(move || {
-        let _guard = lock_op();
+        let _guard = lock_op_for_library(&lib)?;
         f(&lib)
     })
     .await
@@ -185,7 +185,7 @@ pub async fn rl_library_open_dir(app: AppHandle) -> RlResult<()> {
 #[tauri::command]
 pub fn rl_skill_list(app: AppHandle) -> RlResult<SkillLibrary> {
     let lib = Library::app(&app)?;
-    let _guard = lock_op();
+    let _guard = lock_op_for_library(&lib)?;
     ops::skill_list(&lib)
 }
 
@@ -293,13 +293,15 @@ pub async fn rl_skill_import_archive(app: AppHandle, path: String) -> RlResult<S
 
 #[tauri::command]
 pub async fn rl_skill_import_url(app: AppHandle, url: String) -> RlResult<SkillImportOutcome> {
-    mutate(&app, move |lib| import::skill_import_url(lib, &url)).await
+    // Git 克隆在跨进程写锁与进程锁之外完成,本地导入再进短临界区。
+    let prepared = blocking(move || import::prepare_skill_url_import(&url)).await?;
+    mutate(&app, move |lib| prepared.import(lib)).await
 }
 
 #[tauri::command]
 pub fn rl_skill_body_read(app: AppHandle, id: String) -> RlResult<SkillBody> {
     let lib = Library::app(&app)?;
-    let _guard = lock_op();
+    let _guard = lock_op_for_library(&lib)?;
     ops::body_read(&lib, &id)
 }
 
@@ -315,7 +317,7 @@ pub async fn rl_skill_body_write(app: AppHandle, id: String, content: String) ->
 pub async fn rl_skill_tokens(app: AppHandle, id: String) -> RlResult<SkillTokenReport> {
     let lib = Library::app(&app)?;
     blocking(move || {
-        let _guard = lock_op();
+        let _guard = lock_op_for_library(&lib)?;
         scan::token_report(&lib, &id)
     })
     .await
@@ -326,7 +328,7 @@ pub async fn rl_skill_tokens(app: AppHandle, id: String) -> RlResult<SkillTokenR
 pub async fn rl_skill_dir_path(app: AppHandle, id: String) -> RlResult<String> {
     let lib = Library::app(&app)?;
     blocking(move || {
-        let _guard = lock_op();
+        let _guard = lock_op_for_library(&lib)?;
         ops::skill_dir_path(&lib, &id).map(|p| crate::path_util::to_forward_slash(&p))
     })
     .await
@@ -341,7 +343,7 @@ pub async fn rl_skill_file_read(
 ) -> RlResult<SkillFileContent> {
     let lib = Library::app(&app)?;
     blocking(move || {
-        let _guard = lock_op();
+        let _guard = lock_op_for_library(&lib)?;
         scan::skill_file_read(&lib, &id, &path)
     })
     .await
@@ -391,7 +393,7 @@ pub async fn rl_skill_scan(
     let run = run_id.map(RegisteredRun::new);
     let id_for_scan = id.clone();
     let (input, static_findings) = blocking(move || {
-        let _guard = lock_op();
+        let _guard = lock_op_for_library(&lib)?;
         let input = scan::load_scan_input(&lib, &id_for_scan)?;
         let findings = scan::static_findings(&input.files);
         Ok((input, findings))
@@ -593,7 +595,7 @@ pub async fn rl_marketplace_list(
         } else {
             marketplace::browse(&mode)
         }?;
-        let _guard = lock_op();
+        let _guard = lock_op_for_library(&lib)?;
         let local = ops::skill_list(&lib)?;
         for item in &mut result.skills {
             item.installed_skill_id = local.skills.iter().find_map(|skill| {
@@ -635,7 +637,7 @@ pub async fn rl_marketplace_check_updates(
 ) -> RlResult<Vec<MarketplaceUpdateStatus>> {
     let lib = Library::app(&app)?;
     blocking(move || {
-        let _guard = lock_op();
+        let _guard = lock_op_for_library(&lib)?;
         ops::skill_check_marketplace_updates(&lib)
     })
     .await
@@ -670,7 +672,7 @@ pub async fn rl_marketplace_update_skill(app: AppHandle, id: String) -> RlResult
 #[tauri::command]
 pub fn rl_mcp_list(app: AppHandle) -> RlResult<Vec<McpServer>> {
     let lib = Library::app(&app)?;
-    let _guard = lock_op();
+    let _guard = lock_op_for_library(&lib)?;
     ops::mcp_list(&lib)
 }
 
@@ -711,7 +713,7 @@ pub async fn rl_remote_configure(
     let lib = Library::app(&app)?;
     let lib_work = lib.clone();
     let outcome = blocking(move || {
-        let _guard = lock_op();
+        let _guard = lock_op_for_library(&lib_work)?;
         git::remote_configure_impl(&lib_work, &url, branch)
     })
     .await?;
@@ -769,37 +771,76 @@ pub async fn cli_upsert_builtin_skills(
     app: &AppHandle,
     skills: crate::cli::skills::BuiltinSkillFiles,
 ) -> RlResult<(Vec<String>, Vec<String>)> {
-    mutate(app, move |lib| {
-        let mut installed = Vec::new();
-        let mut updated = Vec::new();
-        for (name, description, files) in skills {
-            let (body, extra_files) = files
-                .split_first()
-                .ok_or_else(|| RlError::coded(codes::SKILL_NAME_REQUIRED, name.clone()))?;
-            debug_assert_eq!(body.0, "SKILL.md");
-            let data = ops::skill_list(lib)?;
-            if let Some(existing) = data.skills.iter().find(|skill| skill.name == name) {
-                let directory = existing.directory.clone();
-                lib.remove_skill_dir(&directory)?;
-                lib.write_skill_files(&directory, &files)?;
-                let mut data: SkillLibrary = lib.read_plain_json(store::FILE_SKILLS)?;
-                if let Some(index) = data.skills.iter().position(|skill| skill.name == name) {
-                    data.skills[index].updated_at = crate::time_util::now_ts();
-                    lib.write_plain_json(store::FILE_SKILLS, &data)?;
-                }
-                git::auto_commit(lib, &format!("刷新内置技能:{name}"))?;
-                updated.push(name);
-            } else {
-                let skill =
-                    ops::skill_create(lib, &name, Some(description), vec![], Some(body.1.clone()))?;
-                if !extra_files.is_empty() {
-                    lib.write_skill_files(&skill.directory, extra_files)?;
-                    git::auto_commit(lib, &format!("补充技能文件:{name}"))?;
-                }
-                installed.push(name);
+    mutate(app, move |lib| upsert_builtin_skills_inner(lib, skills)).await
+}
+
+fn upsert_builtin_skills_inner(
+    lib: &Library,
+    skills: crate::cli::skills::BuiltinSkillFiles,
+) -> RlResult<(Vec<String>, Vec<String>)> {
+    let mut installed = Vec::new();
+    let mut updated = Vec::new();
+    for (name, description, files) in skills {
+        let (body, extra_files) = files
+            .split_first()
+            .ok_or_else(|| RlError::coded(codes::SKILL_NAME_REQUIRED, name.clone()))?;
+        debug_assert_eq!(body.0, "SKILL.md");
+        let data = ops::skill_list(lib)?;
+        if let Some(existing) = data.skills.iter().find(|skill| skill.name == name) {
+            let directory = existing.directory.clone();
+            lib.remove_skill_dir(&directory)?;
+            lib.write_skill_files(&directory, &files)?;
+            let mut data: SkillLibrary = lib.read_plain_json(store::FILE_SKILLS)?;
+            if let Some(index) = data.skills.iter().position(|skill| skill.name == name) {
+                data.skills[index].updated_at = crate::time_util::now_ts();
+                lib.write_plain_json(store::FILE_SKILLS, &data)?;
             }
+            git::auto_commit(lib, &format!("刷新内置技能:{name}"))?;
+            updated.push(name);
+        } else {
+            let skill =
+                ops::skill_create(lib, &name, Some(description), vec![], Some(body.1.clone()))?;
+            if !extra_files.is_empty() {
+                lib.write_skill_files(&skill.directory, extra_files)?;
+                git::auto_commit(lib, &format!("补充技能文件:{name}"))?;
+            }
+            installed.push(name);
         }
-        Ok((installed, updated))
+    }
+    Ok((installed, updated))
+}
+
+/// 无 AppHandle 的本地资源库写骨架:跨进程锁内做本地写与 git auto-commit,
+/// 释放锁后再按 GUI 语义尝试远端同步(网络失败不影响已完成的本地写入)。
+pub(crate) fn mutate_local<T, F>(data_root: &Path, f: F) -> RlResult<T>
+where
+    F: FnOnce(&Library) -> RlResult<T>,
+{
+    let lib = Library::from_data_dir(data_root);
+    let result = {
+        let _guard = lock_op_for_library(&lib)?;
+        f(&lib)?
+    };
+    auto_sync_local(&lib);
+    Ok(result)
+}
+
+fn auto_sync_local(lib: &Library) {
+    if git::remote_get(lib).ok().flatten().is_none() {
+        return;
+    }
+    let _guard = SYNC_LOCK.blocking_lock();
+    let outcome = git::sync_once_impl(lib);
+    if let Err(error) = lib.record_sync(&to_record(&outcome)) {
+        eprintln!("[resource-library] CLI 记录同步结果失败: {error}");
+    }
+}
+
+pub(crate) fn cli_upsert_builtin_skills_local(
+    data_root: &Path,
+    skills: crate::cli::skills::BuiltinSkillFiles,
+) -> RlResult<(Vec<String>, Vec<String>)> {
+    mutate_local(data_root, move |lib| {
+        upsert_builtin_skills_inner(lib, skills)
     })
-    .await
 }

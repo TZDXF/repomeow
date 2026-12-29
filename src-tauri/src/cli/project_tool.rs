@@ -99,10 +99,77 @@ pub(super) fn list_reports_impl(
         Some(directory) => Some(require_project_id(&conn, directory)?),
         None => None,
     };
-    let limit = Some(input.limit.unwrap_or(10).clamp(1, 50) as usize);
+    let limit = Some(input.limit.unwrap_or(10).clamp(1, 200) as usize);
     let items = list_report_history_impl(&conn, limit, Some(0), project_id)
         .map_err(|error| ToolFailure::from_app("查询报告历史失败", error))?;
     Ok(json!({ "reports": items }))
+}
+
+pub(super) fn list_reports_page_impl(
+    input: ListReportsInput,
+    offset: u32,
+    data_root: Option<&Path>,
+) -> Result<Value, ToolFailure> {
+    if offset == 0 {
+        return list_reports_impl(input, data_root);
+    }
+    let root = data_root_or_default(data_root)?;
+    let db = open_db(&root)?;
+    let conn = db.0.lock().unwrap();
+    let project_id = match &input.project_directory {
+        Some(directory) => Some(require_project_id(&conn, directory)?),
+        None => None,
+    };
+    let limit = Some(input.limit.unwrap_or(10).clamp(1, 200) as usize);
+    let items = list_report_history_impl(&conn, limit, Some(offset as usize), project_id)
+        .map_err(|error| ToolFailure::from_app("查询报告历史失败", error))?;
+    Ok(json!({ "reports": items }))
+}
+
+/// 只读扫描项目资产(npm / compose / java),不执行任何脚本或构建命令。
+pub(super) async fn list_project_assets_impl(
+    project_directory: &str,
+    kinds: Option<Vec<String>>,
+) -> Result<Value, ToolFailure> {
+    let path = clean_str(project_directory);
+    if path.is_empty() || !Path::new(&path).is_dir() {
+        return Err(ToolFailure::new("invalid_path", "项目目录不存在或不是目录").with_detail(path));
+    }
+    let selected: Vec<String> = match kinds {
+        None => vec!["npm".into(), "compose".into(), "java".into()],
+        Some(raw) if raw.is_empty() => vec!["npm".into(), "compose".into(), "java".into()],
+        Some(raw) => {
+            let mut out: Vec<String> = Vec::new();
+            for item in raw {
+                let k = item.trim().to_ascii_lowercase();
+                if !matches!(k.as_str(), "npm" | "compose" | "java") {
+                    return Err(ToolFailure::new(
+                        "invalid_arguments",
+                        format!("--kind 仅支持 npm、compose、java,收到: {item}"),
+                    ));
+                }
+                if !out.contains(&k) {
+                    out.push(k);
+                }
+            }
+            out
+        }
+    };
+    let assets = crate::commands::scan::scan_project_assets(path.clone())
+        .await
+        .map_err(|error| ToolFailure::from_app("扫描项目资产失败", error))?;
+    let has = |k: &str| selected.iter().any(|s| s == k);
+    let mut out = json!({ "projectPath": path, "kinds": selected });
+    if has("npm") {
+        out["npm"] = json!(assets.package_scripts);
+    }
+    if has("compose") {
+        out["compose"] = json!(assets.compose_files);
+    }
+    if has("java") {
+        out["java"] = json!(assets.java_builds);
+    }
+    Ok(out)
 }
 
 pub(super) fn list_custom_commands_impl(

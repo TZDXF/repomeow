@@ -8,10 +8,13 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        static NEXT_FIXTURE: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
         let base = std::env::temp_dir().join(format!(
-            "repomeow-deploy-{}-{}",
+            "repomeow-deploy-{}-{}-{}",
             std::process::id(),
-            crate::time_util::now_ts_nanos()
+            crate::time_util::now_ts_nanos(),
+            NEXT_FIXTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let root = base.join("project");
         fs::create_dir_all(&root).unwrap();
@@ -266,7 +269,11 @@ fn all_agent_targets_roundtrip_and_preserve_unrelated_mcp_entries() {
             let text = fs::read_to_string(f.root.join(target.path)).unwrap();
             assert_eq!(
                 serde_json::from_str::<Value>(&text).unwrap()["keep"]["value"],
-                42
+                42,
+                "agent={} target.path={} entry.path={} text={text}",
+                agent.id,
+                target.path,
+                mcp_target(agent.id).map(|t| t.path).unwrap_or("?"),
             );
         }
     }

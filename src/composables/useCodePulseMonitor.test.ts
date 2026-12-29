@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import type { CodePulseSnapshot } from "@/types";
-import { useCodePulseMonitor, type CodePulseMonitorDeps } from "./useCodePulseMonitor";
+import {
+  useCodePulseMonitor,
+  type CodePulseMonitorDeps,
+  type CodePulseMonitorStateEvent,
+} from "./useCodePulseMonitor";
 
 vi.mock("@/lib/tauri", () => ({ cmd: vi.fn(), onListen: vi.fn() }));
 vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: vi.fn() }));
@@ -36,18 +40,26 @@ function makeSnapshot(projectId: number, netLines = 0, updatedAtMs = 1): CodePul
 function fakeBackend(initialSnapshots: Record<number, CodePulseSnapshot> = {}) {
   const subscribers = new Map<number, Set<string>>();
   const snapshotHandlers = new Set<(payload: CodePulseSnapshot) => void>();
-  const stateHandlers = new Set<(payload: { projectId: number; active: boolean }) => void>();
+  const stateHandlers = new Set<(payload: CodePulseMonitorStateEvent) => void>();
   const openHandlers = new Set<(payload: { projectId?: number } | undefined) => void>();
   const focusHandlers = new Set<(focused: boolean) => void>();
   const unsubscribeCalls: { projectId: number; subscriber: string }[] = [];
   const lastSnapshots = new Map<number, CodePulseSnapshot>();
+  let seqCounter = 0;
 
   const isActive = (projectId: number) => (subscribers.get(projectId)?.size ?? 0) > 0;
 
-  const broadcastState = (projectId: number, active: boolean) => {
-    for (const handler of [...stateHandlers]) {
-      handler({ projectId, active });
+  const emitMonitorState = (payload: CodePulseMonitorStateEvent) => {
+    if (typeof payload.seq === "number") {
+      seqCounter = Math.max(seqCounter, payload.seq);
     }
+    for (const handler of [...stateHandlers]) {
+      handler(payload);
+    }
+  };
+
+  const broadcastState = (projectId: number, active: boolean) => {
+    emitMonitorState({ projectId, active, seq: ++seqCounter });
   };
 
   const emitToAll = (payload: CodePulseSnapshot) => {
@@ -87,6 +99,7 @@ function fakeBackend(initialSnapshots: Record<number, CodePulseSnapshot> = {}) {
         snapshot: active
           ? (lastSnapshots.get(projectId) ?? initialSnapshots[projectId] ?? makeSnapshot(projectId))
           : null,
+        seq: seqCounter,
       };
     }),
     stopGlobal: vi.fn(async (projectId) => {
@@ -125,6 +138,8 @@ function fakeBackend(initialSnapshots: Record<number, CodePulseSnapshot> = {}) {
     subscribers,
     unsubscribeCalls,
     emitToAll,
+    emitMonitorState,
+    nextSeq: () => ++seqCounter,
     fireOpenRequest: (projectId?: number) => {
       for (const handler of openHandlers) {
         handler({ projectId });
@@ -360,6 +375,101 @@ describe("useCodePulseMonitor", () => {
     compact.dispose();
     await flush();
     expect(backend.subscribers.get(11)?.size ?? 0).toBe(0);
+  });
+
+  it("乱序事件过滤：先收 seq=12 active=true 再收迟到 seq=10 active=false 时保持开启且不触发退订", async () => {
+    const backend = fakeBackend({ 31: makeSnapshot(31, 0, 100) });
+    const monitor = useCodePulseMonitor({
+      projectId: () => 31,
+      standalone: () => true,
+      subscriberId: "code-pulse-31:race-filter",
+      deps: backend.deps,
+    });
+
+    monitor.start();
+    await flush();
+    expect(monitor.enabled.value).toBe(true);
+    expect(backend.subscribers.get(31)).toEqual(new Set(["code-pulse-31:race-filter"]));
+
+    // 模拟线程 A 分配旧 seq=10（active=false 停止）但延迟投递，线程 B 新会话 seq=12 先到达。
+    const baselineSeq = backend.nextSeq();
+    backend.emitMonitorState({ projectId: 31, active: true, seq: baselineSeq + 2 });
+    expect(monitor.enabled.value).toBe(true);
+
+    backend.emitMonitorState({ projectId: 31, active: false, seq: baselineSeq });
+    backend.emitMonitorState({ projectId: 31, active: false, seq: baselineSeq + 2 });
+    await flush();
+
+    expect(monitor.enabled.value).toBe(true);
+    expect(vi.mocked(backend.deps.unsubscribe).mock.calls).toHaveLength(0);
+    expect(backend.subscribers.get(31)).toEqual(new Set(["code-pulse-31:race-filter"]));
+
+    // localSubWant 未被旧 false 清掉：迟到的被动 false 不会把本实例从订阅循环踢掉；dispose 才退订。
+    monitor.dispose();
+    await flush();
+    expect(vi.mocked(backend.deps.unsubscribe).mock.calls).toEqual([
+      [31, "code-pulse-31:race-filter"],
+    ]);
+  });
+
+  it("queryState 同步 seq 基线：基线前滞后事件丢弃、基线后事件应用、迟到的旧 query 响应不回退", async () => {
+    const queryGate = deferred<{ active: boolean; snapshot: null; seq: number }>();
+    let stateHandler: ((payload: CodePulseMonitorStateEvent) => void) | undefined;
+    const unsubscribe = vi.fn(async () => {});
+    let queryCount = 0;
+    const monitor = useCodePulseMonitor({
+      projectId: () => 32,
+      standalone: () => false,
+      subscriberId: "main:card-seq-baseline",
+      deps: {
+        subscribe: async (_projectId, _subscriber) => makeSnapshot(32, 1, 10),
+        unsubscribe,
+        queryState: async () => {
+          queryCount++;
+          return queryCount === 1
+            ? queryGate.promise
+            : { active: true, snapshot: makeSnapshot(32), seq: 12 };
+        },
+        stopGlobal: async () => {},
+        listenMonitorState: async (handler) => {
+          stateHandler = handler;
+          return () => {};
+        },
+        listenSnapshot: async () => () => {},
+        listenOpenRequest: async () => () => {},
+        listenNativeFocus: async () => () => {},
+        addDomFocusListener: () => () => {},
+      },
+    });
+
+    monitor.start();
+    // query 在途（快照 seq=10），期间收到 seq=11 active=true 并应用
+    stateHandler?.({ projectId: 32, active: true, seq: 11 });
+    expect(monitor.enabled.value).toBe(true);
+
+    // 迟到的 query 响应 seq=10 早于已应用的 seq=11，不得回退 enabled 或覆盖基线
+    queryGate.resolve({ active: false, snapshot: null, seq: 10 });
+    await flush();
+    expect(monitor.enabled.value).toBe(true);
+
+    // seq=10 active=false 及 seq=11 重复事件都被忽略；seq=13 active=false 才正常停止
+    stateHandler?.({ projectId: 32, active: false, seq: 10 });
+    stateHandler?.({ projectId: 32, active: false, seq: 11 });
+    await flush();
+    expect(monitor.enabled.value).toBe(true);
+    expect(vi.mocked(unsubscribe).mock.calls).toHaveLength(0);
+
+    stateHandler?.({ projectId: 32, active: false, seq: 13 });
+    await flush();
+    expect(monitor.enabled.value).toBe(false);
+
+    // 无 seq 的旧事件走兼容路径：仍正常应用，且不污染已有的 seq 基线
+    stateHandler?.({ projectId: 32, active: true });
+    expect(monitor.enabled.value).toBe(true);
+    stateHandler?.({ projectId: 32, active: false, seq: 12 });
+    expect(monitor.enabled.value).toBe(true);
+
+    monitor.dispose();
   });
 
   it("订阅请求尚未返回时组件卸载：迟到的响应立即退订且不更新界面", async () => {

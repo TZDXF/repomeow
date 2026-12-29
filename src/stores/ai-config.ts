@@ -27,8 +27,17 @@ export interface ResolvedAiModel {
  */
 export const useAiConfigStore = defineStore("ai-config", () => {
   const config = ref<AiConfigFile | null>(null),
-    loaded = ref(false);
+    loaded = ref(false),
+    /** 当前内存副本对应的 ai-config.json 规范化 hash(乐观并发保存用) */
+    configHash = ref<string | null>(null);
   let loadSequence = 0;
+
+  function applySnapshot(fresh: AiConfigFile & { configHash?: string }): AiConfigFile {
+    const { configHash: hash, ...rest } = fresh;
+    config.value = rest as AiConfigFile;
+    configHash.value = typeof hash === "string" ? hash : null;
+    return config.value;
+  }
 
   /** 读取配置(已加载时复用内存副本;force 重新拉取) */
   async function ensureLoaded(force = false): Promise<AiConfigFile> {
@@ -44,19 +53,18 @@ export const useAiConfigStore = defineStore("ai-config", () => {
     const sequence = ++loadSequence,
       fresh = await getAiConfig();
     if (sequence !== loadSequence) {
-      return config.value ?? fresh;
+      return config.value ?? applySnapshot(fresh);
     }
-    config.value = fresh;
-    loaded.value = true;
-    return config.value;
+    return applySnapshot(fresh);
   }
 
   async function save(next: AiConfigFile): Promise<void> {
     try {
-      await saveAiConfig(next);
+      // 带 expectedHash 条件写:若 CLI/其他进程已改过配置,后端报 ai_config_conflict 不覆盖
+      configHash.value = await saveAiConfig(next, configHash.value);
       config.value = next;
     } catch (error) {
-      // 落盘失败:回读后端真实状态,避免内存副本与文件漂移
+      // 落盘失败(含冲突):回读后端真实状态与最新 hash,避免内存副本与文件漂移
       await reload().catch(() => {});
       throw error;
     }

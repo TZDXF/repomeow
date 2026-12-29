@@ -19,11 +19,12 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tauri::AppHandle;
 
 use crate::agent::llm::types::{
-    API_OPENAI_COMPLETIONS, InputKind, Model, ModelCost, ModelCostRates, ModelThinkingLevel,
-    OpenAICompletionsCompat, is_supported_api,
+    is_supported_api, InputKind, Model, ModelCost, ModelCostRates, ModelThinkingLevel,
+    OpenAICompletionsCompat, API_OPENAI_COMPLETIONS,
 };
 use crate::app_data_dir;
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -162,11 +163,6 @@ pub fn load_ai_config_file(app: &AppHandle) -> AiConfigFile {
     }
 }
 
-pub fn save_ai_config_file(app: &AppHandle, config: &AiConfigFile) -> AppResult<()> {
-    let dir = app_data_dir(app)?;
-    save_ai_config_file_at(&dir, config)
-}
-
 /// 读取配置;缺失或损坏时播种(含旧 settings.json 键迁移)并尽力落盘。
 pub fn load_ai_config_file_at(data_dir: &Path) -> AiConfigFile {
     // Seeding is also a write: do not let a concurrent first read replace a
@@ -174,6 +170,10 @@ pub fn load_ai_config_file_at(data_dir: &Path) -> AiConfigFile {
     let Ok(_guard) = crate::data_sync::lock_file(&data_dir.join("ai-config.lock")) else {
         return AiConfigFile::default();
     };
+    load_ai_config_file_unlocked(data_dir)
+}
+
+fn load_ai_config_file_unlocked(data_dir: &Path) -> AiConfigFile {
     let path = data_dir.join(AI_CONFIG_FILE_NAME);
     let loaded = match fs::read_to_string(&path) {
         Ok(raw) => match serde_json::from_str::<AiConfigFile>(&raw) {
@@ -192,9 +192,115 @@ pub fn load_ai_config_file_at(data_dir: &Path) -> AiConfigFile {
     loaded
 }
 
+#[cfg(test)]
 pub fn save_ai_config_file_at(data_dir: &Path, config: &AiConfigFile) -> AppResult<()> {
+    save_ai_config_file_checked_at(data_dir, config, None).map(|_| ())
+}
+
+/// 规范化配置的确定性 SHA-256(格式 `sha256:<hex>`):序列化前递归排序对象 key,
+/// 不受 HashMap 迭代顺序或文件排版影响,跨进程 round-trip 稳定。
+pub fn ai_config_hash(config: &AiConfigFile) -> String {
+    let mut normalized = config.clone();
+    normalize(&mut normalized);
+    let value = serde_json::to_value(&normalized).unwrap_or(Value::Null);
+    let mut bytes = Vec::new();
+    write_canonical_json(&value, &mut bytes);
+    let digest = Sha256::digest(&bytes);
+    format!("sha256:{}", hex_lower(&digest))
+}
+
+fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn write_canonical_json(value: &Value, out: &mut Vec<u8>) {
+    match value {
+        Value::Object(map) => {
+            out.push(b'{');
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            for (index, key) in keys.into_iter().enumerate() {
+                if index > 0 {
+                    out.push(b',');
+                }
+                if let Ok(key_json) = serde_json::to_vec(key) {
+                    out.extend_from_slice(&key_json);
+                }
+                out.push(b':');
+                write_canonical_json(&map[key.as_str()], out);
+            }
+            out.push(b'}');
+        }
+        Value::Array(items) => {
+            out.push(b'[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(b',');
+                }
+                write_canonical_json(item, out);
+            }
+            out.push(b']');
+        }
+        other => {
+            if let Ok(raw) = serde_json::to_vec(other) {
+                out.extend_from_slice(&raw);
+            }
+        }
+    }
+}
+
+fn hash_hex_part(hash: &str) -> String {
+    let trimmed = hash.trim();
+    let bare = trimmed
+        .strip_prefix("sha256:")
+        .or_else(|| trimmed.strip_prefix("SHA256:"))
+        .unwrap_or(trimmed);
+    bare.to_ascii_lowercase()
+}
+
+/// 读取配置及对应的规范化 hash(同一 `ai-config.lock` 临界区)。
+pub fn load_ai_config_file_with_hash_at(data_dir: &Path) -> AppResult<(AiConfigFile, String)> {
     let _guard = crate::data_sync::lock_file(&data_dir.join("ai-config.lock"))?;
-    save_ai_config_file_unlocked(data_dir, config)
+    let config = load_ai_config_file_unlocked(data_dir);
+    let hash = ai_config_hash(&config);
+    Ok((config, hash))
+}
+
+/// 乐观并发条件写:在持有排他 `ai-config.lock` 的同一临界区内比较当前 hash 与
+/// `expected_hash`,不一致返回 `ai_config_conflict` 且绝不覆盖;匹配或 None 时原子写回。
+pub fn save_ai_config_file_checked_at(
+    data_dir: &Path,
+    config: &AiConfigFile,
+    expected_hash: Option<&str>,
+) -> AppResult<String> {
+    let _guard = crate::data_sync::lock_file(&data_dir.join("ai-config.lock"))?;
+    if let Some(expected) = expected_hash.filter(|value| !value.trim().is_empty()) {
+        let current = load_ai_config_file_unlocked(data_dir);
+        let current_hash = ai_config_hash(&current);
+        if hash_hex_part(&current_hash) != hash_hex_part(expected) {
+            return Err(AppError::coded(ErrorCode::AiConfigConflict, current_hash));
+        }
+    }
+    save_ai_config_file_unlocked(data_dir, config)?;
+    Ok(ai_config_hash(config))
+}
+
+/// 在 `ai-config.lock` 排他短锁内执行「读最新配置 → 修改 → 原子写回」,其余字段保留。
+pub fn update_ai_config_locked<T>(
+    data_dir: &Path,
+    mutate: impl FnOnce(&mut AiConfigFile) -> AppResult<T>,
+) -> AppResult<(T, String)> {
+    let _guard = crate::data_sync::lock_file(&data_dir.join("ai-config.lock"))?;
+    let mut config = load_ai_config_file_unlocked(data_dir);
+    let result = mutate(&mut config)?;
+    save_ai_config_file_unlocked(data_dir, &config)?;
+    Ok((result, ai_config_hash(&config)))
 }
 
 fn save_ai_config_file_unlocked(data_dir: &Path, config: &AiConfigFile) -> AppResult<()> {
@@ -702,17 +808,13 @@ mod tests {
         let fallback = legacy_ai_config_for_provider(&config, "openai");
         assert_eq!(fallback.ai_model, "gpt-5.3-chat-latest");
         assert_eq!(fallback.ai_base_url, "https://api.openai.com/v1");
-        assert!(
-            legacy_ai_config_for_provider(&config, "missing")
-                .ai_model
-                .is_empty()
-        );
+        assert!(legacy_ai_config_for_provider(&config, "missing")
+            .ai_model
+            .is_empty());
         config.providers.get_mut("openai").unwrap().models.clear();
-        assert!(
-            legacy_ai_config_for_provider(&config, "openai")
-                .ai_model
-                .is_empty()
-        );
+        assert!(legacy_ai_config_for_provider(&config, "openai")
+            .ai_model
+            .is_empty());
     }
 
     #[test]
@@ -796,20 +898,16 @@ mod tests {
         config.default_model = None;
         config.providers.get_mut("anthropic").unwrap().base_url =
             "https://api.anthropic.com".into();
-        assert!(
-            save_ai_config_file_at(&dir, &config)
-                .unwrap_err()
-                .is_code(ErrorCode::AiBaseUrlVersionRequired)
-        );
+        assert!(save_ai_config_file_at(&dir, &config)
+            .unwrap_err()
+            .is_code(ErrorCode::AiBaseUrlVersionRequired));
         config.providers.get_mut("anthropic").unwrap().base_url =
             "https://api.anthropic.com/v1".into();
         config.providers.get_mut("anthropic").unwrap().models[0].base_url =
             Some("https://proxy.example.com".into());
-        assert!(
-            save_ai_config_file_at(&dir, &config)
-                .unwrap_err()
-                .is_code(ErrorCode::AiBaseUrlVersionRequired)
-        );
+        assert!(save_ai_config_file_at(&dir, &config)
+            .unwrap_err()
+            .is_code(ErrorCode::AiBaseUrlVersionRequired));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -876,16 +974,109 @@ mod tests {
             assert_eq!(prefs.thinking, "high");
             assert_eq!(prefs.provider_id.as_deref(), Some("provider"));
             assert_eq!(prefs.model_id.as_deref(), Some("model"));
-            assert!(
-                serde_json::to_value(&prefs)
-                    .unwrap()
-                    .get("permission")
-                    .is_none()
-            );
+            assert!(serde_json::to_value(&prefs)
+                .unwrap()
+                .get("permission")
+                .is_none());
         }
         assert_eq!(
             serde_json::from_str::<ChatPrefs>("{}").unwrap(),
             ChatPrefs::default()
         );
+    }
+
+    #[test]
+    fn config_hash_is_canonical_and_cas_conflict_preserves_file() {
+        let dir = temp_dir("cas-conflict");
+        let mut base = builtin_config();
+        base.default_model = None;
+        save_ai_config_file_at(&dir, &base).unwrap();
+        let (_, hash1) = load_ai_config_file_with_hash_at(&dir).unwrap();
+        assert!(hash1.starts_with("sha256:") && hash1.len() == 7 + 64);
+
+        // headers HashMap 插入顺序不同 -> 规范化 hash 一致
+        let mut reordered = base.clone();
+        let mut h1 = HashMap::new();
+        h1.insert("X-B".to_string(), "2".to_string());
+        h1.insert("X-A".to_string(), "1".to_string());
+        reordered.providers.get_mut("deepseek").unwrap().headers = Some(h1);
+        let mut reordered_2 = reordered.clone();
+        let mut h2 = HashMap::new();
+        h2.insert("X-A".to_string(), "1".to_string());
+        h2.insert("X-B".to_string(), "2".to_string());
+        reordered_2.providers.get_mut("deepseek").unwrap().headers = Some(h2);
+        assert_eq!(ai_config_hash(&reordered), ai_config_hash(&reordered_2));
+
+        // 外部先写入一个 provider,再用旧 hash 保存应返回 AiConfigConflict 且不覆盖
+        let (mut latest, _) = load_ai_config_file_with_hash_at(&dir).unwrap();
+        latest.providers.insert(
+            "external-p".into(),
+            AiProvider {
+                name: "ext".into(),
+                base_url: "https://example.com/v1".into(),
+                api_key: "k".into(),
+                api: API_OPENAI_COMPLETIONS.into(),
+                headers: None,
+                models: vec![],
+            },
+        );
+        save_ai_config_file_at(&dir, &latest).unwrap();
+        let before = fs::read(dir.join(AI_CONFIG_FILE_NAME)).unwrap();
+
+        let err = save_ai_config_file_checked_at(&dir, &base, Some(&hash1)).unwrap_err();
+        assert!(err.is_code(ErrorCode::AiConfigConflict), "{err}");
+        assert_eq!(fs::read(dir.join(AI_CONFIG_FILE_NAME)).unwrap(), before);
+
+        // 传最新 hash(不带 sha256: 前缀也可比较)保存成功
+        let (_, hash2) = load_ai_config_file_with_hash_at(&dir).unwrap();
+        let bare = hash2.strip_prefix("sha256:").unwrap().to_string();
+        save_ai_config_file_checked_at(&dir, &base, Some(&bare)).unwrap();
+        assert!(fs::read_to_string(dir.join(AI_CONFIG_FILE_NAME))
+            .unwrap()
+            .contains("\"deepseek\""));
+        assert!(!load_ai_config_file_at(&dir)
+            .providers
+            .contains_key("external-p"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_ai_config_locked_merges_single_provider_only() {
+        let dir = temp_dir("locked-merge");
+        let mut initial = builtin_config();
+        initial.default_model = None;
+        save_ai_config_file_at(&dir, &initial).unwrap();
+
+        let mut extra = AiProvider {
+            name: "Extra".into(),
+            base_url: "https://extra.example.com/v1".into(),
+            api_key: "k1".into(),
+            api: API_OPENAI_COMPLETIONS.into(),
+            headers: None,
+            models: vec![],
+        };
+        update_ai_config_locked(&dir, |config| {
+            config.providers.insert("extra".into(), extra.clone());
+            Ok(())
+        })
+        .unwrap();
+        assert!(load_ai_config_file_at(&dir)
+            .providers
+            .contains_key("deepseek"));
+        assert!(load_ai_config_file_at(&dir).providers.contains_key("extra"));
+
+        // 模拟并发另一个写者插入其它 provider 后再改 extra,不丢其它 provider
+        extra.api_key = "k2".into();
+        update_ai_config_locked(&dir, |config| {
+            config.providers.insert("extra".into(), extra.clone());
+            config.providers.remove("deepseek");
+            Ok(())
+        })
+        .unwrap();
+        let after = load_ai_config_file_at(&dir);
+        assert_eq!(after.providers["extra"].api_key, "k2");
+        assert!(!after.providers.contains_key("deepseek"));
+        assert!(after.providers.contains_key("openai"));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

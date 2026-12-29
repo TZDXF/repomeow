@@ -1,4 +1,5 @@
 use std::env;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -14,15 +15,26 @@ pub(super) const DATA_DIR_ENV: &str = "REPOMEOW_DATA_DIR";
 pub(super) const WIKI_DIR_NAME: &str = "wiki";
 pub(super) const WIKI_META_FILE: &str = "meta.json";
 
+/// 报告正文 stdin 上限(8 MiB)。
+pub(crate) const REPORT_STDIN_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// 通知凭据 JSON stdin 上限(64 KiB)。
+pub(crate) const NOTIFY_STDIN_MAX_BYTES: usize = 64 * 1024;
+/// 普通 token stdin 上限(16 KiB)。
+#[allow(dead_code)] // 预留给后续 token/chat 类 stdin 命令统一引用。
+pub(crate) const TOKEN_STDIN_MAX_BYTES: usize = 16 * 1024;
+/// 文件写入 stdin 上限(512 KiB,与 files::save_text_file 上限一致)。
+#[allow(dead_code)] // 预留给后续 file save --stdin 命令引用。
+pub(crate) const FILE_STDIN_MAX_BYTES: usize = 512 * 1024;
+
 #[derive(Debug)]
-pub(super) struct ToolFailure {
-    pub(super) code: String,
-    pub(super) message: String,
-    pub(super) detail: Option<String>,
+pub(crate) struct ToolFailure {
+    pub(crate) code: String,
+    pub(crate) message: String,
+    pub(crate) detail: Option<String>,
 }
 
 impl ToolFailure {
-    pub(super) fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),
             message: message.into(),
@@ -30,12 +42,12 @@ impl ToolFailure {
         }
     }
 
-    pub(super) fn with_detail(mut self, detail: impl Into<String>) -> Self {
+    pub(crate) fn with_detail(mut self, detail: impl Into<String>) -> Self {
         self.detail = Some(detail.into());
         self
     }
 
-    pub(super) fn from_app(message: impl Into<String>, error: AppError) -> Self {
+    pub(crate) fn from_app(message: impl Into<String>, error: AppError) -> Self {
         Self {
             code: error.code().to_string(),
             message: message.into(),
@@ -44,7 +56,7 @@ impl ToolFailure {
     }
 
     /// 序列化为 CLI stderr 输出的错误 JSON。
-    pub(super) fn to_json(&self) -> serde_json::Value {
+    pub(crate) fn to_json(&self) -> serde_json::Value {
         json!({
             "code": self.code,
             "message": self.message,
@@ -63,6 +75,34 @@ pub(super) fn repomeow_data_root() -> Result<PathBuf, ToolFailure> {
 }
 
 // ── 共享辅助 ──────────────────────────────────────────────────────────
+
+/// 在拿任何跨进程写锁之前从 stdin 最多读取 `max_bytes` 字节。
+/// 超限、非 UTF-8 或读取失败均返回 `invalid_arguments`(CLI 退出码 2);成功结果去除 UTF-8 BOM。
+pub(crate) fn read_stdin_limited(max_bytes: usize) -> Result<String, ToolFailure> {
+    read_stdin_from(std::io::stdin().lock(), max_bytes)
+}
+
+fn read_stdin_from(mut reader: impl Read, max_bytes: usize) -> Result<String, ToolFailure> {
+    let mut buf = Vec::new();
+    reader
+        .by_ref()
+        .take(max_bytes.saturating_add(1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|error| {
+            ToolFailure::new("invalid_arguments", "读取标准输入失败").with_detail(error.to_string())
+        })?;
+    if buf.len() > max_bytes {
+        return Err(ToolFailure::new(
+            "invalid_arguments",
+            format!("标准输入超过 {max_bytes} 字节上限"),
+        ));
+    }
+    let text = String::from_utf8(buf).map_err(|error| {
+        ToolFailure::new("invalid_arguments", "标准输入必须是合法 UTF-8")
+            .with_detail(error.to_string())
+    })?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+}
 
 /// 按 UTF-8 边界截断;返回 (文本, 是否截断)。
 pub(super) fn truncate_text(text: &str, max_bytes: usize) -> (String, bool) {
@@ -144,4 +184,42 @@ pub(super) fn home_dir() -> Option<PathBuf> {
 #[cfg(not(windows))]
 pub(super) fn home_dir() -> Option<PathBuf> {
     env::var_os("HOME").map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stdin_limit_accepts_exact_boundary_and_rejects_one_more_byte() {
+        let exact = "猫".repeat(2); // 6 bytes
+        assert_eq!(read_stdin_from(exact.as_bytes(), 6).unwrap(), exact);
+        let error = read_stdin_from(exact.as_bytes(), 5).unwrap_err();
+        assert_eq!(error.code, "invalid_arguments");
+        assert!(error.message.contains('5'));
+    }
+
+    #[test]
+    fn stdin_limit_strips_utf8_bom_and_rejects_invalid_utf8() {
+        assert_eq!(
+            read_stdin_from(&b"\xef\xbb\xbfhello"[..], 32).unwrap(),
+            "hello"
+        );
+        assert_eq!(read_stdin_from(&b""[..], 0).unwrap(), "");
+        let error = read_stdin_from(&[0xc3, 0x28][..], 16).unwrap_err();
+        assert_eq!(error.code, "invalid_arguments");
+    }
+
+    struct FailingReader;
+    impl Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("broken pipe"))
+        }
+    }
+
+    #[test]
+    fn stdin_limit_maps_reader_failure_to_invalid_arguments() {
+        let error = read_stdin_from(FailingReader, 16).unwrap_err();
+        assert_eq!(error.code, "invalid_arguments");
+    }
 }

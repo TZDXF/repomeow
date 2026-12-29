@@ -150,13 +150,21 @@ pub(super) fn tree_hash(tree: &SkillTree) -> String {
     hash(&bytes)
 }
 
+fn unique_suffix() -> String {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // 部分平台时钟粒度较粗（毫秒级），纯时间戳在并行写入/建目录时会撞名。
+    format!(
+        "{}-{}-{}",
+        crate::time_util::now_ts_nanos(),
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    )
+}
+
 pub(in crate::commands::ai) fn atomic_write(path: &Path, bytes: &[u8]) -> RlResult<()> {
     let parent = path.parent().ok_or_else(|| problem("missing parent"))?;
     fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!(
-        ".repomeow-{}.tmp",
-        crate::time_util::now_ts_nanos()
-    ));
+    let tmp = parent.join(format!(".repomeow-{}.tmp", unique_suffix()));
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -179,7 +187,7 @@ pub(super) fn replace_tree(root: &Path, relative: &str, tree: Option<&SkillTree>
     let target = safe_path(root, relative)?;
     let parent = target.parent().ok_or_else(|| problem(relative))?;
     fs::create_dir_all(parent)?;
-    let nonce = crate::time_util::now_ts_nanos();
+    let nonce = unique_suffix();
     let stage = parent.join(format!(".repomeow-stage-{nonce}"));
     let backup = parent.join(format!(".repomeow-backup-{nonce}"));
     if stage.exists() || backup.exists() {

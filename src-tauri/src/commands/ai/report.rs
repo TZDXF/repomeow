@@ -492,17 +492,28 @@ fn report_hook_context(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReportHookMode {
+    /// 桌面 AppHandle 管线的窗口事件与 PTY Hook
+    Desktop,
+    /// CLI 进程内无头执行(不拉起桌面),前置 Hook 失败同样中止
+    Headless,
+    /// 显式 --no-hooks 跳过报告 Hook
+    Disabled,
+}
+
 async fn generate_reports_core(
     app: Option<&AppHandle>,
+    hook_mode: ReportHookMode,
     data_dir: &Path,
     db: &Db,
     request: &GenerateAndSaveReportRequest,
     filter: &AuthorFilter,
     cancel: &CancellationToken,
 ) -> AppResult<Vec<GeneratedReport>> {
-    // app 为 None 时是 CLI headless 管线,不触发应用内手动报告 Hook。
-    let hook_projects = match app {
-        Some(app_handle) => {
+    let hook_projects = match hook_mode {
+        ReportHookMode::Desktop => {
+            let app_handle = app.expect("Desktop hook mode requires AppHandle");
             let projects = load_report_projects(db, &request.project_ids)?;
             for project in &projects {
                 let ctx = report_hook_context(project, "before_report", "manual");
@@ -518,7 +529,17 @@ async fn generate_reports_core(
             }
             projects
         }
-        None => Vec::new(),
+        ReportHookMode::Headless => {
+            let projects = load_report_projects(db, &request.project_ids)?;
+            for project in &projects {
+                let ctx = report_hook_context(project, "before_report", "manual");
+                // ? 直接返回错误,不在 CLI stderr 先打印日志,保持失败时 stderr 为纯错误 JSON。
+                crate::commands::hook::runner::run_pre_stage_hooks_headless(db, data_dir, &ctx)
+                    .await?;
+            }
+            projects
+        }
+        ReportHookMode::Disabled => Vec::new(),
     };
     let groups = collect_report_groups(
         db,
@@ -577,10 +598,35 @@ async fn generate_reports_core(
         if let Some(error) = failures.into_iter().next() {
             return Err(error);
         }
-    } else if let Some(app_handle) = app {
+    } else {
         for project in &hook_projects {
             let ctx = report_hook_context(project, "report_after", "manual");
-            crate::commands::hook::runner::spawn_stage_hooks_with_context(app_handle, ctx);
+            match hook_mode {
+                ReportHookMode::Desktop => {
+                    if let Some(app_handle) = app {
+                        crate::commands::hook::runner::spawn_stage_hooks_with_context(
+                            app_handle, ctx,
+                        );
+                    }
+                }
+                ReportHookMode::Headless => {
+                    // 无头 CLI 进程退出即销毁运行时,after Hook 必须等待执行完再返回。
+                    // after 属事后旁路:失败记 stderr,不撤销已生成并落库的报告。
+                    match crate::commands::hook::runner::run_stage_hooks_headless(
+                        db, data_dir, &ctx,
+                    )
+                    .await
+                    {
+                        Ok(outcome) if outcome.failed == 0 => {}
+                        Ok(outcome) => eprintln!(
+                            "[report] report_after Hook 部分失败: {}",
+                            outcome.failures.join("; ")
+                        ),
+                        Err(error) => eprintln!("[report] report_after Hook 执行失败: {error}"),
+                    }
+                }
+                ReportHookMode::Disabled => {}
+            }
         }
     }
     Ok(reports)
@@ -598,8 +644,16 @@ pub async fn ai_generate_and_save_report(
     let run = RegisteredRun::new(request.run_id.clone());
     let filter = parse_author_filter(&request.author_mode, &request.authors)?;
     let data_dir = crate::app_data_dir(&app)?;
-    let reports =
-        generate_reports_core(Some(&app), &data_dir, &db, &request, &filter, &run.token).await?;
+    let reports = generate_reports_core(
+        Some(&app),
+        ReportHookMode::Desktop,
+        &data_dir,
+        &db,
+        &request,
+        &filter,
+        &run.token,
+    )
+    .await?;
     Ok(reports.into_iter().next())
 }
 
@@ -614,18 +668,33 @@ pub async fn ai_generate_and_save_reports(
     let run = RegisteredRun::new(request.run_id.clone());
     let filter = parse_author_filter(&request.author_mode, &request.authors)?;
     let data_dir = crate::app_data_dir(&app)?;
-    generate_reports_core(Some(&app), &data_dir, &db, &request, &filter, &run.token).await
+    generate_reports_core(
+        Some(&app),
+        ReportHookMode::Desktop,
+        &data_dir,
+        &db,
+        &request,
+        &filter,
+        &run.token,
+    )
+    .await
 }
 
-/// CLI\(headless\)报告管线(可多份):分作者生成的每份报告各自落库。
+/// CLI 报告管线(可多份):默认 run_hooks=true 执行 before_report / report_after,--no-hooks 传 false。
 pub(crate) async fn cli_generate_and_save_reports(
     data_dir: &Path,
     db: &Db,
     request: &GenerateAndSaveReportRequest,
+    run_hooks: bool,
 ) -> AppResult<Vec<GeneratedReport>> {
     let token = CancellationToken::new();
     let filter = parse_author_filter(&request.author_mode, &request.authors)?;
-    generate_reports_core(None, data_dir, db, request, &filter, &token).await
+    let mode = if run_hooks {
+        ReportHookMode::Headless
+    } else {
+        ReportHookMode::Disabled
+    };
+    generate_reports_core(None, mode, data_dir, db, request, &filter, &token).await
 }
 
 fn send_batch_status(
@@ -699,9 +768,16 @@ pub async fn ai_generate_batch_reports(
                         language: language.clone(),
                         period_type: period_type.clone(),
                     };
-                    let reports =
-                        generate_reports_core(Some(&app), data_dir, db, &single, &filter, &token)
-                            .await?;
+                    let reports = generate_reports_core(
+                        Some(&app),
+                        ReportHookMode::Desktop,
+                        data_dir,
+                        db,
+                        &single,
+                        &filter,
+                        &token,
+                    )
+                    .await?;
                     if token.is_cancelled() {
                         return Ok::<_, AppError>(false);
                     }

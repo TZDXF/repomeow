@@ -662,7 +662,6 @@ async fn execute_ai_prompt(
     ctx: &HookTriggerContext,
 ) -> AppResult<String> {
     let cfg: AiPromptActionConfig = parse_action_config(&hook.action_config)?;
-    let max_output_tokens = cfg.max_output_tokens.clamp(256, 16384);
     let purpose = cfg.purpose.trim();
     let purpose = if purpose.is_empty() {
         default_ai_purpose()
@@ -671,6 +670,17 @@ async fn execute_ai_prompt(
     };
     let user_prompt = build_ai_user_prompt(hook, ctx)?;
     let config = sdk::load_config_for(app, &purpose);
+    let db = app.state::<Db>();
+    execute_ai_prompt_with_config(db.inner(), config, cfg, user_prompt).await
+}
+
+async fn execute_ai_prompt_with_config(
+    db: &Db,
+    config: sdk::AiConfig,
+    cfg: AiPromptActionConfig,
+    user_prompt: String,
+) -> AppResult<String> {
+    let max_output_tokens = cfg.max_output_tokens.clamp(256, 16384);
     let system_prompt = cfg
         .system_prompt
         .as_deref()
@@ -688,8 +698,7 @@ async fn execute_ai_prompt(
     )
     .await?;
     let duration_ms = i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX);
-    let db = app.state::<Db>();
-    crate::commands::ai::record_usage(&db, "hook_ai", &config.ai_model, &output, duration_ms);
+    crate::commands::ai::record_usage(db, "hook_ai", &config.ai_model, &output, duration_ms);
 
     let text = output.text.trim();
     if text.is_empty() {
@@ -717,6 +726,31 @@ fn hook_display_label(hook: &ProjectHook) -> String {
     }
 }
 
+/// 无窗口执行非命令型 Hook(webhook / aiPrompt);AI 配置直接从 data_dir 读取。
+pub(crate) async fn execute_non_command_action_headless(
+    db: &Db,
+    data_dir: &std::path::Path,
+    hook: &ProjectHook,
+    ctx: &HookTriggerContext,
+) -> AppResult<String> {
+    match hook.kind.as_str() {
+        "webhook" => execute_webhook(hook, ctx).await,
+        "aiPrompt" => {
+            let cfg: AiPromptActionConfig = parse_action_config(&hook.action_config)?;
+            let purpose = cfg.purpose.trim();
+            let purpose = if purpose.is_empty() {
+                default_ai_purpose()
+            } else {
+                purpose.to_string()
+            };
+            let user_prompt = build_ai_user_prompt(hook, ctx)?;
+            let config = sdk::load_config_at(data_dir, &purpose).normalized();
+            execute_ai_prompt_with_config(db, config, cfg, user_prompt).await
+        }
+        other => Err(AppError::coded(ErrorCode::HookKindUnknown, other)),
+    }
+}
+
 /// 执行非命令型 Hook(webhook / aiPrompt),成功返回 output_summary(截断到安全长度),失败返回 AppError。
 pub(crate) async fn execute_non_command_action(
     app: &AppHandle,
@@ -729,7 +763,6 @@ pub(crate) async fn execute_non_command_action(
         other => Err(AppError::coded(ErrorCode::HookKindUnknown, other)),
     }
 }
-
 
 #[cfg(test)]
 mod tests {

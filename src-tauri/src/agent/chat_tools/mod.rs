@@ -23,7 +23,7 @@ mod wiki;
 
 use cmds::*;
 use config::*;
-use file::*;
+pub(crate) use file::read_project_file_tool;
 use report::*;
 use service::*;
 use terminal::*;

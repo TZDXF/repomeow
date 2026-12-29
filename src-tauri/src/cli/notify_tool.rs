@@ -1,4 +1,6 @@
-use super::util::{open_db, repomeow_data_root, ToolFailure};
+use super::util::{
+    open_db, read_stdin_limited, repomeow_data_root, ToolFailure, NOTIFY_STDIN_MAX_BYTES,
+};
 use crate::commands::notify::{self, ChannelKind, NotifyChannel, NotifyChannelInput};
 use crate::error::{AppError, AppResult, ErrorCode};
 use clap::{Args, Subcommand};
@@ -103,15 +105,19 @@ impl NotifyCommands {
             Self::Add { config, .. } | Self::Update { config, .. } if config.stdin => config,
             _ => return Ok(()),
         };
-        let input: Credentials =
-            serde_json::from_reader(std::io::stdin().lock()).map_err(|_| {
-                ToolFailure::new(
-                    "invalid_arguments",
-                    "标准输入需要包含 webhookUrl 或 secret 的 JSON 对象",
-                )
-            })?;
-        if input.webhook_url.is_none() && input.secret.is_none()
+        let raw = read_stdin_limited(NOTIFY_STDIN_MAX_BYTES)?;
+        let input: Credentials = serde_json::from_str(&raw).map_err(|_| {
+            ToolFailure::new(
+                "invalid_arguments",
+                "标准输入需要包含 webhookUrl 或 secret 的 JSON 对象",
+            )
+        })?;
+        if input
+            .webhook_url
+            .as_ref()
+            .is_some_and(|value| value.trim().is_empty())
             || input.secret.as_ref().is_some_and(|v| v.trim().is_empty())
+            || (input.webhook_url.is_none() && input.secret.is_none())
         {
             return Err(ToolFailure::new(
                 "invalid_arguments",
@@ -134,12 +140,10 @@ fn channel(conn: &Connection, id: &str) -> AppResult<NotifyChannel> {
 }
 
 fn view(c: NotifyChannel) -> Value {
-    let mut options = c.options;
-    if let Some(server) = options.get_mut("server") {
-        *server = "***".into();
-    }
+    // options(含 ntfy/Gotify 的 server 地址)非凭据,与 GUI channel_view 一致完整回显;
+    // webhookUrl 与 secret 仅以 Set 布尔位表示,绝不输出明文。
     json!({"id":c.id,"name":c.name,"kind":c.kind,"enabled":c.enabled,"events":c.events,
-        "options":options,"webhookUrlSet":!c.webhook_url.is_empty(),"secretSet":!c.secret.is_empty()})
+        "options":c.options,"webhookUrlSet":!c.webhook_url.is_empty(),"secretSet":!c.secret.is_empty()})
 }
 
 fn apply(input: &mut NotifyChannelInput, config: Config, events: Vec<String>) -> AppResult<()> {
@@ -154,19 +158,26 @@ fn apply(input: &mut NotifyChannelInput, config: Config, events: Vec<String>) ->
         input.enabled = enabled;
     }
     for option in config.options {
-        let (key, value) = option
+        let (raw_key, raw_value) = option
             .split_once('=')
             .ok_or_else(|| invalid("选项格式为 key=value"))?;
+        let key = raw_key.trim();
         if !kind.option_keys().contains(&key) {
             return Err(invalid("渠道不支持该选项，请查看 notify kinds"));
         }
-        input.options.insert(key.to_owned(), value.to_owned());
+        let value = if matches!(key, "provider" | "targetType") {
+            raw_value.trim().to_ascii_lowercase()
+        } else {
+            raw_value.trim().to_string()
+        };
+        input.options.insert(key.to_owned(), value);
     }
     if let Some(url) = config.webhook_url {
-        if !kind.webhook_required()
-            && !(kind == ChannelKind::Qq
-                && input.options.get("provider").is_some_and(|v| v == "onebot"))
-        {
+        let is_onebot = input
+            .options
+            .get("provider")
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("onebot"));
+        if !kind.webhook_required() && !(kind == ChannelKind::Qq && is_onebot) {
             return Err(invalid("该渠道不使用 Webhook 地址"));
         }
         input.webhook_url = url;
@@ -266,9 +277,16 @@ fn run(conn: &mut Connection, command: NotifyCommands) -> AppResult<Value> {
                 enabled: c.enabled,
                 events: c.events,
             };
-            let provider = input.options.get("provider").cloned();
+            let provider = input
+                .options
+                .get("provider")
+                .map(|v| v.trim().to_ascii_lowercase());
             apply(&mut input, config, events)?;
-            if input.options.get("provider") != provider.as_ref() {
+            let next_provider = input
+                .options
+                .get("provider")
+                .map(|v| v.trim().to_ascii_lowercase());
+            if next_provider != provider {
                 return Err(invalid("切换中继服务请新建渠道，避免复用旧凭据"));
             }
             input
@@ -292,6 +310,10 @@ pub(super) async fn execute(command: NotifyCommands) -> Result<Value, ToolFailur
     }
     let root = repomeow_data_root()?;
     let db = open_db(&root)?;
+    let test_id = match &command {
+        NotifyCommands::Test { id } => Some(id.clone()),
+        _ => None,
+    };
     let result = if let NotifyCommands::Test { id } = command {
         notify::test_channel(&db, id, &crate::scheduler::load_language(&root))
             .await
@@ -299,5 +321,31 @@ pub(super) async fn execute(command: NotifyCommands) -> Result<Value, ToolFailur
     } else {
         run(&mut db.0.lock().unwrap(), command)
     };
-    result.map_err(|e| ToolFailure::from_app("通知操作失败", e))
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            // test 失败时再次按当前渠道凭据 scrub 一遍,双保险防响应回显。
+            let channel = match &test_id {
+                Some(id) => {
+                    let conn = db.0.lock().unwrap();
+                    notify::get_channel(&conn, id).ok().flatten()
+                }
+                None => None,
+            };
+            Err(clean_notify_failure(error, channel.as_ref()))
+        }
+    }
+}
+
+/// 把 `AppError` 转为干净的 CLI 错误:不再把 `code=... message=...` Debug 串塞进 detail,
+/// `message` 与 `detail` 均为已脱敏的用户可读详情。
+fn clean_notify_failure(error: AppError, channel: Option<&NotifyChannel>) -> ToolFailure {
+    let mut detail = match &error {
+        AppError::Coded { message, .. } if !message.trim().is_empty() => message.clone(),
+        _ => error.to_string(),
+    };
+    if let Some(channel) = channel {
+        detail = notify::scrub(&detail, channel);
+    }
+    ToolFailure::new(error.code().to_string(), detail.clone()).with_detail(detail)
 }

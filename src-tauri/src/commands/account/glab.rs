@@ -111,6 +111,125 @@ fn identity(id: i64) -> AppResult<(String, String)> {
         .ok_or_else(|| failure(ErrorCode::AccountNotFound))
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GlabCliLogin {
+    pub host: String,
+    pub username: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct GlabCliProbe {
+    pub installed: bool,
+    pub logged_in: bool,
+    pub state: String,
+    pub path: String,
+    pub version: String,
+    pub accounts: Vec<GlabCliLogin>,
+    pub error: String,
+}
+
+fn probe_glab_blocking() -> GlabCliProbe {
+    let bin = match binary() {
+        Ok(bin) => bin,
+        Err(_) => {
+            return GlabCliProbe {
+                installed: false,
+                logged_in: false,
+                state: "not_found".into(),
+                path: String::new(),
+                version: String::new(),
+                accounts: Vec::new(),
+                error: "glab not found on PATH".into(),
+            }
+        }
+    };
+    let path = bin.display().to_string();
+    let version = run(&bin, &["--version"], None)
+        .ok()
+        .and_then(|out| out.stdout.lines().next().map(str::trim).map(str::to_string))
+        .unwrap_or_default();
+    let auth = run(&bin, &["auth", "status", "--all"], None).and_then(|out| {
+        if !out.success && out.stderr.contains("unknown flag: --all") {
+            run(&bin, &["auth", "status"], None)
+        } else {
+            Ok(out)
+        }
+    });
+    match auth {
+        Ok(out) => {
+            let logins: Vec<GlabCliLogin> = glab_logins(&format!("{}\n{}", out.stdout, out.stderr))
+                .map(|(host, username)| GlabCliLogin {
+                    host: host.to_string(),
+                    username: username.to_string(),
+                })
+                .collect();
+            let logged_in = !logins.is_empty();
+            GlabCliProbe {
+                installed: true,
+                logged_in,
+                state: if logged_in { "available" } else { "logged_out" }.to_string(),
+                path,
+                version,
+                accounts: logins,
+                error: if logged_in {
+                    String::new()
+                } else {
+                    "glab auth status reported no authenticated instance".into()
+                },
+            }
+        }
+        Err(error) => GlabCliProbe {
+            installed: true,
+            logged_in: false,
+            state: if error.code() == "glab_cli_timeout" {
+                "timeout"
+            } else {
+                "failed"
+            }
+            .to_string(),
+            path,
+            version,
+            accounts: Vec::new(),
+            error: match &error {
+                AppError::Coded { message, .. } if !message.is_empty() => message.clone(),
+                _ => error.code().to_string(),
+            },
+        },
+    }
+}
+
+/// CLI `account cli-status` 专用 glab 探测:不写 GUI 缓存或 settings,外层 10 秒超时。
+pub(crate) async fn probe_glab_status_for_cli() -> GlabCliProbe {
+    match tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::task::spawn_blocking(probe_glab_blocking),
+    )
+    .await
+    {
+        Ok(Ok(probe)) => probe,
+        Ok(Err(error)) => GlabCliProbe {
+            installed: true,
+            logged_in: false,
+            state: "failed".into(),
+            path: String::new(),
+            version: String::new(),
+            accounts: Vec::new(),
+            error: error.to_string(),
+        },
+        Err(_) => GlabCliProbe {
+            installed: true,
+            logged_in: false,
+            state: "timeout".into(),
+            path: String::new(),
+            version: String::new(),
+            accounts: Vec::new(),
+            error: "glab status probe timed out after 10s".into(),
+        },
+    }
+}
+
 #[tauri::command]
 pub async fn list_glab_cli_accounts() -> AppResult<Vec<GitAccount>> {
     tokio::task::spawn_blocking(|| {

@@ -25,6 +25,7 @@ import {
   emptyChatPrefs,
   getBuiltinAiProviders,
   hasAiBaseUrlVersion,
+  isAiConfigConflict,
   type AiConfigFile,
   type AiModelCompat,
   type AiModelDef,
@@ -358,6 +359,15 @@ async function persistDraft(): Promise<boolean> {
     draftBaseline = snapshot;
     return true;
   } catch (error) {
+    if (isAiConfigConflict(error)) {
+      // store.save 失败时已回读最新配置与 hash;同步本地草稿与基线,停止本轮自动保存,
+      // 不用旧草稿反复重试或覆盖 CLI/外部刚写入的新 provider。
+      if (store.config) {
+        applyConfigToDraft(store.config);
+      }
+      toast.warning(t("settings.ai.externalConfigConflict"));
+      return false;
+    }
     const message = error instanceof Error ? error.message : String(error);
     toast.error(message);
     return false;

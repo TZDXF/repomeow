@@ -3,6 +3,7 @@ import { ref } from "vue";
 import { defineStore } from "pinia";
 import { emit } from "@tauri-apps/api/event";
 import { load, type Store } from "@tauri-apps/plugin-store";
+import { onCliDataChanged } from "@/lib/cli-sync";
 import { join } from "@tauri-apps/api/path";
 import { cmd } from "@/lib/tauri";
 import { syncAppMenuLanguage } from "@/lib/app-menu";
@@ -33,10 +34,18 @@ const MAC_TERMINAL_APPS: readonly MacTerminalApp[] = ["terminal", "iterm", "warp
 const STORE_FILE = "settings.json",
   /** 打开方式列表顺序的 localStorage 键(纯 UI 偏好,不进 settings.json) */
   OPEN_WITH_ORDER_CACHE_KEY = "repomeow:open-with-order",
-  /** JDK 配置三键的 localStorage 键(开发环境偏好,不进 settings.json;settings.json 里的历史数据不迁移) */
+  /** settings.json 中 JDK 权威配置的键(plugin-store 原生对象) */
+  JDK_SETTINGS_STORE_KEY = "jdkSettings",
+  /** 旧版 JDK 三个 localStorage 键:仅用于一次性自动迁移和后端写失败时的兜底,不再作为权威来源 */
   JDK_LIST_CACHE_KEY = "repomeow:jdk-list",
   DEFAULT_JDK_CACHE_KEY = "repomeow:default-jdk-id",
   PROJECT_JDK_MAP_CACHE_KEY = "repomeow:project-jdk-map";
+
+interface JdkSettingsSnapshot {
+  jdkList: JdkConfig[];
+  defaultJdkId: string;
+  projectJdkMap: Record<string, string>;
+}
 
 /** 从 localStorage 读 JSON;缺失/不可用/非法时返回 undefined,由调用方回退默认值 */
 function readLocalJson(key: string): unknown {
@@ -351,19 +360,124 @@ export const useSettingsStore = defineStore("settings", () => {
     }
   }
 
-  /**
-   * 从 localStorage 重读 JDK 配置三键,托盘弹窗每次显示时的兜底:
-   * localStorage 数据跨 webview 共享但 storage 事件不跨 Tauri 窗口派发,
-   * 主窗口改过 JDK 后,托盘 webview 内的 store 实例需在此补读才能解析到最新 JAVA_HOME。
-   */
-  function reloadJdkConfig() {
-    jdkList.value = normalizeJdkList(readLocalJson(JDK_LIST_CACHE_KEY));
-    const savedDefault = readLocalJson(DEFAULT_JDK_CACHE_KEY);
+  function applyJdkSnapshot(snapshot: JdkSettingsSnapshot) {
+    jdkList.value = snapshot.jdkList;
     defaultJdkId.value =
-      typeof savedDefault === "string" && jdkList.value.some((j) => j.id === savedDefault)
-        ? savedDefault
+      snapshot.defaultJdkId && snapshot.jdkList.some((j) => j.id === snapshot.defaultJdkId)
+        ? snapshot.defaultJdkId
         : "";
-    projectJdkMap.value = normalizeProjectJdkMap(readLocalJson(PROJECT_JDK_MAP_CACHE_KEY));
+    projectJdkMap.value = snapshot.projectJdkMap;
+  }
+
+  /** 解析后端 settings.json 的 jdkSettings;字段结构非法时返回 null(与「后端尚无此键」区分) */
+  function normalizeJdkSettingsSnapshot(raw: unknown): JdkSettingsSnapshot | null {
+    if (typeof raw === "string") {
+      try {
+        return normalizeJdkSettingsSnapshot(JSON.parse(raw));
+      } catch {
+        return null;
+      }
+    }
+    if (!raw || typeof raw !== "object" || !("jdkList" in raw) || !Array.isArray(raw.jdkList)) {
+      return null;
+    }
+    const list = normalizeJdkList(raw.jdkList),
+      defaultJdkId =
+        "defaultJdkId" in raw && typeof raw.defaultJdkId === "string" ? raw.defaultJdkId : "",
+      projectJdkMap = "projectJdkMap" in raw ? normalizeProjectJdkMap(raw.projectJdkMap) : {};
+    return {
+      jdkList: list,
+      defaultJdkId: defaultJdkId && list.some((j) => j.id === defaultJdkId) ? defaultJdkId : "",
+      projectJdkMap,
+    };
+  }
+
+  function hasLegacyJdkLocalStorage(): boolean {
+    try {
+      return [JDK_LIST_CACHE_KEY, DEFAULT_JDK_CACHE_KEY, PROJECT_JDK_MAP_CACHE_KEY].some(
+        (key) => window.localStorage.getItem(key) !== null,
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function readLegacyJdkSnapshot(): JdkSettingsSnapshot {
+    const list = normalizeJdkList(readLocalJson(JDK_LIST_CACHE_KEY)),
+      savedDefault = readLocalJson(DEFAULT_JDK_CACHE_KEY);
+    return {
+      jdkList: list,
+      defaultJdkId:
+        typeof savedDefault === "string" && list.some((j) => j.id === savedDefault)
+          ? savedDefault
+          : "",
+      projectJdkMap: normalizeProjectJdkMap(readLocalJson(PROJECT_JDK_MAP_CACHE_KEY)),
+    };
+  }
+
+  function clearLegacyJdkLocalStorage() {
+    try {
+      window.localStorage.removeItem(JDK_LIST_CACHE_KEY);
+      window.localStorage.removeItem(DEFAULT_JDK_CACHE_KEY);
+      window.localStorage.removeItem(PROJECT_JDK_MAP_CACHE_KEY);
+    } catch {
+      /* localStorage 不可用时忽略;后端已是权威来源 */
+    }
+  }
+
+  /** localStorage 仅作后端不可用时的兜底写入 */
+  function persistJdkFallbackCache() {
+    persistLocalJson(JDK_LIST_CACHE_KEY, jdkList.value);
+    persistLocalJson(DEFAULT_JDK_CACHE_KEY, defaultJdkId.value);
+    persistLocalJson(PROJECT_JDK_MAP_CACHE_KEY, projectJdkMap.value);
+  }
+
+  async function loadOrMigrateJdkSettings() {
+    if (!fileStore) {
+      applyJdkSnapshot(readLegacyJdkSnapshot());
+      return;
+    }
+    try {
+      const backend = normalizeJdkSettingsSnapshot(
+        await fileStore.get<unknown>(JDK_SETTINGS_STORE_KEY),
+      );
+      if (backend) {
+        // 后端已有权威值:绝不拿旧 localStorage 覆盖后端新值
+        applyJdkSnapshot(backend);
+        return;
+      }
+      const legacy = readLegacyJdkSnapshot();
+      if (hasLegacyJdkLocalStorage()) {
+        await fileStore.set(JDK_SETTINGS_STORE_KEY, legacy);
+        await fileStore.save();
+        applyJdkSnapshot(legacy);
+        clearLegacyJdkLocalStorage();
+      } else {
+        applyJdkSnapshot({ jdkList: [], defaultJdkId: "", projectJdkMap: {} });
+      }
+    } catch (error) {
+      console.warn("[settings] 读取/迁移后端 JDK 配置失败，回退 localStorage", error);
+      applyJdkSnapshot(readLegacyJdkSnapshot());
+    }
+  }
+
+  /** 从后端 settings.json 重读 JDK 配置;托盘弹窗刷新与外部 settings 域变更时调用 */
+  async function reloadJdkConfig() {
+    if (!fileStore) {
+      return;
+    }
+    try {
+      await fileStore.reload();
+      const snapshot = normalizeJdkSettingsSnapshot(
+        await fileStore.get<unknown>(JDK_SETTINGS_STORE_KEY),
+      );
+      if (snapshot) {
+        applyJdkSnapshot(snapshot);
+      }
+    } catch (error) {
+      console.warn("[settings] 重读后端 JDK 配置失败，回退 localStorage", error);
+      applyJdkSnapshot(readLegacyJdkSnapshot());
+    }
   }
 
   // ── lifecycle ─────────────────────────────────────────────
@@ -399,6 +513,31 @@ export const useSettingsStore = defineStore("settings", () => {
         uiZoomPercent: String(DEFAULT_UI_ZOOM_PERCENT),
       },
     });
+    await readPersistedSettings();
+    await loadOrMigrateJdkSettings();
+    applyTheme();
+    applyMdTheme();
+    systemDark.addEventListener("change", onSystemThemeChange);
+  }
+
+  function parseBoolSetting(value: unknown): boolean | undefined {
+    if (typeof value === "boolean") {
+      return value;
+    }
+    if (value === "true") {
+      return true;
+    }
+    if (value === "false") {
+      return false;
+    }
+    return undefined;
+  }
+
+  /** 从 plugin-store 当前内存(初始 load 或外部变更 reload 后)回填全部持久化 ref */
+  async function readPersistedSettings() {
+    if (!fileStore) {
+      return;
+    }
     const savedTheme = await fileStore.get<ThemeMode>("theme");
     if (savedTheme === "light" || savedTheme === "dark" || savedTheme === "system") {
       theme.value = savedTheme;
@@ -435,12 +574,15 @@ export const useSettingsStore = defineStore("settings", () => {
     // 打开方式排序:localStorage 里的 JSON 数组,过滤已删除项并补齐新增项,非法值回退默认顺序
     reloadOpenWithOrderCache();
     // 并发上限存为字符串,解析后限制在 1-5,非法值回退默认 2
-    const savedConcurrency = await fileStore.get<string>("aiConcurrency");
-    if (typeof savedConcurrency === "string") {
-      const n = Number.parseInt(savedConcurrency, 10);
-      if (Number.isFinite(n)) {
-        aiConcurrency.value = Math.min(5, Math.max(1, n));
-      }
+    const savedConcurrency = await fileStore.get<unknown>("aiConcurrency");
+    let parsedConcurrency = Number.NaN;
+    if (typeof savedConcurrency === "number") {
+      parsedConcurrency = savedConcurrency;
+    } else if (typeof savedConcurrency === "string") {
+      parsedConcurrency = Number.parseInt(savedConcurrency, 10);
+    }
+    if (Number.isFinite(parsedConcurrency)) {
+      aiConcurrency.value = Math.min(5, Math.max(1, parsedConcurrency));
     }
     // 视图模式:白名单校验,非法值回退 compact
     const savedViewMode = await fileStore.get<string>("projectsViewMode");
@@ -457,14 +599,14 @@ export const useSettingsStore = defineStore("settings", () => {
       projectsSortKey.value = savedSortKey;
     }
     // 自动检查更新:存为字符串 "true"/"false",非法值回退 true
-    const savedAutoCheckUpdate = await fileStore.get<string>("autoCheckUpdate");
-    if (savedAutoCheckUpdate === "true" || savedAutoCheckUpdate === "false") {
-      autoCheckUpdate.value = savedAutoCheckUpdate === "true";
+    const savedAutoCheckUpdate = parseBoolSetting(await fileStore.get<unknown>("autoCheckUpdate"));
+    if (savedAutoCheckUpdate !== undefined) {
+      autoCheckUpdate.value = savedAutoCheckUpdate;
     }
-    // 开发者模式开关:存为字符串 "true"/"false",非法值回退 false
-    const savedDeveloperMode = await fileStore.get<string>("developerMode");
-    if (savedDeveloperMode === "true" || savedDeveloperMode === "false") {
-      developerMode.value = savedDeveloperMode === "true";
+    // 开发者模式开关:兼容字符串 "true"/"false" 与原生布尔,非法值回退 false
+    const savedDeveloperMode = parseBoolSetting(await fileStore.get<unknown>("developerMode"));
+    if (savedDeveloperMode !== undefined) {
+      developerMode.value = savedDeveloperMode;
     }
     // 界面缩放百分比:非法/越界值由 parseUiZoomPercent 回退 100 并夹取到 50–200
     uiZoomPercent.value = parseUiZoomPercent(await fileStore.get<unknown>("uiZoomPercent"));
@@ -481,9 +623,9 @@ export const useSettingsStore = defineStore("settings", () => {
         ...new Set(agentOrder.filter((id): id is string => typeof id === "string")),
       ];
     }
-    const savedWikiAutoUpdate = await fileStore.get<string>("wikiAutoUpdate");
-    if (savedWikiAutoUpdate === "true" || savedWikiAutoUpdate === "false") {
-      wikiAutoUpdate.value = savedWikiAutoUpdate === "true";
+    const savedWikiAutoUpdate = parseBoolSetting(await fileStore.get<unknown>("wikiAutoUpdate"));
+    if (savedWikiAutoUpdate !== undefined) {
+      wikiAutoUpdate.value = savedWikiAutoUpdate;
     }
     // 关闭行为:白名单校验,非法值回退 tray(该键同时被 Rust 侧 on_window_event 读取)
     const savedCloseAction = await fileStore.get<CloseAction>("closeAction");
@@ -500,31 +642,42 @@ export const useSettingsStore = defineStore("settings", () => {
       terminal.value = savedTerminal;
     }
     // GitHub CLI 集成开关:存为字符串 "true"/"false",非法值回退 false
-    enableGlabCli.value = (await fileStore.get<string>("enableGlabCli")) === "true";
-    const savedEnableGhCli = await fileStore.get<string>("enableGhCli");
-    if (savedEnableGhCli === "true" || savedEnableGhCli === "false") {
-      enableGhCli.value = savedEnableGhCli === "true";
+    enableGlabCli.value = parseBoolSetting(await fileStore.get<unknown>("enableGlabCli")) === true;
+    const savedEnableGhCli = parseBoolSetting(await fileStore.get<unknown>("enableGhCli"));
+    if (savedEnableGhCli !== undefined) {
+      enableGhCli.value = savedEnableGhCli;
     }
     // worktree 默认目录模板:自由文本,trim 后非空才采用
     const savedWorktreeDir = await fileStore.get<string>("worktreeDirTemplate");
     if (typeof savedWorktreeDir === "string" && savedWorktreeDir.trim()) {
       worktreeDirTemplate.value = savedWorktreeDir.trim();
     }
-    // JDK 配置存 localStorage,不进 settings.json(历史 settings.json 数据不迁移);
-    // 默认项引用了不存在的 id 时回退空
-    jdkList.value = normalizeJdkList(readLocalJson(JDK_LIST_CACHE_KEY));
-    const savedDefaultJdk = readLocalJson(DEFAULT_JDK_CACHE_KEY);
-    if (
-      typeof savedDefaultJdk === "string" &&
-      jdkList.value.some((j) => j.id === savedDefaultJdk)
-    ) {
-      defaultJdkId.value = savedDefaultJdk;
-    }
-    projectJdkMap.value = normalizeProjectJdkMap(readLocalJson(PROJECT_JDK_MAP_CACHE_KEY));
-    applyTheme();
-    applyMdTheme();
-    systemDark.addEventListener("change", onSystemThemeChange);
   }
+
+  /** settings 写域外部变更(CLI settings set / 其它窗口):先 reload 磁盘 store 再更新响应式状态 */
+  async function reloadFromExternalSettings() {
+    if (!fileStore) {
+      return;
+    }
+    try {
+      await fileStore.reload();
+      await readPersistedSettings();
+      const snapshot = normalizeJdkSettingsSnapshot(
+        await fileStore.get<unknown>(JDK_SETTINGS_STORE_KEY),
+      );
+      if (snapshot) {
+        applyJdkSnapshot(snapshot);
+      }
+      applyTheme();
+      applyMdTheme();
+    } catch (error) {
+      console.warn("[settings] 外部变更后重读 settings.json 失败", error);
+    }
+  }
+
+  // settings store 是即改即存的 live store(设置项各自 persist;worktree 草稿在组件本地 ref),
+  // 外部 CLI 写入后直接 reload 更新 state 是正确同步语义;作用域销毁时自动取消订阅。
+  onCliDataChanged(["settings"], reloadFromExternalSettings);
 
   async function persist(key: string, value: unknown) {
     if (!fileStore) {
@@ -750,11 +903,37 @@ export const useSettingsStore = defineStore("settings", () => {
 
   // ── 开发环境(JDK) ────────────────────────────────────────────
 
-  /** 把 JDK 配置三键统一写入 localStorage(任一键变更后调用) */
-  function persistJdkCache() {
-    persistLocalJson(JDK_LIST_CACHE_KEY, jdkList.value);
-    persistLocalJson(DEFAULT_JDK_CACHE_KEY, defaultJdkId.value);
-    persistLocalJson(PROJECT_JDK_MAP_CACHE_KEY, projectJdkMap.value);
+  let jdkWriteQueue: Promise<void> = Promise.resolve();
+
+  /**
+   * 把当前 JDK 三件套作为单个 jdkSettings 对象写入后端 settings.json。
+   * 写前先 reload 合并磁盘最新键,避免覆盖 CLI 刚写入的其它设置;写成功后清理旧 localStorage 键。
+   * 多次快速修改经串行队列落盘,队列任务执行时才取最新 ref 快照,不会旧快照覆盖新快照。
+   */
+  function persistJdkCache(): Promise<void> {
+    const task = jdkWriteQueue.then(writeJdkSnapshotNow, writeJdkSnapshotNow);
+    jdkWriteQueue = task.catch(() => {});
+    return task;
+  }
+
+  async function writeJdkSnapshotNow(): Promise<void> {
+    const snapshot: JdkSettingsSnapshot = {
+      jdkList: jdkList.value.map((j) => ({ ...j })),
+      defaultJdkId: defaultJdkId.value,
+      projectJdkMap: { ...projectJdkMap.value },
+    };
+    if (fileStore) {
+      try {
+        await fileStore.reload();
+        await fileStore.set(JDK_SETTINGS_STORE_KEY, snapshot);
+        await fileStore.save();
+        clearLegacyJdkLocalStorage();
+        return;
+      } catch (error) {
+        console.warn("[settings] 写入后端 JDK 配置失败，回退 localStorage", error);
+      }
+    }
+    persistJdkFallbackCache();
   }
 
   /** 新增或更新一个 JDK(按 id upsert,路径去重);首个条目自动成为默认 */
@@ -775,7 +954,7 @@ export const useSettingsStore = defineStore("settings", () => {
     } else {
       jdkList.value = jdkList.value.map((j, i) => (i === existing ? next : j));
     }
-    persistJdkCache();
+    await persistJdkCache();
   }
 
   /** 批量追加 JDK(自动探测用):过滤已存在路径后追加,单次落库;返回实际新增数 */
@@ -798,7 +977,7 @@ export const useSettingsStore = defineStore("settings", () => {
     if (!defaultJdkId.value) {
       defaultJdkId.value = additions[0].id;
     }
-    persistJdkCache();
+    await persistJdkCache();
     return additions.length;
   }
 
@@ -816,7 +995,7 @@ export const useSettingsStore = defineStore("settings", () => {
         Object.entries(projectJdkMap.value).filter(([, v]) => v !== id),
       );
     }
-    persistJdkCache();
+    await persistJdkCache();
   }
 
   async function setDefaultJdk(id: string) {
@@ -824,7 +1003,7 @@ export const useSettingsStore = defineStore("settings", () => {
       return;
     }
     defaultJdkId.value = id;
-    persistJdkCache();
+    await persistJdkCache();
   }
 
   /** 设置/清除按项目选择的 JDK(jdkId 为空 = 跟随默认 JDK);projectId 接受项目 id(number) */
@@ -843,7 +1022,7 @@ export const useSettingsStore = defineStore("settings", () => {
       delete rest[key];
       projectJdkMap.value = rest;
     }
-    persistJdkCache();
+    await persistJdkCache();
   }
 
   return {

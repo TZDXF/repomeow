@@ -117,11 +117,17 @@ jobs:
 
   # 独立 macOS job:与上方 frontend(ubuntu)/rust(windows)并行,不改动它们的门禁与
   # release.yml。范围只取能在 macOS 上真实复现的部分——前端 lint/format/单测/构建
-  # 与 Rust 单测。CLI 回归(scripts/test-cli*.mjs 与 test-cli.ps1)依赖 PowerShell
-  # 与 .exe 产物,不在本 job 内。
+  # 与 Rust 测试,以及纯 Node 跨平台 CLI 回归(scripts/test-cli.mjs 仅用临时数据根与
+  # 127.0.0.1 本地 fixture,无第三方 npm 依赖)。PowerShell 回归(test-cli.ps1 与
+  # test-cli-shells.mjs)仍只在 Windows job 运行。
+  # 安全边界:push 与同源 PR 才允许落到本机 self-hosted runner(mac-local);
+  # 外部 fork PR 代码不可信,改派 GitHub 托管 macos-15(ARM64),job 名保持
+  # `macOS tests` 不变以保证 branch protection check 名称稳定,且单 job 不会双跑。
+  # 下方步骤均为通用 GitHub Actions 步骤(checkout / pnpm / setup-node / rust-cache),
+  # 不依赖 self-hosted 本机预装目录或缓存,托管 runner 上同样成立。
   macos:
     name: macOS tests
-    runs-on: [self-hosted, macOS, ARM64, mac-local]
+    runs-on: ${{ (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted", "macOS", "ARM64", "mac-local"]') || fromJSON('["macos-15"]') }}
     timeout-minutes: 30
     steps:
       - name: Checkout
@@ -196,3 +202,10 @@ jobs:
             --skip commands::toolchain::tests::go_detection_and_operations \
             --skip terminal_ipc::tests::project_resolution_uses_registered_active_project \
             --skip commands::ai::resource_library::tests::sync_pull_push_status_and_remote_gone
+
+      - name: Build console CLI for regression
+        working-directory: src-tauri
+        run: cargo build --locked --bin repomeow-cli
+
+      - name: Test CLI console regression
+        run: node scripts/test-cli.mjs --exe src-tauri/target/debug/repomeow-cli

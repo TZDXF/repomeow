@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { useSettingsStore } from "@/stores/settings";
+import { onCliDataChanged } from "@/lib/cli-sync";
 import {
   type ProjectAiTarget,
   type ProjectResourceKind,
@@ -114,6 +115,12 @@ function visibleRecords(resourceId: string) {
 function changed() {
   emit("changed");
 }
+
+// CLI 项目部署写声明 project-ai + resource,资源库改名也会改变可选资源名称。
+// 复用父组件「先重扫 assets 再递增 revision」链路,本组件不直接覆盖正在进行的操作状态。
+onCliDataChanged(["project-ai", "resource"], () => {
+  changed();
+});
 
 /** 技能预览页需要绝对目录:部署记录与资产扫描给出的都是项目相对路径,这里拼上项目根 */
 function absoluteSkillDir(dir: string): string {

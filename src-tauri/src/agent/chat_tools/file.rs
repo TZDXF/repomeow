@@ -6,7 +6,7 @@ use serde_json::json;
 
 // ── 文件读取 ─────────────────────────────────────────────────────────
 
-pub(super) fn read_project_file_tool(ctx: &ChatToolContext) -> AgentTool {
+pub(crate) fn read_project_file_tool(ctx: &ChatToolContext) -> AgentTool {
     tool(
         "read_project_file",
         "读项目文件",

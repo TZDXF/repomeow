@@ -36,6 +36,15 @@ pub(super) fn set_pin_impl(
     cwd: Option<&str>,
     data_root: Option<&Path>,
 ) -> Result<Value, ToolFailure> {
+    if pinned
+        && (label.map(str::trim).unwrap_or("").is_empty()
+            || command.map(str::trim).unwrap_or("").is_empty())
+    {
+        return Err(ToolFailure::new(
+            "invalid_arguments",
+            "--pinned true 时必须同时提供非空 --label 和 --command（可用 pin list 查看已有标记后补全这两个 flag；--pinned false 取消标记无需提供）",
+        ));
+    }
     let data_root = data_root_or_default(data_root)?;
     let db = open_db(&data_root)?;
     let conn = db.0.lock().unwrap();

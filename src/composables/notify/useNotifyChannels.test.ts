@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { effectScope, nextTick } from "vue";
 import { applyCliRevisions } from "@/lib/cli-sync";
 import { useNotifyChannels } from "./useNotifyChannels";
-import type { NotifyChannel, NotifyLogItem } from "@/types";
+import type { NotifyChannel, NotifyChannelInput, NotifyLogItem } from "@/types";
 
 /**
  * 通知渠道数据层(TZD-224 回归)。
@@ -155,5 +155,104 @@ describe("useNotifyChannels.load", () => {
     resolveFirst([]);
     await first;
     expect(flow.channels.value).toEqual([channel()]);
+  });
+});
+
+describe("useNotifyChannels 单渠道增量写(防整表覆盖 CLI 新渠道)", () => {
+  function channelB(): NotifyChannel {
+    return { ...channel(), id: "cli-b", name: "CLI 新增 B" };
+  }
+
+  function inputFor(c: NotifyChannel, overrides: Partial<NotifyChannelInput> = {}) {
+    return {
+      id: c.id,
+      name: c.name,
+      kind: c.kind,
+      webhookUrl: c.webhookUrl,
+      secret: "",
+      clearSecret: false,
+      options: { ...c.options },
+      enabled: c.enabled,
+      events: c.events,
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    mocks.cmd.mockReset();
+    mocks.toastError.mockReset();
+    mocks.toastSuccess.mockReset();
+  });
+
+  it("toggle 只提交目标 id 与 enabled，后端保留未在本地内存中的渠道 B", async () => {
+    const localA = channel(),
+      remoteB = channelB(),
+      afterA = { ...localA, enabled: false };
+    mocks.cmd.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "patch_notify_channel") {
+        expect(args).toEqual({ id: "c1", enabled: false, events: null });
+        expect(Array.isArray(args)).toBe(false);
+        expect(args).not.toHaveProperty("channels");
+        // 模拟后端数据库里还有渠道 B:返回值与 B 一起保留
+        return [afterA, remoteB];
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const scope = effectScope();
+    const flow = scope.run(useNotifyChannels)!;
+    flow.channels.value = [localA]; // 本地尚未回读到 B
+    const ok = await flow.toggle(localA);
+    expect(ok).toBe(true);
+    expect(flow.channels.value.map((item) => item.id)).toEqual(["c1", "cli-b"]);
+    expect(flow.channels.value[0]?.enabled).toBe(false);
+    expect(mocks.cmd).not.toHaveBeenCalledWith("save_notify_channels", expect.anything());
+    scope.stop();
+  });
+
+  it("remove 只提交被删 id，不发送整表数组也不误删渠道 B", async () => {
+    const localA = channel(),
+      remoteB = channelB();
+    mocks.cmd.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "delete_notify_channel_by_id") {
+        expect(args).toEqual({ id: "c1" });
+        return [remoteB];
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const scope = effectScope();
+    const flow = scope.run(useNotifyChannels)!;
+    flow.channels.value = [localA];
+    expect(await flow.remove("c1")).toBe(true);
+    expect(flow.channels.value).toEqual([remoteB]);
+    expect(mocks.toastSuccess).toHaveBeenCalledWith("notifyChannel.deleted");
+    expect(mocks.cmd).not.toHaveBeenCalledWith("save_notify_channels", expect.anything());
+    scope.stop();
+  });
+
+  it("upsert 走 upsert_notify_channel 单对象入参；删除/保存失败时保留原列表并提示错误", async () => {
+    const localA = channel();
+    mocks.cmd.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "upsert_notify_channel") {
+        expect(args).toHaveProperty("channel.id", "c1");
+        expect(args).not.toHaveProperty("channels");
+        return [localA];
+      }
+      if (name === "delete_notify_channel_by_id") {
+        throw new Error("db locked");
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const scope = effectScope();
+    const flow = scope.run(useNotifyChannels)!;
+    flow.channels.value = [localA];
+    expect(await flow.upsert(inputFor(localA))).toBe(true);
+
+    mocks.cmd.mockRejectedValueOnce(new Error("db locked"));
+    expect(await flow.remove("c1")).toBe(false);
+    expect(flow.channels.value).toEqual([localA]);
+    expect(mocks.toastError).toHaveBeenCalledWith("notifyChannel.saveFailed", {
+      description: "db locked",
+    });
+    scope.stop();
   });
 });

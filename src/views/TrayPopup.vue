@@ -101,10 +101,10 @@ onMounted(() => {
   onListen("tray-popup://refresh", () => {
     store.fetchProjects({ withGit: false });
     pinsStore.fetchPins();
-    // 打开方式与 JDK 配置兜底重读:实时广播之外的保险(如广播注册前错过的变更);
-    // JDK 三键存 localStorage,主窗口改过后托盘 webview 的 store 需在此补读
+    // 打开方式与 JDK 配置兜底重读:实时同步之外的保险(如广播注册前错过的变更);
+    // JDK 权威配置在后端 settings.json,需 reload 后补读
     settingsStore.reloadOpenWith();
-    settingsStore.reloadJdkConfig();
+    void settingsStore.reloadJdkConfig();
   });
 });
 

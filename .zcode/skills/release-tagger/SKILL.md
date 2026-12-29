@@ -1,11 +1,11 @@
 ---
 name: release-tagger
-description: 在此仓库（tzdxf/repomeow，Tauri 2 + Vue 3）发布新版本。版本变更先经 dev PR 整合、独立验证并推广到 main，再从固定的已验收 main SHA 推送 `v*` tag，由 GitHub Actions 完成四平台打包、签名和 draft 暂存；验证更新说明、updater notes 与资产后转为正式 Release。用户要求发版、指定新版本、准备发版、cut a release 或 CI 打包时使用，本机不需要打包或私钥。
+description: 在此仓库（vibe-cook/repomeow，旧 TZDXF/repomeow 会重定向，Tauri 2 + Vue 3）发布新版本。版本变更经 release 分支 PR 到 main、CI 全绿后以 merge commit 合入，再从固定的已验收 origin/main SHA 推送 `v*` tag，由 GitHub Actions 完成四平台打包、签名和 draft 暂存；验证更新说明、updater notes 与资产后转为正式 Release。用户要求发版、指定新版本、准备发版、cut a release 或 CI 打包时使用，本机不需要打包或私钥。
 ---
 
 # CI 打包发布工作流
 
-自 v0.1.9 起，发布流程全部由 **GitHub Actions** 完成：推送 `v*` tag 触发 `.github/workflows/release.yml`，以**四 job 矩阵**（Windows NSIS / macOS arm64+x64 dmg / Linux deb+AppImage）在对应平台 runner 上用 [`tauri-apps/tauri-action`](https://github.com/tauri-apps/tauri-action) 构建、用 `update` Environment 下的 `TAURI_SIGNING_PRIVATE_KEY` 签名、上传各平台安装包 / updater `.sig` / `latest.json`，并创建 **draft Release** 作为构建暂存。本机负责让版本变更先进入 `dev`，经独立验证和 `dev` → `main` 推广后，从固定的已验收 `main` 提交打 tag，以及 CI 完成后写入版本更新说明、验证资产并自动转为正式 Release，**不需要 `~/.tauri/` 私钥，不需要跑 `pnpm release:all`**。
+自 v0.1.9 起，发布流程全部由 **GitHub Actions** 完成：推送 `v*` tag 触发 `.github/workflows/release.yml`，以**四 job 矩阵**（Windows NSIS / macOS arm64+x64 dmg / Linux deb+AppImage）在对应平台 runner 上用 [`tauri-apps/tauri-action`](https://github.com/tauri-apps/tauri-action) 构建、用 `update` Environment 下的 `TAURI_SIGNING_PRIVATE_KEY` 签名、上传各平台安装包 / updater `.sig` / `latest.json`，并创建 **draft Release** 作为构建暂存。本机负责在 release 分支完成版本 bump 与本地验证，开 PR 到 `main` 并在 CI 全绿后以 merge commit 合入，从固定的已验收 `origin/main` 提交打 tag，以及 CI 完成后写入版本更新说明、验证资产并自动转为正式 Release，**不需要 `~/.tauri/` 私钥，不需要跑 `pnpm release:all`**。
 
 旧的本地打包脚本 `scripts/release/release.mjs`（`pnpm release:all` 等）保留为可选项：仅在 CI 暂时不可用、本地需要复现构建、或排查签名问题时手动调用，**不纳入默认发版流程**。
 
@@ -14,7 +14,8 @@ description: 在此仓库（tzdxf/repomeow，Tauri 2 + Vue 3）发布新版本�
 - Node `^20.19.0 || >=22.12.0`、pnpm 11（`package.json` `engines` 与 `packageManager` `pnpm@11.10.0`；本流程第 3 步 `pnpm build` 与 Vite 8 必须满足该 Node 范围。只有单独运行纯版本号检查的 `pnpm release:check` 时 Node 18+ 即可）
 - `gh` CLI 已登录 `TZDXF` 账号（用于查看历史发布、写入版本更新说明及验证；本机不再 `gh release create`）
 - 仓库 GitHub `update` Environment 已配置 `TAURI_SIGNING_PRIVATE_KEY`，以及 macOS 发布所需的 `APPLE_CERTIFICATE` / `APPLE_CERTIFICATE_PASSWORD` / `APPLE_ID` / `APPLE_PASSWORD` / `APPLE_TEAM_ID`（含义与获取方式见 `scripts/release/README.md`；本机不需私钥）
-- `git push` 可达 `github.com/TZDXF/repomeow`（remotes `github` 或 `origin`，CI workflow 监听 `push: tags: v*`）
+- `git push` 可达 `github.com/vibe-cook/repomeow`（旧 `github.com/TZDXF/repomeow` 仍重定向兼容；remotes `github` 或 `origin`，CI workflow 监听 `push: tags: v*`）
+- 当前远端**没有 `dev` 分支**，`main` 未配置 branch protection；合并门禁靠流程自律：**严禁直推 `main`、严禁 force push、严禁 `--admin` 绕过检查、严禁 squash/rebase 合并发布 PR**
 
 ## 何时调用
 
@@ -28,9 +29,9 @@ description: 在此仓库（tzdxf/repomeow，Tauri 2 + Vue 3）发布新版本�
 
 ## 工作流（按顺序执行，每步失败立即中止）
 
-### 1. 确认 dev 基线，读出版本号并按需 bump
+### 1. 确认 main 基线，读出版本号并按需 bump
 
-遵循仓库 `AGENTS.md` 的分支约定。先确认工作区干净、刷新远端；需要 bump 时，从最新远端 `dev` 切开发分支，在该分支修改版本文件，不在 `main` 上提交版本变更。已有对应的开发分支或 PR 时复用，不重复创建。
+遵循仓库 `AGENTS.md` 的分支约定。先确认工作区干净、刷新远端；发布分支从最新 `origin/main`（或本地已整合待发布改动且待随本次 PR 一并合入的 `main`）切出，命名为 `codex/release-X.Y.Z`，在该分支修改版本文件，不在 `main` 上直接提交或推送版本变更。已有对应的发布分支或 PR 时复用，不重复创建。
 
 ```bash
 if git remote get-url github >/dev/null 2>&1; then
@@ -41,13 +42,13 @@ fi
 REMOTE=$(git remote get-url "$REMOTE_NAME")
 ```
 
-期望 `REMOTE` 含 `github.com/TZDXF/repomeow`，否则中止并提示"仓库远程异常，请确认 github remote 配置"。
+期望 `REMOTE` 含 `github.com/vibe-cook/repomeow` 或 `github.com/TZDXF/repomeow`，否则中止并提示"仓库远程异常，请确认 github remote 配置"。下文 `gh` 与 `sync-notes.mjs` 命令显式使用 `vibe-cook/repomeow`。
 
 ```bash
 git fetch "$REMOTE_NAME"
 ```
 
-在上述 `dev` 基线或对应开发分支上读取版本号：
+在上述发布分支上读取版本号：
 
 ```bash
 VERSION=$(grep -m1 '"version"' src-tauri/tauri.conf.json | sed -E 's/.*"version":\s*"([^"]+)".*/\1/')
@@ -70,7 +71,7 @@ git status --short
 
 若 `git status` 非空（未提交改动或 untracked 文件）：
 - 默认行为：**中止**并提示"工作区有未提交改动，请先 commit"
-- 如果改动只有版本号 bump 相关文件，允许在上述开发分支代提交，提交信息沿用历史风格：`🔖 chore(release): bump 版本号至 X.Y.Z`，且必须明确告诉用户你做了什么；提交后仍须走第 5 步的 `dev` PR、独立验证和推广流程
+- 如果改动只有版本号 bump 相关文件，允许在上述发布分支代提交，提交信息沿用历史风格：`🔖 chore(release): bump 版本号至 X.Y.Z`，且必须明确告诉用户你做了什么；提交后仍须走第 5 步的发布 PR 与 CI 检查流程
 
 ### 3. 构建验证
 
@@ -79,7 +80,7 @@ pnpm lint      # --max-warnings=0，0 error 且 0 warning 才通过
 pnpm build     # 含 vue-tsc --noEmit 类型检查与首屏入口体积预算
 ```
 
-任何一条失败 → 中止，把输出原样贴回给用户。其余本地检查按 `AGENTS.md` 和实际差异执行（Rust 严格 clippy 门禁为 `src-tauri/` 下 `cargo clippy --locked --all-targets -- -D warnings`）；这两条不能替代独立验证或 CI 门禁。`quality.yml` 会在目标为 `dev` / `main` 的 PR 及两分支 push 上运行：前端 job（`ubuntu-latest`）的 lint、格式、单测、构建，rust job（`windows-latest`）先跑严格 clippy 再跑 `cargo test --locked` 与 CLI 回归，以及独立的 `macos` job（`macos-15` runner：前端 lint/format/单测/构建 + 串行 `cargo test --locked` 带 7 个 `--skip`）；macOS 本地也可复跑同一严格 clippy，引用结果须注明目标平台。仅推送发布 tag 不会触发 `quality.yml`。
+任何一条失败 → 中止，把输出原样贴回给用户。其余本地检查按 `AGENTS.md` 和实际差异执行（Rust 严格 clippy 门禁为 `src-tauri/` 下 `cargo clippy --locked --all-targets -- -D warnings`）；这两条不能替代 CI 门禁。`quality.yml` 会在目标为 `main` / `dev` 的 PR 及两分支 push 上运行：前端 job（`Frontend quality`，`ubuntu-latest`）跑 lint、格式、单测、构建；rust job（`Rust tests`，`windows-latest`）先跑严格 clippy 再跑 `cargo test --locked`、release 构建及 `test:cli` / PowerShell 回归；独立的 `macOS tests` job 对 **push 与同源 PR** 使用 self-hosted `[self-hosted, macOS, ARM64, mac-local]` runner，对 **fork PR** 使用托管 `macos-15` runner，内容为前端 lint/format/单测/构建 + 串行 `cargo test --locked`（带 7 个 `--skip`）+ 构建 debug `repomeow-cli` 并执行 `scripts/test-cli.mjs` CLI 回归。macOS 本地也可复跑同一严格 clippy，引用结果须注明目标平台。仅推送发布 tag 不会触发 `quality.yml`。
 
 ### 4. 编写版本更新说明
 
@@ -95,9 +96,9 @@ pnpm build     # 含 vue-tsc --noEmit 类型检查与首屏入口体积预算
 
 将正文以 UTF-8 写入仓库外的临时 Markdown 文件，并将绝对路径记为 `NOTES_FILE`，不要为临时说明引入未提交文件。写完功能内容后**必须**把 `scripts/release/macos-install-note.md` 的内容原样追加到正文末尾；它是仓库内受版本管理的片段，直接用 `cat` 拼进去，不要在临时文件里手写一份。第 8 步必须将它写入 GitHub Release，不能只在最终回复中展示。
 
-### 5. 版本变更进入 dev，独立验证后推广 main
+### 5. 发布分支 PR 到 main，CI 全绿后 merge commit 合入
 
-若有版本变更，在开发分支提交并推送该分支：
+在发布分支提交并推送版本 bump（及其它已复核的发布前文档改动）：
 
 ```bash
 git add package.json src-tauri/Cargo.toml src-tauri/Cargo.lock src-tauri/tauri.conf.json
@@ -105,21 +106,25 @@ git commit -m "🔖 chore(release): bump 版本号至 $VERSION"
 git push -u "$REMOTE_NAME" HEAD
 ```
 
-创建或复用 **base 为 `dev`** 的 PR，按仓库门禁完成检查后合入 `dev`；固定整合后的 `dev` SHA，取得覆盖该 SHA 的独立验证结论。若 `dev` 随后前移，先对新增差异完成增量复核。
+创建或复用 **base 为 `main`** 的 PR（标题惯例 `🔖 chore(release): 发布 v$VERSION`），轮询等待全部 `quality.yml` checks（`Frontend quality`、`Rust tests`、`macOS tests`）通过。若 CI 失败，在发布分支修复、本地复验后重新 push 并等新 checks 全绿；绝不合并未全绿的 PR。
 
-只有整合及独立验证完成，才通过 **`dev` → `main` 的推广 PR** 更新 `main`，保留整合 ancestry，遵守现有必需检查，不直接 push `main`。推广由其它任务负责时，交付当前 PR 和待推广状态，等其完成后再继续；不得提前打 tag 或宣称已发布。
+全部通过后记录 `VERIFIED_HEAD=$(gh pr view <PR> --repo vibe-cook/repomeow --json headRefOid -q .headRefOid)`，用 **merge commit** 合入（保留 ancestry）：
 
-已有版本不需要 bump 时，复用覆盖该版本实际提交的验证和推广记录，不重复提交或创建 PR；仅版本号相同不足以证明已完成推广。
+```bash
+gh pr merge <PR> --repo vibe-cook/repomeow --merge
+```
 
-### 6. 推送 `v*` tag 触发 CI
+**禁止**直推 `main`、squash/rebase 合并、`--admin` 绕过检查或 force push。若 merge 因网络异常返回失败，先查 `gh pr view --json state,mergedAt` 确认实际状态，不盲目重复合并。
 
-推广合并后重新 fetch，把 QA 报告实际覆盖的最终 `dev` SHA 记为 `VERIFIED_DEV_SHA`，把远端 `main` 固定为 `RELEASE_SHA`。验证 ancestry 与内容一致，任一命令失败均中止，不能以当前分支 HEAD 或未经复核的新提交替代：
+### 6. 固定 RELEASE_SHA 并推送 `v*` tag 触发 CI
+
+合并后重新 fetch，把远端 `main` 固定为 `RELEASE_SHA`。验证已验证 PR head 是其祖先且 tree 完全一致，任一命令失败均中止，不能以当前分支 HEAD 或未经复核的新提交替代：
 
 ```bash
 git fetch "$REMOTE_NAME"
 RELEASE_SHA=$(git rev-parse "$REMOTE_NAME/main")
-git merge-base --is-ancestor "$VERIFIED_DEV_SHA" "$RELEASE_SHA"
-git diff --exit-code "$VERIFIED_DEV_SHA" "$RELEASE_SHA" --
+git merge-base --is-ancestor "$VERIFIED_HEAD" "$RELEASE_SHA"
+git diff --exit-code "$VERIFIED_HEAD" "$RELEASE_SHA" --
 ```
 
 从 `RELEASE_SHA` 的树中核对四处版本文件均与 `VERSION` 一致，而不是读取当前工作区的版本号。本地及远端 tag 已存在时中止，不覆盖已有 tag；然后显式指定已验证提交：
@@ -136,10 +141,13 @@ git push "$REMOTE_NAME" "refs/tags/v$VERSION"
 
 ### 7. 等待 CI 完成
 
+先从 `gh api 'repos/vibe-cook/repomeow/actions/workflows/release.yml/runs?event=push&per_page=10'` 按 `head_sha == RELEASE_SHA` 且 `head_branch == v$VERSION` 找到本次 tag 的 run ID，再轮询监控（每 30–60s 打印一次 run 与 4 个 job 的 status/conclusion，避免长时间无输出的静默阻塞命令）：
+
 ```bash
-gh run list --workflow=release.yml --limit 1
-gh run watch <run-id>   # 同步等待,exit 0 即成功
+gh run view <run-id> --repo vibe-cook/repomeow --json status,conclusion,jobs
 ```
+
+注意 macOS 两路使用 self-hosted `mac-local` runner，单机可能串行排队，每个 job 还含 release 编译与 Apple 公证，整个 workflow 跑 45–90 分钟属正常情况。
 
 CI 步骤概要（详见 `.github/workflows/release.yml`，`windows-latest`、两个 `macos-15`、一个 `ubuntu-22.04` 矩阵 job 并行执行同一模板）：
 
@@ -149,22 +157,23 @@ CI 步骤概要（详见 `.github/workflows/release.yml`，`windows-latest`、�
 4. `pnpm install --frozen-lockfile`（安装前端依赖,发布构建前不再需要额外下载二进制）
 5. `tauri-action@v0` 用 `secrets.TAURI_SIGNING_PRIVATE_KEY` 签名、按 job 顺序合并生成 `latest.json`、上传各平台产物、创建 **draft** Release。macOS 额外使用 Developer ID 证书签名并由 Tauri 公证 `.app`，再由 `notarize-macos.sh` 验证、公证 `.dmg` 并覆盖 draft 中的 DMG。产物名：`RepoMeow_<ver>_x64-setup.exe`、`RepoMeow_<ver>_aarch64.dmg` / `RepoMeow_<ver>_x64.dmg`、`RepoMeow_<ver>_aarch64.app.tar.gz(.sig)` / `RepoMeow_<ver>_x64.app.tar.gz(.sig)`、`repomeow_<ver>_amd64.deb`、`RepoMeow_<ver>_amd64.AppImage(.sig)`
 
-耗时主要在 Rust release 编译（Windows 约 1–3 分钟；macOS/Linux 冷缓存约 10–25 分钟，命中缓存后明显加快）。`fail-fast: false`，任一平台失败 `gh run watch` 退出非 0、其余平台继续，把失败 job 的日志贴回用户并建议查 `.github/workflows/release.yml` 排错。
+耗时主要在 Rust release 编译与公证排队。`fail-fast: false`，任一平台失败其余平台继续；先拉失败 job 日志诊断。若是 macOS 公证/网络抖动且 draft Release 已由其它 job 创建，可在确认 draft 存在后用 `gh workflow run release.yml --repo vibe-cook/repomeow --ref v$VERSION -f macos_only=true` 只重建 macOS 两路到既有 draft；若是代码跨平台编译失败，**不要删 tag 重推**，停止发布并汇报。
 
 ### 8. 写入版本更新说明、验证并正式发布
 
 当前 workflow 的 `releaseBody` 只是下载提示，因此必须在 CI 成功完成后，用第 4 步准备的说明替换该占位正文，避免在 CI 运行期间写入而被覆盖。不使用未经筛选的自动生成提交日志作为更新说明。
 
 ```bash
-gh release edit "v$VERSION" --notes-file "$NOTES_FILE"
-gh release view "v$VERSION" --json body
-node scripts/release/sync-notes.mjs "v$VERSION"
+gh release edit "v$VERSION" --repo vibe-cook/repomeow --notes-file "$NOTES_FILE"
+gh release view "v$VERSION" --repo vibe-cook/repomeow --json body
+# 第二参数显式传仓库（脚本默认值仍是旧 org TZDXF/repomeow）
+node scripts/release/sync-notes.mjs "v$VERSION" vibe-cook/repomeow
 ```
 
 核对远端 `body` 与准备的说明一致，且仅包含符合上述规则的内容。写入失败或正文不符时中止并报告，不得宣称发布流程完成；修复说明即可，不要因此重推 tag 或重跑构建。先在 draft 暂存状态验证资产：
 
 ```bash
-gh release view "v$VERSION" --json isDraft,isPrerelease,assets
+gh release view "v$VERSION" --repo vibe-cook/repomeow --json isDraft,isPrerelease,assets
 ```
 
 此阶段期望：
@@ -180,8 +189,8 @@ gh release view "v$VERSION" --json isDraft,isPrerelease,assets
 确认正文、updater notes、资产与平台清单全部符合后，**直接转为正式 Release，不留 draft**：
 
 ```bash
-gh release edit "v$VERSION" --draft=false
-gh release view "v$VERSION" --json isDraft,isPrerelease,assets
+gh release edit "v$VERSION" --repo vibe-cook/repomeow --draft=false
+gh release view "v$VERSION" --repo vibe-cook/repomeow --json isDraft,isPrerelease,assets
 ```
 
 最终必须为 `isDraft: false`、`isPrerelease: false`，且资产仍完整。发布命令失败或最终仍为 draft 时，中止并报告实际状态，不得宣称发布流程完成。
@@ -189,8 +198,8 @@ gh release view "v$VERSION" --json isDraft,isPrerelease,assets
 ### 9. 发布验证（必做）
 
 ```bash
-gh api repos/TZDXF/repomeow/releases/latest --jq '.tag_name'
-curl -sL https://github.com/TZDXF/repomeow/releases/latest/download/latest.json | jq .version
+gh api repos/vibe-cook/repomeow/releases/latest --jq '.tag_name'
+curl -sL https://github.com/vibe-cook/repomeow/releases/latest/download/latest.json | jq .version
 ```
 
 第一个命令应返回 `v$VERSION`，第二个命令应返回 `$VERSION`，确认 `releases/latest` 与 updater 端点均已指向本次正式版本。若结果不符，检查 Release 状态、updater 资产与远端缓存，报告实际结果，不得宣称验证通过。
@@ -208,11 +217,11 @@ curl -sL https://github.com/TZDXF/repomeow/releases/latest/download/latest.json 
 | 工作区脏 | 还有未提交改动 | 默认中止；若是 bump 文件可代 commit 后继续，告知细节 |
 | CI 报 "A public key has been found, but no private key" | 仓库 `update` Environment 缺 `TAURI_SIGNING_PRIVATE_KEY` | 中止；让用户去 GitHub Settings → Environments → update 配置密钥 |
 | CI 报 "Signing without password." 但没 .sig | Tauri 2.11.4 signer 静默 bug | 已通过强制 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""` 规避；如再现，检查 `.github/workflows/release.yml` 第 37–40 步是否被改掉 |
-| CI 报 "Public key mismatch" | `tauri.conf.json` 里的 pubkey 与新 `TAURI_SIGNING_PRIVATE_KEY` 不匹配 | 中止；让用户确认密钥来源一致后再重发 tag（需先 `git tag -d vX.Y.Z && git push github :refs/tags/vX.Y.Z` 删旧 tag） |
+| CI 报 "Public key mismatch" | `tauri.conf.json` 里的 pubkey 与新 `TAURI_SIGNING_PRIVATE_KEY` 不匹配 | 中止；让用户确认密钥来源一致。已推送的 tag 不删除、不强推覆盖，由负责人决定后续处理 |
 | macOS 在 Validate Apple signing credentials 失败 | `update` Environment 缺少 Apple 证书或公证 secret | 按 `scripts/release/README.md` 配齐 5 项；不得绕过校验发布未公证包 |
 | macOS 报 certificate does not match / 找不到签名身份 | `.p12` 不是 Developer ID Application、未含私钥，或证书已失效 | 重新导出有效 Developer ID 证书与私钥并更新 Base64 secret |
 | notarytool 返回 Invalid / Gatekeeper 评估失败 | 公证详情中有具体签名或恶意组件检查问题 | 用脚本输出的 submission id 查询 notarytool log，修复后重新构建；不要上传未通过产物 |
-| `gh run watch` 失败 / `assets` 缺文件 | CI 编译/上传失败 | 中止；贴 CI 日志给用户，按 `release.yml` 排错后重发 tag（先删旧 tag） |
+| CI run 失败 / `assets` 缺文件 | CI 编译/上传失败 | 中止；贴 CI 日志给用户。不删 tag 重推；代码修复需另起版本号，macOS 公证/网络问题可在 draft 存在时用 `macos_only=true` 恢复 |
 | draft 已存在但本机没 tag | 之前发过又删了本地 tag | 中止；`gh release view vX.Y.Z` 看状态，必要时 `gh release delete` |
 
 ## 旧流程：本地打包（仅在 CI 不可用或排查时使用）

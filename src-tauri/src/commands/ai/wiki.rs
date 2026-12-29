@@ -199,15 +199,38 @@ pub async fn ai_regenerate_wiki_page(
     request: RegenerateWikiPageRequest,
     on_progress: Channel<String>,
 ) -> AppResult<RegeneratedWikiPage> {
-    let run = RegisteredRun::new(request.run_id);
     let data_dir = crate::app_data_dir(&app)?;
-    let _guard = wiki::operation_guard(&wiki::wiki_dir_at(&data_dir, &request.project_path))?;
-    let config = wiki::load_wiki_config_internal(&app, &request.project_path)?;
-    let page_title = request.page.title.clone();
-    let project_path = request.project_path.clone();
-    let model_name = generate_builtin_page_to_disk(
+    regenerate_wiki_page_core(
         &data_dir,
         &db,
+        request,
+        Arc::new(move |content| {
+            let _ = on_progress.send(content);
+        }),
+    )
+    .await
+}
+
+/// 单页 Wiki 重生成共享核心(GUI 与 headless CLI 共用,不依赖 AppHandle):
+/// 全程持有该 Wiki 目录的 `operation_guard`,复用 `config.json` 的模型/思考配置,
+/// 页面经暂存与校验原子提升后才替换正式页(失败/取消自动清理暂存、不动正式页),
+/// 成功后提交内部 wiki git 快照。不触发 wiki_update Hook 与桌面通知。
+pub(crate) async fn regenerate_wiki_page_core(
+    data_dir: &std::path::Path,
+    db: &Db,
+    request: RegenerateWikiPageRequest,
+    on_progress: Arc<dyn Fn(String) + Send + Sync>,
+) -> AppResult<RegeneratedWikiPage> {
+    let run = RegisteredRun::new(request.run_id);
+    let wiki_dir = wiki::wiki_dir_at(data_dir, &request.project_path);
+    let _guard = wiki::operation_guard(&wiki_dir)?;
+    // 已在上方持有 operation_guard,直接读 config.json(缺失时回退默认配置),
+    // 不能再调内部会走 save_config_in 重复抢锁的 load_wiki_config_at。
+    let config = wiki::load_config_in(&wiki_dir)?;
+    let page_title = request.page.title.clone();
+    let model_name = generate_builtin_page_to_disk(
+        data_dir,
+        db,
         &run.id,
         &request.project_path,
         &request.page,
@@ -216,9 +239,7 @@ pub async fn ai_regenerate_wiki_page(
         config.model.as_deref(),
         config.thinking.as_deref(),
         &run.token,
-        Arc::new(move |content| {
-            let _ = on_progress.send(content);
-        }),
+        on_progress,
         Arc::new(|_| {}),
         Arc::new(|_| {}),
     )
@@ -227,9 +248,9 @@ pub async fn ai_regenerate_wiki_page(
         model: model_name,
         generator: "builtin".into(),
     };
-    if let Err(error) = wiki::commit_wiki(
-        app,
-        project_path,
+    if let Err(error) = wiki::commit_wiki_at(
+        data_dir,
+        &request.project_path,
         wiki::WikiCommitKind::Page,
         Some(page_title),
     ) {

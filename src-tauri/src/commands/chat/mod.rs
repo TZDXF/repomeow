@@ -31,6 +31,7 @@ use crate::path_util::clean_str;
 use crate::time_util::now_ts_nanos;
 mod compaction;
 mod events;
+pub(crate) mod headless;
 mod history;
 pub use history::*;
 mod session;
@@ -162,13 +163,17 @@ impl CancelCell {
     }
 }
 
+/// 事件汇回调(GUI 包装为 Channel::send,无头 CLI 直接消费事件回调)。
+type ChatEventSinkFn = Arc<dyn Fn(ChatEvent) + Send + Sync>;
+
 /// 事件汇:监听器在会话构建时捕获本槽,回合开始时放入本次 chat_send 的
-/// Channel,结束时取出,保证事件始终发给当前调用方。
-type EventSink = Arc<Mutex<Option<Channel<ChatEvent>>>>;
+/// 事件回调,结束时取出,保证事件始终发给当前调用方。
+type EventSink = Arc<Mutex<Option<ChatEventSinkFn>>>;
 
 fn sink_send(sink: &EventSink, event: ChatEvent) {
-    if let Some(channel) = sink.lock().unwrap().as_ref() {
-        let _ = channel.send(event);
+    let callback = sink.lock().unwrap().clone();
+    if let Some(callback) = callback {
+        callback(event);
     }
 }
 
@@ -274,7 +279,16 @@ pub async fn chat_send(
     let started = Instant::now();
     let run = RegisteredChatRun::new(run_id.clone(), session_key);
     session.cancel_cell.set(run.token.clone());
-    session.sink.lock().unwrap().replace(on_event.clone());
+    {
+        let channel = on_event.clone();
+        session
+            .sink
+            .lock()
+            .unwrap()
+            .replace(Arc::new(move |event: ChatEvent| {
+                let _ = channel.send(event);
+            }));
+    }
     *session.run_id.lock().unwrap() = run_id;
     *session.usage.lock().unwrap() = Usage::zero();
 

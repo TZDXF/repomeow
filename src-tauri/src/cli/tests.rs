@@ -32,12 +32,16 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn cli_head_detection_only_accepts_known_subcommands() {
-    for head in [
+    // 与 Commands 一一对应的 22 个顶层业务组(不含内部 __service-runner 与 help/version flag)。
+    const HEADS: [&str; 22] = [
         "wiki",
         "project",
+        "workspace",
         "report",
         "tag",
         "script",
+        "hook",
+        "notify",
         "pin",
         "hidden",
         "resource",
@@ -46,10 +50,28 @@ fn cli_head_detection_only_accepts_known_subcommands() {
         "account",
         "file",
         "terminal",
-        "workspace",
-    ] {
+        "service",
+        "cli",
+        "settings",
+        "toolchain",
+        "jdk",
+        "chat",
+    ];
+    for head in HEADS {
         assert!(is_cli_head(head), "should enter CLI mode: {head}");
     }
+    // clap 实际顶层子命令集合与 is_cli_head 白名单双向一致
+    let mut clap_heads: Vec<String> = <Cli as clap::CommandFactory>::command()
+        .get_subcommands()
+        .map(|sub| sub.get_name().to_string())
+        .collect();
+    clap_heads.sort();
+    let mut expected_heads: Vec<String> = HEADS.iter().map(|s| (*s).to_string()).collect();
+    expected_heads.sort();
+    assert_eq!(
+        clap_heads, expected_heads,
+        "clap 顶层组与 22 组清单必须一致"
+    );
     for other in [
         "status",
         "commit_code",
@@ -231,6 +253,8 @@ async fn wiki_update_without_generated_wiki_is_a_noop() {
     let result = update_wiki_impl(
         project.to_string_lossy().into_owned(),
         None,
+        false,
+        false,
         Some(&data_root),
     )
     .await
@@ -375,17 +399,21 @@ fn wiki_pages_list_and_read_page() {
             project_directory: project_path.clone(),
             page_id: "overview".into(),
         },
+        0,
+        WIKI_PAGE_MAX_BYTES,
         Some(&data_root),
     )
     .unwrap();
-    assert!(page.content.contains("这是内容"));
-    assert!(!page.truncated);
+    assert!(page["content"].as_str().unwrap().contains("这是内容"));
+    assert!(!page["truncated"].as_bool().unwrap());
 
     let missing = read_wiki_page_impl(
         ReadWikiPageInput {
             project_directory: project_path,
             page_id: "nope".into(),
         },
+        0,
+        WIKI_PAGE_MAX_BYTES,
         Some(&data_root),
     )
     .unwrap_err();
@@ -988,12 +1016,18 @@ fn wiki_config_and_delete_lifecycle() {
 
     let got = wiki_config_get_impl(&project_path, Some(&data_root)).unwrap();
     assert_eq!(got["exists"], json!(false));
+    fs::write(
+        data_root.join("ai-config.json"),
+        r#"{"version":1,"providers":{"aether":{"baseUrl":"https://example.com/v1","apiKey":"sk-test","models":[{"id":"step-3.7-flash"}]}}}"#,
+    )
+    .unwrap();
 
     let set = wiki_config_set_impl(
         &project_path,
         Some("aether/step-3.7-flash".into()),
         Some("high".into()),
         Some(4),
+        false,
         Some(&data_root),
     )
     .unwrap();

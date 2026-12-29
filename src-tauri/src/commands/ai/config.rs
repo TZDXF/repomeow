@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 
+use serde::Serialize;
 use tauri::AppHandle;
 
 use crate::ai::catalog::{self, AiConfigFile, AiProvider};
@@ -12,16 +13,37 @@ use crate::ai::cc_switch::{self, CcSwitchScan};
 use crate::commands::open;
 use crate::error::{AppError, AppResult, ErrorCode};
 
+/// `ai_config_get` 返回:完整配置字段平铺 + 当前规范化 `configHash`。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiConfigSnapshot {
+    #[serde(flatten)]
+    pub config: AiConfigFile,
+    pub config_hash: String,
+}
+
 /// 读取 AI 接入配置;文件缺失/损坏时自动播种(含旧 settings.json 迁移)。
+/// 附带规范化内容 hash,供保存时通过 `expectedHash` 做乐观并发保护。
 #[tauri::command]
-pub fn ai_config_get(app: AppHandle) -> AppResult<AiConfigFile> {
-    Ok(catalog::load_ai_config_file(&app))
+pub fn ai_config_get(app: AppHandle) -> AppResult<AiConfigSnapshot> {
+    let dir = crate::app_data_dir(&app)?;
+    let (config, config_hash) = catalog::load_ai_config_file_with_hash_at(&dir)?;
+    Ok(AiConfigSnapshot {
+        config,
+        config_hash,
+    })
 }
 
 /// 保存 AI 接入配置(全量覆盖,原子写;保存前做引用归一化)。
+/// `expectedHash` 传入时与当前文件规范化 hash 比较,不一致返回 `ai_config_conflict` 不覆盖。
 #[tauri::command]
-pub fn ai_config_save(app: AppHandle, config: AiConfigFile) -> AppResult<()> {
-    catalog::save_ai_config_file(&app, &config)
+pub fn ai_config_save(
+    app: AppHandle,
+    config: AiConfigFile,
+    expected_hash: Option<String>,
+) -> AppResult<String> {
+    let dir = crate::app_data_dir(&app)?;
+    catalog::save_ai_config_file_checked_at(&dir, &config, expected_hash.as_deref())
 }
 
 /// 内置厂商目录(添加厂商对话框的候选清单;含各厂商预置模型,apiKey 恒为空)。

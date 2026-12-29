@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::{json, Value};
 
 use crate::commands::hook::store;
-use crate::models::{ProjectHookInput, ProjectHookRun};
+use crate::models::{ProjectHook, ProjectHookInput, ProjectHookRun};
 use crate::path_util::clean_str;
 use crate::terminal_ipc::TerminalIpcRequest;
 
@@ -55,7 +55,7 @@ pub(super) enum HookCommands {
         #[arg(long)]
         batch_id: Option<String>,
     },
-    /// 创建 Hook 配置(仅创建,不支持编辑;启停用 set-enabled)
+    /// 创建 Hook 配置(仅创建,不做按 id 更新;局部编辑请用 hook update,启停用 set-enabled)
     Save {
         /// 项目目录(与 --project-id 二选一)
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
@@ -88,6 +88,51 @@ pub(super) enum HookCommands {
         #[arg(long, num_args = 1, value_parser = clap::builder::BoolishValueParser::new())]
         enabled: Option<bool>,
     },
+    /// 局部更新指定 Hook(未传字段保留原值;至少传一个字段)
+    Update {
+        /// Hook id
+        #[arg(long)]
+        id: i64,
+        /// 新阶段(见 hook stages)
+        #[arg(long)]
+        stage: Option<String>,
+        /// 新动作类型
+        #[arg(long)]
+        kind: Option<String>,
+        /// 新目标标识
+        #[arg(long)]
+        target_key: Option<String>,
+        /// 新展示标签(传空字符串则按目标重新推导)
+        #[arg(long)]
+        label: Option<String>,
+        /// 新追加参数(传空字符串清空,允许以 -- 开头)
+        #[arg(long, allow_hyphen_values = true)]
+        args: Option<String>,
+        /// 新动作配置 JSON 字符串(传 "{}" 或空字符串清空)
+        #[arg(long)]
+        action_config: Option<String>,
+        /// 新项目内相对工作目录(传空字符串清空)
+        #[arg(long)]
+        working_dir: Option<String>,
+        /// 启用状态(--enabled true 或 false)
+        #[arg(long, num_args = 1, value_parser = clap::builder::BoolishValueParser::new())]
+        enabled: Option<bool>,
+    },
+    /// 按指定顺序重排项目某阶段的全部 Hook(必须无遗漏、无重复地列出该阶段所有 id)
+    Reorder {
+        /// 项目目录(与 --project-id 二选一)
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
+        project_directory: Option<String>,
+        /// 项目 id(与 --project-directory 二选一)
+        #[arg(long)]
+        project_id: Option<i64>,
+        /// 阶段
+        #[arg(long)]
+        stage: String,
+        /// 该阶段全部 Hook id 按目标顺序给出(逗号分隔或重复传)
+        #[arg(long, required = true, value_delimiter = ',')]
+        ids: Vec<i64>,
+    },
     /// 删除指定 Hook
     Delete {
         /// Hook id
@@ -103,7 +148,7 @@ pub(super) enum HookCommands {
         #[arg(long, num_args = 1, value_parser = clap::builder::BoolishValueParser::new())]
         enabled: bool,
     },
-    /// 触发执行 Hook(默认等待全部结束;失败退出码非 0,执行依赖桌面进程)
+    /// 触发执行 Hook(默认等待全部结束;失败退出码非 0。默认经桌面执行,桌面未运行会拉起 GUI;CI/无头必须显式加 --headless)
     Run {
         /// 项目目录(与 --project-id 二选一;指定 --hook-id 时可省略)
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
@@ -120,12 +165,27 @@ pub(super) enum HookCommands {
         /// 执行所在 worktree 目录(默认主工作区)
         #[arg(long, value_parser = crate::path_util::absolute_project_path)]
         work_dir: Option<String>,
-        /// 只触发不等待结果,立即返回 batchId
+        /// 只触发不等待结果,立即返回 batchId。注意:仅桌面模式有效,不能阻止拉起桌面 GUI;与 --headless 互斥(退出码 2)
         #[arg(long)]
         no_wait: bool,
-        /// 等待超时秒数(必须 > 0,默认 900)
+        /// 等待超时秒数(必须 > 0,默认 900;仅桌面模式轮询生效)
         #[arg(long, default_value_t = DEFAULT_RUN_TIMEOUT_SECS)]
         timeout_secs: i64,
+        /// 无头本地执行:全程不调用 execute_via_desktop、绝不拉起桌面。支持全部 6 类动作(packageScript/customCommand/inlineCommand/dockerCompose 在本地非 PTY shell 子进程运行,无终端 Tab 与 sessionId;webhook 走 HTTP;aiPrompt 按数据目录配置调 AI)。串行失败即停,失败退出 1 并在 stderr detail 带汇总 JSON
+        #[arg(long)]
+        headless: bool,
+    },
+    /// 清理项目(可选阶段)的 Hook 运行历史,返回删除条数
+    ClearRuns {
+        /// 项目目录(与 --project-id 二选一)
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
+        project_directory: Option<String>,
+        /// 项目 id(与 --project-directory 二选一)
+        #[arg(long)]
+        project_id: Option<i64>,
+        /// 仅清理指定阶段;省略则清理该项目全部阶段
+        #[arg(long)]
+        stage: Option<String>,
     },
 }
 
@@ -173,15 +233,15 @@ fn validate_kind(kind: &str) -> Result<(), ToolFailure> {
 }
 
 /// 构造创建参数:必填 stage/kind,其余可选字段使用默认值。
-pub(super) fn build_hook_input(
-    patch: &HookSavePatch,
-) -> Result<ProjectHookInput, ToolFailure> {
-    let stage = patch.stage.clone().ok_or_else(|| {
-        ToolFailure::new("invalid_arguments", "创建 Hook 必须指定 --stage")
-    })?;
-    let kind = patch.kind.clone().ok_or_else(|| {
-        ToolFailure::new("invalid_arguments", "创建 Hook 必须指定 --kind")
-    })?;
+pub(super) fn build_hook_input(patch: &HookSavePatch) -> Result<ProjectHookInput, ToolFailure> {
+    let stage = patch
+        .stage
+        .clone()
+        .ok_or_else(|| ToolFailure::new("invalid_arguments", "创建 Hook 必须指定 --stage"))?;
+    let kind = patch
+        .kind
+        .clone()
+        .ok_or_else(|| ToolFailure::new("invalid_arguments", "创建 Hook 必须指定 --kind"))?;
     validate_stage(&stage)?;
     validate_kind(&kind)?;
     Ok(ProjectHookInput {
@@ -193,6 +253,57 @@ pub(super) fn build_hook_input(
         action_config: patch.action_config.clone().unwrap_or_default(),
         working_dir: patch.working_dir.clone().unwrap_or_default(),
         enabled: patch.enabled.unwrap_or(true),
+    })
+}
+
+fn build_updated_hook_input(
+    existing: &ProjectHook,
+    patch: &HookSavePatch,
+) -> Result<ProjectHookInput, ToolFailure> {
+    let has_change = patch.stage.is_some()
+        || patch.kind.is_some()
+        || patch.target_key.is_some()
+        || patch.label.is_some()
+        || patch.args.is_some()
+        || patch.action_config.is_some()
+        || patch.working_dir.is_some()
+        || patch.enabled.is_some();
+    if !has_change {
+        return Err(ToolFailure::new(
+            "invalid_arguments",
+            "hook update 至少指定一个要更新的字段",
+        ));
+    }
+    if let Some(stage) = &patch.stage {
+        validate_stage(stage)?;
+    }
+    if let Some(kind) = &patch.kind {
+        validate_kind(kind)?;
+    }
+    Ok(ProjectHookInput {
+        stage: patch
+            .stage
+            .clone()
+            .unwrap_or_else(|| existing.stage.clone()),
+        kind: patch.kind.clone().unwrap_or_else(|| existing.kind.clone()),
+        target_key: patch
+            .target_key
+            .clone()
+            .unwrap_or_else(|| existing.target_key.clone()),
+        label: patch
+            .label
+            .clone()
+            .unwrap_or_else(|| existing.label.clone()),
+        args: patch.args.clone().unwrap_or_else(|| existing.args.clone()),
+        action_config: patch
+            .action_config
+            .clone()
+            .unwrap_or_else(|| existing.action_config.clone()),
+        working_dir: patch
+            .working_dir
+            .clone()
+            .unwrap_or_else(|| existing.working_dir.clone()),
+        enabled: patch.enabled.unwrap_or(existing.enabled),
     })
 }
 
@@ -483,16 +594,110 @@ pub(super) async fn execute(command: HookCommands) -> Result<Value, ToolFailure>
                 let db = open_db(&root)?;
                 let conn = db.0.lock().unwrap();
                 let input = build_hook_input(&patch)?;
-                let (project_id, _) = resolve_project_target(
-                    &conn,
-                    project_id,
-                    project_directory.as_deref(),
-                    true,
-                )?
-                .expect("required project target");
+                let (project_id, _) =
+                    resolve_project_target(&conn, project_id, project_directory.as_deref(), true)?
+                        .expect("required project target");
                 let created = store::create_hook(&conn, project_id, &input, None)
                     .map_err(|e| map_app_err("创建 Hook 配置失败", e))?;
                 Ok(json!(created))
+            })
+            .await
+        }
+        HookCommands::Update {
+            id,
+            stage,
+            kind,
+            target_key,
+            label,
+            args,
+            action_config,
+            working_dir,
+            enabled,
+        } => {
+            let patch = HookSavePatch {
+                stage,
+                kind,
+                target_key,
+                label,
+                args,
+                action_config,
+                working_dir,
+                enabled,
+            };
+            super::blocking_tool("更新 Hook 任务失败", move || {
+                let root = data_root_or_default(None)?;
+                let db = open_db(&root)?;
+                let conn = db.0.lock().unwrap();
+                let existing = store::get_hook_by_id(&conn, id)
+                    .map_err(|e| map_app_err("查询 Hook 失败", e))?
+                    .ok_or_else(|| {
+                        ToolFailure::new("hook_not_found", format!("Hook {id} 不存在"))
+                    })?;
+                let input = build_updated_hook_input(&existing, &patch)?;
+                let updated = store::update_hook(&conn, id, &input)
+                    .map_err(|e| map_app_err("更新 Hook 配置失败", e))?
+                    .ok_or_else(|| {
+                        ToolFailure::new("hook_not_found", format!("Hook {id} 不存在"))
+                    })?;
+                Ok(json!(updated))
+            })
+            .await
+        }
+        HookCommands::Reorder {
+            project_directory,
+            project_id,
+            stage,
+            ids,
+        } => {
+            validate_stage(&stage)?;
+            if ids.is_empty() || ids.iter().any(|id| *id <= 0) {
+                return Err(ToolFailure::new(
+                    "invalid_arguments",
+                    "--ids 必须给出正整数 id 列表",
+                ));
+            }
+            super::blocking_tool("排序 Hook 任务失败", move || {
+                let root = data_root_or_default(None)?;
+                let db = open_db(&root)?;
+                let conn = db.0.lock().unwrap();
+                let (pid, _) =
+                    resolve_project_target(&conn, project_id, project_directory.as_deref(), true)?
+                        .expect("required project target");
+                let existing = store::list_stage_hooks(&conn, pid, &stage)
+                    .map_err(|e| map_app_err("查询阶段 Hook 失败", e))?;
+                let expected: std::collections::HashSet<i64> =
+                    existing.iter().map(|h| h.id).collect();
+                let got: std::collections::HashSet<i64> = ids.iter().copied().collect();
+                if got.len() != ids.len() || got != expected || existing.len() != ids.len() {
+                    return Err(ToolFailure::new(
+                        "invalid_arguments",
+                        "--ids 必须无重复、无遗漏地包含该项目该阶段的全部 Hook id",
+                    ));
+                }
+                store::reorder_hooks(&conn, pid, &stage, &ids)
+                    .map_err(|e| map_app_err("重排 Hook 失败", e))?;
+                Ok(json!({ "reordered": true, "projectId": pid, "stage": stage, "ids": ids }))
+            })
+            .await
+        }
+        HookCommands::ClearRuns {
+            project_directory,
+            project_id,
+            stage,
+        } => {
+            if let Some(stage) = stage.as_deref() {
+                validate_stage(stage)?;
+            }
+            super::blocking_tool("清理 Hook 历史任务失败", move || {
+                let root = data_root_or_default(None)?;
+                let db = open_db(&root)?;
+                let conn = db.0.lock().unwrap();
+                let (pid, _) =
+                    resolve_project_target(&conn, project_id, project_directory.as_deref(), true)?
+                        .expect("required project target");
+                let deleted = store::clear_hook_runs_filtered(&conn, pid, stage.as_deref())
+                    .map_err(|e| map_app_err("清理 Hook 运行历史失败", e))?;
+                Ok(json!({ "projectId": pid, "stage": stage, "deleted": deleted }))
             })
             .await
         }
@@ -525,6 +730,7 @@ pub(super) async fn execute(command: HookCommands) -> Result<Value, ToolFailure>
             work_dir,
             no_wait,
             timeout_secs,
+            headless,
         } => {
             run_hooks(
                 RunHooksOptions {
@@ -535,6 +741,7 @@ pub(super) async fn execute(command: HookCommands) -> Result<Value, ToolFailure>
                     work_dir,
                     no_wait,
                     timeout_secs,
+                    headless,
                 },
                 None,
             )
@@ -551,6 +758,7 @@ struct RunHooksOptions {
     work_dir: Option<String>,
     no_wait: bool,
     timeout_secs: i64,
+    headless: bool,
 }
 
 async fn run_hooks(
@@ -561,6 +769,12 @@ async fn run_hooks(
         return Err(ToolFailure::new(
             "invalid_arguments",
             "--timeout-secs 必须大于 0",
+        ));
+    }
+    if options.headless && options.no_wait {
+        return Err(ToolFailure::new(
+            "invalid_arguments",
+            "--headless 不支持 --no-wait(无头进程退出前必须等子进程收尾);请去掉 --no-wait",
         ));
     }
     if options.stage.is_none() && options.hook_id.is_none() {
@@ -629,6 +843,39 @@ async fn run_hooks(
             (pid, main_path, stage)
         }
     };
+
+    if options.headless {
+        // 无头路径绝不调用 execute_via_desktop(不会 spawn 桌面),直接在当前 CLI 进程执行。
+        let root = data_root_or_default(data_root.as_deref())?;
+        let db = open_db(&root)?;
+        let outcome = crate::commands::hook::runner::run_manual_hooks_headless(
+            &db,
+            &root,
+            pid,
+            &resolved_stage,
+            options.hook_id,
+            options.work_dir.as_deref().map(clean_str),
+        )
+        .await
+        .map_err(|e| map_app_err("无头执行 Hook 失败", e))?;
+        let runs = load_batch_runs(Some(root), outcome.batch_id.clone())?;
+        let summary = summarize_runs(&runs);
+        let mut value = batch_summary_value(&outcome.batch_id, pid, &summary, &runs);
+        value["stage"] = json!(outcome.stage);
+        value["headless"] = json!(true);
+        if summary.failed > 0 {
+            let detail = serde_json::to_string(&value).unwrap_or_default();
+            return Err(ToolFailure::new(
+                "hook_run_failed",
+                format!(
+                    "{}/{} 个 Hook 执行失败(无头)",
+                    summary.failed, summary.total
+                ),
+            )
+            .with_detail(detail));
+        }
+        return Ok(value);
+    }
 
     let request = TerminalIpcRequest::RunHooks {
         project_directory: clean_str(&main_path),
@@ -870,8 +1117,17 @@ mod tests {
             vec!["--notify-on-failure", "true"],
         ] {
             let mut args = vec![
-                "repomeow", "hook", "save", "--project-id", "2", "--stage", "commit",
-                "--kind", "inlineCommand", "--target-key", "pnpm lint",
+                "repomeow",
+                "hook",
+                "save",
+                "--project-id",
+                "2",
+                "--stage",
+                "commit",
+                "--kind",
+                "inlineCommand",
+                "--target-key",
+                "pnpm lint",
             ];
             args.extend(extra);
             assert!(super::super::Cli::try_parse_from(args).is_err());

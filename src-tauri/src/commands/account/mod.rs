@@ -338,9 +338,15 @@ async fn fetch_all_repos(row: &AccountRow) -> AppResult<Vec<RemoteRepo>> {
 /// 一次拉取账号下全部仓库(前端只做客户端搜索过滤)
 #[tauri::command]
 pub async fn list_account_repos(db: State<'_, Db>, account_id: i64) -> AppResult<Vec<RemoteRepo>> {
+    list_account_repos_core(&db, account_id).await
+}
+
+/// `list_account_repos` 的纯实现(供 GUI command 与 CLI 共用)。
+pub(crate) async fn list_account_repos_core(
+    db: &Db,
+    account_id: i64,
+) -> AppResult<Vec<RemoteRepo>> {
     // GitHub CLI 虚拟账号:不查库,token 取自 gh(进程调用放 blocking 线程)。
-    // gh 相关失败已按「未找到 / 未登录 / 调用失败 / 输出无法解析」分类返回,
-    // 不再让前端只看到空列表。
     if account_id < 0 {
         return glab::repos(account_id).await;
     }
@@ -372,4 +378,81 @@ pub async fn list_account_repos(db: State<'_, Db>, account_id: i64) -> AppResult
         }
     }
     result
+}
+
+/// 按 owner 过滤 + 页码切分(纯函数,便于不联网测试分页与过滤规则)。
+pub(crate) fn filter_and_paginate_repos(
+    repos: Vec<RemoteRepo>,
+    owner: Option<&str>,
+    page: u32,
+    limit: u32,
+) -> (usize, Vec<RemoteRepo>) {
+    let owner_filter = owner
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| v.to_ascii_lowercase());
+    let filtered: Vec<RemoteRepo> = repos
+        .into_iter()
+        .filter(|repo| {
+            owner_filter
+                .as_ref()
+                .is_none_or(|expected| repo.owner.to_ascii_lowercase() == *expected)
+        })
+        .collect();
+    let total = filtered.len();
+    let limit = limit.clamp(1, 1000) as usize;
+    let start = (page.max(1) as usize - 1).saturating_mul(limit).min(total);
+    let end = start.saturating_add(limit).min(total);
+    (total, filtered[start..end].to_vec())
+}
+
+/// `account cli-status` 只读探测:`gh`/`glab` 是否安装、登录身份/组织,以及
+/// `settings.json` 中的虚拟账号开关(`enableGhCli`/`enableGlabCli`,缺省 false)。
+/// 不写 GUI 状态缓存,也不修改 settings。
+pub(crate) async fn cli_tool_status(
+    data_root: &std::path::Path,
+    provider: Option<&str>,
+) -> serde_json::Value {
+    let want_gh = provider.is_none_or(|p| p == "gh");
+    let want_glab = provider.is_none_or(|p| p == "glab");
+    let mut out = serde_json::Map::new();
+    if want_gh {
+        let status = gh::probe_gh_status_for_cli().await;
+        out.insert(
+            "gh".to_string(),
+            serde_json::json!({
+                "installed": status.state != gh::GH_STATE_NOT_FOUND,
+                "loggedIn": status.state == gh::GH_STATE_AVAILABLE,
+                "state": status.state,
+                "path": status.gh_path,
+                "version": status.version,
+                "username": status.login,
+                "name": status.name,
+                "organizations": status.organizations,
+                "errorCode": status.error_code,
+                "error": status.error_message,
+            }),
+        );
+    }
+    if want_glab {
+        let probe = glab::probe_glab_status_for_cli().await;
+        out.insert("glab".to_string(), serde_json::json!(probe));
+    }
+    let settings: serde_json::Value = std::fs::read_to_string(data_root.join("settings.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+    let enabled_flag = |key: &str| {
+        settings
+            .get(key)
+            .is_some_and(|v| v.as_bool().unwrap_or_else(|| v.as_str() == Some("true")))
+    };
+    out.insert(
+        "virtualAccounts".to_string(),
+        serde_json::json!({
+            "enableGhCli": enabled_flag("enableGhCli"),
+            "enableGlabCli": enabled_flag("enableGlabCli"),
+        }),
+    );
+    serde_json::Value::Object(out)
 }

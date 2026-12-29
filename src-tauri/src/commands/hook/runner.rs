@@ -924,7 +924,11 @@ fn hook_failure_notification_text(
             format!("⚠️ {project_name} Hook failed"),
             format!(
                 "Hook: {hook_label}\nStage: {stage_label} · Exit code: {exit_label}\n{}",
-                if short_detail.is_empty() { "Execution failed" } else { &short_detail }
+                if short_detail.is_empty() {
+                    "Execution failed"
+                } else {
+                    &short_detail
+                }
             ),
         )
     } else {
@@ -932,7 +936,11 @@ fn hook_failure_notification_text(
             format!("⚠️ {project_name} Hook 执行失败"),
             format!(
                 "Hook：{hook_label}\n阶段：{stage_label} · 退出码：{exit_label}\n{}",
-                if short_detail.is_empty() { "执行失败" } else { &short_detail }
+                if short_detail.is_empty() {
+                    "执行失败"
+                } else {
+                    &short_detail
+                }
             ),
         )
     }
@@ -1039,10 +1047,10 @@ async fn run_queue_item(app: &AppHandle, item: QueueItem) {
                 .map(|db| {
                     let conn = lock_poison(&db.0);
                     store::list_stage_hooks(&conn, ctx.project_id, &ctx.stage)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|h| h.enabled)
-                    .collect()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter(|h| h.enabled)
+                        .collect()
                 })
                 .unwrap_or_default();
             let batch_id = next_batch_id();
@@ -1104,6 +1112,315 @@ async fn queue_worker(app: AppHandle, key: (i64, String)) {
             None => break,
         }
     }
+}
+
+// ── 无头执行核心(CLI / headless 报告调度共用,不依赖 AppHandle 或桌面终端) ──
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct HeadlessBatchOutcome {
+    pub(crate) batch_id: String,
+    pub(crate) stage: String,
+    pub(crate) succeeded: usize,
+    pub(crate) failed: usize,
+    pub(crate) skipped: usize,
+    pub(crate) failures: Vec<String>,
+}
+
+async fn execute_one_hook_headless(
+    db: &Db,
+    data_dir: &Path,
+    hook: &ProjectHook,
+    ctx: &HookTriggerContext,
+) -> HookOutcome {
+    if is_command_kind(&hook.kind) {
+        let base_cwd = base_cwd_for_hook(ctx);
+        let args_rendered = actions::render_template(&hook.args, ctx);
+        let resolved = {
+            let conn = lock_poison(&db.0);
+            actions::resolve_command_action_with_conn(&conn, &base_cwd, hook, &args_rendered)
+        };
+        let (command, cwd) = match resolved {
+            Ok(pair) => pair,
+            Err(err) => {
+                return HookOutcome {
+                    status: "failed",
+                    exit_code: None,
+                    session_id: None,
+                    error_message: app_error_detail(&err),
+                    output_summary: String::new(),
+                };
+            }
+        };
+        if !Path::new(&cwd).is_dir() {
+            return HookOutcome {
+                status: "failed",
+                exit_code: None,
+                session_id: None,
+                error_message: format!("工作目录不存在: {cwd}"),
+                output_summary: String::new(),
+            };
+        }
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut cmd = tokio::process::Command::new("cmd");
+            cmd.args(["/C", &command]);
+            cmd
+        };
+        #[cfg(not(windows))]
+        let mut cmd = {
+            let mut cmd = tokio::process::Command::new("sh");
+            cmd.args(["-c", &command]);
+            cmd
+        };
+        cmd.current_dir(&cwd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .envs(actions::build_hook_env(ctx));
+        match tokio::time::timeout(Duration::from_secs(HOOK_TIMEOUT_SECS), cmd.output()).await {
+            Ok(Ok(output)) => {
+                let code = output.status.code();
+                let mut text = String::from_utf8_lossy(&output.stdout).to_string();
+                if !output.stderr.is_empty() {
+                    if !text.is_empty() && !text.ends_with('\n') {
+                        text.push('\n');
+                    }
+                    text.push_str(&String::from_utf8_lossy(&output.stderr));
+                }
+                let summary = tail_lines_and_chars(&text, 30, 3000);
+                if output.status.success() {
+                    HookOutcome {
+                        status: "succeeded",
+                        exit_code: code,
+                        session_id: None,
+                        error_message: String::new(),
+                        output_summary: summary,
+                    }
+                } else {
+                    HookOutcome {
+                        status: "failed",
+                        exit_code: code,
+                        session_id: None,
+                        error_message: match code {
+                            Some(code) => format!("命令退出码非零: {code}"),
+                            None => "命令被信号终止或未返回退出码".to_string(),
+                        },
+                        output_summary: summary,
+                    }
+                }
+            }
+            Ok(Err(err)) => HookOutcome {
+                status: "failed",
+                exit_code: None,
+                session_id: None,
+                error_message: format!("进程启动失败: {err}"),
+                output_summary: String::new(),
+            },
+            Err(_) => HookOutcome {
+                status: "timeout",
+                exit_code: None,
+                session_id: None,
+                error_message: format!("执行超时(超过 {HOOK_TIMEOUT_SECS} 秒)"),
+                output_summary: String::new(),
+            },
+        }
+    } else {
+        let fut = actions::execute_non_command_action_headless(db, data_dir, hook, ctx);
+        match tokio::time::timeout(Duration::from_secs(HOOK_TIMEOUT_SECS), fut).await {
+            Ok(Ok(summary)) => HookOutcome {
+                status: "succeeded",
+                exit_code: None,
+                session_id: None,
+                error_message: String::new(),
+                output_summary: truncate_chars(&clean_output_text(&summary), 2000),
+            },
+            Ok(Err(err)) => {
+                let detail = app_error_detail(&err);
+                HookOutcome {
+                    status: "failed",
+                    exit_code: None,
+                    session_id: None,
+                    error_message: truncate_chars(&detail, 1000),
+                    output_summary: String::new(),
+                }
+            }
+            Err(_) => HookOutcome {
+                status: "timeout",
+                exit_code: None,
+                session_id: None,
+                error_message: format!("执行超时(超过 {HOOK_TIMEOUT_SECS} 秒)"),
+                output_summary: String::new(),
+            },
+        }
+    }
+}
+
+fn load_enabled_hooks_for_ctx(db: &Db, ctx: &HookTriggerContext) -> Vec<ProjectHook> {
+    let conn = lock_poison(&db.0);
+    store::list_stage_hooks(&conn, ctx.project_id, &ctx.stage)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|h| h.enabled)
+        .collect()
+}
+
+async fn execute_headless_selection(
+    db: &Db,
+    data_dir: &Path,
+    ctx: &HookTriggerContext,
+    hooks: Vec<ProjectHook>,
+) -> AppResult<HeadlessBatchOutcome> {
+    let lock = pre_stage_lock(ctx.project_id, &ctx.stage);
+    let _stage_guard = lock.lock().await;
+    let batch_id = next_batch_id();
+    let mut outcome = HeadlessBatchOutcome {
+        batch_id: batch_id.clone(),
+        stage: ctx.stage.clone(),
+        ..HeadlessBatchOutcome::default()
+    };
+    if hooks.is_empty() {
+        return Ok(outcome);
+    }
+
+    let precreated = {
+        let conn = lock_poison(&db.0);
+        store::insert_queued_runs(
+            &conn,
+            &batch_id,
+            ctx.project_id,
+            &hooks,
+            &ctx.trigger_source,
+        )?
+    };
+    for (idx, hook) in hooks.iter().enumerate() {
+        let start_ms = now_ms();
+        let run_id = precreated[idx];
+        {
+            let conn = lock_poison(&db.0);
+            update_hook_run_running(&conn, run_id)?;
+        }
+        let result = execute_one_hook_headless(db, data_dir, hook, ctx).await;
+        let ok = result.status == "succeeded";
+        {
+            let conn = lock_poison(&db.0);
+            finish_hook_run(&conn, run_id, start_ms, &result)?;
+        }
+        if ok {
+            outcome.succeeded += 1;
+        } else {
+            outcome.failed += 1;
+            let reason = if let Some(code) = result.exit_code {
+                format!("{}(退出码 {code})", result.error_message)
+            } else if result.error_message.is_empty() {
+                result.status.to_string()
+            } else {
+                result.error_message.clone()
+            };
+            outcome.failures.push(format!("{}: {}", hook.label, reason));
+        }
+        if !ok {
+            let remaining: Vec<i64> = precreated[idx + 1..].to_vec();
+            {
+                let conn = lock_poison(&db.0);
+                mark_hook_runs_skipped(&conn, &remaining);
+            }
+            outcome.skipped = remaining.len();
+            break;
+        }
+    }
+    if let Ok(conn) = db.0.lock() {
+        let _ = store::prune_hook_runs(&conn, ctx.project_id);
+    }
+    Ok(outcome)
+}
+
+/// 手动无头触发:--hook-id 指定单条时忽略 enabled 并以 Hook 自身 stage 为准;
+/// 否则执行指定 stage 的全部 enabled Hook。全程不启动桌面进程或 PTY 会话。
+pub(crate) async fn run_manual_hooks_headless(
+    db: &Db,
+    data_dir: &Path,
+    project_id: i64,
+    stage: &str,
+    hook_id: Option<i64>,
+    work_dir: Option<String>,
+) -> AppResult<HeadlessBatchOutcome> {
+    let (project_name, project_path, effective_stage, hooks) = {
+        let conn = lock_poison(&db.0);
+        let (name, path): (String, String) = conn.query_row(
+            "SELECT name, path FROM projects WHERE id = ?1 AND archived_at IS NULL",
+            params![project_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if let Some(hid) = hook_id {
+            let hook = store::get_hook(&conn, hid, project_id)?
+                .ok_or_else(|| AppError::coded(ErrorCode::HookCommandNotFound, hid.to_string()))?;
+            let effective = hook.stage.clone();
+            (name, path, effective, vec![hook])
+        } else {
+            if !store::STAGES.contains(&stage) {
+                return Err(AppError::coded(ErrorCode::HookStageUnknown, stage));
+            }
+            let hooks: Vec<ProjectHook> = store::list_stage_hooks(&conn, project_id, stage)?
+                .into_iter()
+                .filter(|h| h.enabled)
+                .collect();
+            (name, path, stage.to_string(), hooks)
+        }
+    };
+    let work_dir_clean = work_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(clean_str)
+        .unwrap_or_else(|| clean_str(&project_path));
+    let (branch, new_head) = repo_branch_and_head(&work_dir_clean);
+    let ctx = HookTriggerContext {
+        project_id,
+        project_name,
+        project_path,
+        work_dir: Some(work_dir_clean),
+        branch,
+        trigger_source: "manual".to_string(),
+        stage: effective_stage,
+        old_head: None,
+        new_head,
+        changed_files: Vec::new(),
+        wiki_updated_pages: Vec::new(),
+        report_schedule_name: None,
+    };
+    execute_headless_selection(db, data_dir, &ctx, hooks).await
+}
+
+/// 前置拦截阶段的无头实现:与 GUI run_pre_stage_hooks 同为串行、失败即停、失败返回 HookStageBlocked。
+pub(crate) async fn run_pre_stage_hooks_headless(
+    db: &Db,
+    data_dir: &Path,
+    ctx: &HookTriggerContext,
+) -> AppResult<()> {
+    if ctx.project_id <= 0 || !store::STAGES.contains(&ctx.stage.as_str()) {
+        return Ok(());
+    }
+    let hooks = load_enabled_hooks_for_ctx(db, ctx);
+    if hooks.is_empty() {
+        return Ok(());
+    }
+    let outcome = execute_headless_selection(db, data_dir, ctx, hooks).await?;
+    if outcome.failed > 0 {
+        let detail = truncate_chars(&outcome.failures.join("; "), 500);
+        return Err(AppError::coded(ErrorCode::HookStageBlocked, detail));
+    }
+    Ok(())
+}
+
+/// 事后阶段(如 report_after)的无头实现:等待启用 Hook 全部执行完,返回批次统计。
+pub(crate) async fn run_stage_hooks_headless(
+    db: &Db,
+    data_dir: &Path,
+    ctx: &HookTriggerContext,
+) -> AppResult<HeadlessBatchOutcome> {
+    let hooks = load_enabled_hooks_for_ctx(db, ctx);
+    execute_headless_selection(db, data_dir, ctx, hooks).await
 }
 
 #[cfg(test)]
@@ -1315,10 +1632,7 @@ mod tests {
             work_dir: Some("/repo/worktrees/feat/".into()),
             ..HookTriggerContext::default()
         };
-        assert_eq!(
-            base_cwd_for_hook(&ctx),
-            clean_str("/repo/worktrees/feat")
-        );
+        assert_eq!(base_cwd_for_hook(&ctx), clean_str("/repo/worktrees/feat"));
         let no_wt = HookTriggerContext {
             work_dir: Some("  ".into()),
             ..ctx
@@ -1329,15 +1643,19 @@ mod tests {
     #[test]
     fn system_failure_notification_contains_hook_exit_and_tail_detail() {
         let (zh_title, zh_body) = hook_failure_notification_text(
-            "zh-CN", "RepoMeow", "lint", "推送前", Some(2), "error: lint failed",
+            "zh-CN",
+            "RepoMeow",
+            "lint",
+            "推送前",
+            Some(2),
+            "error: lint failed",
         );
         assert!(zh_title.contains("RepoMeow"));
         assert!(zh_body.contains("lint"));
         assert!(zh_body.contains("退出码：2"));
         assert!(zh_body.contains("lint failed"));
-        let (en_title, en_body) = hook_failure_notification_text(
-            "en-US", "RepoMeow", "build", "commit", None, "boom",
-        );
+        let (en_title, en_body) =
+            hook_failure_notification_text("en-US", "RepoMeow", "build", "commit", None, "boom");
         assert_eq!(en_title, "⚠️ RepoMeow Hook failed");
         assert!(en_body.contains("Exit code: -"));
     }
