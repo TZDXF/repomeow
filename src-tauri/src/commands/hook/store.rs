@@ -102,6 +102,12 @@ pub(crate) fn get_hook(
         .optional()?)
 }
 
+pub(crate) fn get_hook_by_id(conn: &Connection, id: i64) -> AppResult<Option<ProjectHook>> {
+    Ok(conn
+        .query_row(&hook_select("id = ?1"), params![id], map_hook_row)
+        .optional()?)
+}
+
 pub(crate) fn list_hooks(conn: &Connection, project_id: i64) -> AppResult<Vec<ProjectHook>> {
     let sql = format!(
         "SELECT {HOOK_COLS} FROM project_hooks WHERE project_id = ?1 ORDER BY stage, sort_order, id"
@@ -293,9 +299,7 @@ pub(crate) fn create_hook(
             "SELECT id FROM project_hooks
              WHERE project_id = ?1 AND stage = ?2 AND id != ?3 ORDER BY sort_order, id",
         )?;
-        let rows = stmt.query_map(params![project_id, input.stage, hook_id], |row| {
-            row.get(0)
-        })?;
+        let rows = stmt.query_map(params![project_id, input.stage, hook_id], |row| row.get(0))?;
         rows.collect::<Result<Vec<_>, _>>()?
     };
     let target_pos = index.unwrap_or(target_rows.len()).min(target_rows.len());
@@ -329,6 +333,61 @@ pub(crate) fn create_hook_at(
         ..ProjectHookInput::default()
     };
     create_hook(conn, project_id, &input, index)
+}
+
+/// 原地更新单条 Hook 的完整配置(校验规则与 create_hook 一致,label 为空时自动推导)。
+pub(crate) fn update_hook(
+    conn: &Connection,
+    id: i64,
+    input: &ProjectHookInput,
+) -> AppResult<Option<ProjectHook>> {
+    let Some(existing) = get_hook_by_id(conn, id)? else {
+        return Ok(None);
+    };
+    let tx = conn.unchecked_transaction()?;
+    validate_input(&tx, existing.project_id, input)?;
+    let label = if input.label.trim().is_empty() {
+        default_label(&tx, existing.project_id, input)
+    } else {
+        input.label.trim().to_string()
+    };
+    let duplicate: bool = tx.query_row(
+        "SELECT COUNT(*) > 0 FROM project_hooks
+         WHERE project_id = ?1 AND stage = ?2 AND kind = ?3 AND target_key = ?4
+           AND args = ?5 AND label = ?6 AND id != ?7",
+        params![
+            existing.project_id,
+            input.stage,
+            input.kind,
+            input.target_key,
+            input.args,
+            label,
+            id,
+        ],
+        |row| row.get(0),
+    )?;
+    if duplicate {
+        return Err(AppError::coded(ErrorCode::HookDuplicate, label));
+    }
+    tx.execute(
+        "UPDATE project_hooks SET stage = ?1, kind = ?2, target_key = ?3, label = ?4,
+            args = ?5, action_config = ?6, working_dir = ?7, enabled = ?8, updated_at = ?9
+         WHERE id = ?10",
+        params![
+            input.stage,
+            input.kind,
+            input.target_key,
+            label,
+            input.args,
+            input.action_config,
+            input.working_dir,
+            i64::from(input.enabled),
+            now_ts(),
+            id,
+        ],
+    )?;
+    tx.commit()?;
+    get_hook_by_id(conn, id)
 }
 
 pub(crate) fn set_hook_enabled(conn: &Connection, id: i64, enabled: bool) -> AppResult<()> {
@@ -629,11 +688,28 @@ pub(crate) fn list_hook_runs(
 }
 
 pub(crate) fn clear_hook_runs(conn: &Connection, project_id: i64) -> AppResult<()> {
-    conn.execute(
-        "DELETE FROM project_hook_runs WHERE project_id = ?1",
-        params![project_id],
-    )?;
-    Ok(())
+    clear_hook_runs_filtered(conn, project_id, None).map(|_| ())
+}
+
+/// 按项目(可选阶段)在单个 Immediate 事务内清理 Hook 运行历史,返回删除条数。
+pub(crate) fn clear_hook_runs_filtered(
+    conn: &Connection,
+    project_id: i64,
+    stage: Option<&str>,
+) -> AppResult<usize> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let deleted = match stage.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(stage) => tx.execute(
+            "DELETE FROM project_hook_runs WHERE project_id = ?1 AND stage = ?2",
+            params![project_id, stage],
+        )?,
+        None => tx.execute(
+            "DELETE FROM project_hook_runs WHERE project_id = ?1",
+            params![project_id],
+        )?,
+    };
+    tx.commit()?;
+    Ok(deleted)
 }
 
 /// 每项目仅保留最新 500 条运行记录。
@@ -699,7 +775,8 @@ mod tests {
         let custom = script::create_command(&conn, pid, "格式化", "pnpm format", "", "").unwrap();
 
         // customCommand 默认 label 取命令名
-        let c_hook = create_hook(&conn,
+        let c_hook = create_hook(
+            &conn,
             pid,
             &base_input("code_update", "customCommand", &custom.id.to_string()),
             None,
@@ -729,7 +806,8 @@ mod tests {
 
         // inlineCommand 默认 label 截断,webhook host 默认 label
         let long_cmd = "a".repeat(60);
-        let inline = create_hook(&conn,
+        let inline = create_hook(
+            &conn,
             pid,
             &base_input("commit", "inlineCommand", &long_cmd),
             None,
@@ -737,7 +815,8 @@ mod tests {
         .unwrap();
         assert_eq!(inline.label.chars().count(), 40);
 
-        let webhook = create_hook(&conn,
+        let webhook = create_hook(
+            &conn,
             pid,
             &base_input("push", "webhook", "https://example.com/hook/1"),
             None,
@@ -837,7 +916,13 @@ mod tests {
         let other = create_hook_at(&conn, pid, "push", "packageScript", ".\nb", None).unwrap();
         assert!(reorder_hooks(&conn, pid, "commit", &[hc.id, 999999]).is_err());
         assert!(reorder_hooks(&conn, pid, "commit", &[other.id]).is_err());
-        reorder_hooks(&conn, pid, "commit", &[ha.id, hd.id, hc.id, hb.id, ha_args.id]).unwrap();
+        reorder_hooks(
+            &conn,
+            pid,
+            "commit",
+            &[ha.id, hd.id, hc.id, hb.id, ha_args.id],
+        )
+        .unwrap();
         let ids: Vec<i64> = list_stage_hooks(&conn, pid, "commit")
             .unwrap()
             .into_iter()
@@ -926,13 +1011,15 @@ mod tests {
     #[test]
     fn history_lifecycle() {
         let (conn, pid, path) = setup_project("history", r#"{"build":"vite build"}"#);
-        let hook_a = create_hook(&conn,
+        let hook_a = create_hook(
+            &conn,
             pid,
             &base_input("commit", "inlineCommand", "echo a"),
             None,
         )
         .unwrap();
-        let hook_b = create_hook(&conn,
+        let hook_b = create_hook(
+            &conn,
             pid,
             &base_input("commit", "inlineCommand", "echo b"),
             None,

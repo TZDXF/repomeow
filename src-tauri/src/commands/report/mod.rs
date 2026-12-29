@@ -17,23 +17,27 @@ use tauri::{AppHandle, State};
 use crate::db::Db;
 use crate::error::AppResult;
 
-pub(crate) use authors::parse_author_spec;
 pub(crate) use authors::split_by_author;
 pub use authors::ReportAuthorCandidate;
 pub(crate) use authors::{
     author_label, authors_from_json, authors_to_json, normalize_authors, parse_author_filter,
     AuthorFilter, MODE_ALL, MODE_CUSTOM, MODE_ME,
 };
+pub(crate) use authors::{list_report_authors_impl, parse_author_spec};
 pub use calendar::{CalendarMeta, HolidayData};
 pub(crate) use history::{
-    delete_report_history_impl, get_report_history_impl, list_report_history_impl,
-    save_report_history_impl,
+    build_report_export_markdown, default_report_export_filename, delete_report_history_impl,
+    get_report_history_impl, list_report_history_filtered_impl, list_report_history_impl,
+    save_report_history_impl, update_report_history_impl, ReportHistoryFilter,
 };
 pub use history::{
     ReportGeneratedPayload, ReportHistoryDetail, ReportHistoryItem, SaveReportCommit,
 };
 pub use planning::{BatchRange, ReportDateRange, WorkWeekRanges};
-pub(crate) use schedules::write_schedules;
+pub(crate) use schedules::{
+    delete_schedule_impl, get_schedule_by_id_impl, upsert_schedule_impl, validate_schedule,
+    write_schedules,
+};
 pub use schedules::{read_schedules, resolve_schedule_project_ids, ReportSchedule, ScheduleNotify};
 
 #[cfg(test)]
