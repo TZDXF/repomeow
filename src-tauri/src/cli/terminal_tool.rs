@@ -55,6 +55,30 @@ pub(super) async fn execute(command: TerminalCommands) -> Result<Value, ToolFail
                 project_directory,
                 command: TerminalCommandRef::Custom { id },
             },
+            TerminalCreateCommands::Shell {
+                project_directory,
+                shell,
+                name,
+            } => {
+                let directory = match project_directory {
+                    Some(dir) => dir,
+                    None => std::env::current_dir()
+                        .map_err(|error| {
+                            ToolFailure::new(
+                                "invalid_project_directory",
+                                "无法获取当前工作目录作为 Shell 项目目录",
+                            )
+                            .with_detail(error.to_string())
+                        })?
+                        .to_string_lossy()
+                        .into_owned(),
+                };
+                TerminalIpcRequest::CreateShell {
+                    project_directory: directory,
+                    shell,
+                    name,
+                }
+            }
         },
         TerminalCommands::Start {
             id,

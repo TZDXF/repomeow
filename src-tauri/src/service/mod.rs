@@ -823,3 +823,57 @@ pub fn run_hidden_runner(spec_path: &str) -> i32 {
 
 #[cfg(test)]
 mod tests;
+
+/// 测试辅助:写入一条可控的注册表会话(不启动真实 runner),返回 (id, input 队列路径, size 文件路径)。
+#[cfg(test)]
+pub(crate) fn seed_test_session(
+    data_root: &Path,
+    project_dir: &Path,
+    kind: &str,
+    status: ServiceStatus,
+) -> (u64, PathBuf, PathBuf) {
+    let name = format!("test-{kind}-{}", now_ts_nanos());
+    let spec = validate_spec(ServiceSpec {
+        kind: kind.to_string(),
+        java_home: None,
+        project_id: 7,
+        project_path: project_dir.to_string_lossy().into_owned(),
+        project_name: "demo".into(),
+        name: name.clone(),
+        command: "test-command".into(),
+        cwd: String::new(),
+        label: name,
+        shell: None,
+        source: "test".into(),
+        replace: false,
+    })
+    .unwrap();
+    registry::with_registry(data_root, |registry| {
+        let id = registry.allocate_id();
+        let log_path = registry::log_file_path(data_root, id)
+            .to_string_lossy()
+            .into_owned();
+        let mut entry = ServiceEntry::new(id, &spec, log_path);
+        entry.kind = kind.to_string();
+        entry.pty = true;
+        entry.generation = 1;
+        entry.status = status;
+        if status == ServiceStatus::Running {
+            let pid = std::process::id();
+            entry.pid = Some(pid);
+            entry.runner_pid = Some(pid);
+        }
+        let input_path = registry::input_file_path(data_root, id, entry.generation);
+        let size_path = registry::size_file_path(data_root, id, entry.generation);
+        registry
+            .services
+            .insert(Registry::key(&spec.project_path, &spec.name), entry);
+        Ok((id, input_path, size_path))
+    })
+    .unwrap()
+}
+
+#[cfg(test)]
+fn now_ts_nanos() -> i64 {
+    crate::time_util::now_ts_nanos()
+}
