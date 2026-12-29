@@ -8,6 +8,8 @@ const mocks = vi.hoisted(() => ({
   list: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
+  cliDomains: undefined as string[] | undefined,
+  cliRefresh: undefined as (() => unknown) | undefined,
 }));
 
 vi.mock("@/lib/global-ai-resources", () => ({
@@ -19,6 +21,12 @@ vi.mock("vue-sonner", () => ({
   toast: { error: mocks.toastError, success: mocks.toastSuccess },
 }));
 vi.mock("vue-i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock("@/lib/cli-sync", () => ({
+  onCliDataChanged: (domains: string[], refresh: () => unknown) => {
+    mocks.cliDomains = domains;
+    mocks.cliRefresh = refresh;
+  },
+}));
 vi.mock("vue", async (importOriginal) => ({
   ...((await importOriginal()) as Record<string, unknown>),
   onBeforeUnmount: vi.fn(),
@@ -308,5 +316,15 @@ describe("useGlobalResources batch add", () => {
     expect(global.snapshot.value?.deployments[0]?.local).toBe(true);
     expect(global.busy.value).toBeNull();
     expect(mocks.list).toHaveBeenCalledTimes(2);
+  });
+
+  it("订阅 CLI resource/project-ai 写域并在空闲时重读快照", async () => {
+    mocks.list.mockResolvedValue(snapshot([]));
+    const global = useGlobalResources("skills");
+    await global.load();
+    expect(mocks.cliDomains).toEqual(["resource", "project-ai"]);
+    await mocks.cliRefresh?.();
+    expect(mocks.list).toHaveBeenCalledTimes(2);
+    expect(global.loading.value).toBe(false);
   });
 });

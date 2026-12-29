@@ -162,7 +162,7 @@ fn import_from_roots(lib: &Library, roots: &[PathBuf]) -> RlResult<SkillImportOu
 }
 
 /// 从本地文件夹导入:文件夹本身或其子目录中包含 SKILL.md 的目录均算技能
-pub(super) fn skill_import_folder(lib: &Library, path: &str) -> RlResult<SkillImportOutcome> {
+pub(crate) fn skill_import_folder(lib: &Library, path: &str) -> RlResult<SkillImportOutcome> {
     let root = PathBuf::from(path.trim());
     if root.as_os_str().is_empty() || !root.is_dir() {
         return Err(RlError::coded(codes::IMPORT_SOURCE_INVALID, path));
@@ -247,7 +247,7 @@ fn import_archive_bytes(lib: &Library, bytes: &[u8]) -> RlResult<SkillImportOutc
 }
 
 /// 从本地 zip 压缩包导入
-pub(super) fn skill_import_archive(lib: &Library, path: &str) -> RlResult<SkillImportOutcome> {
+pub(crate) fn skill_import_archive(lib: &Library, path: &str) -> RlResult<SkillImportOutcome> {
     let path = path.trim();
     let meta = fs::metadata(path)
         .map_err(|e| RlError::coded(codes::IMPORT_SOURCE_INVALID, e.to_string()))?;
@@ -336,7 +336,8 @@ pub(super) fn clone_repo_with_checkout(
     // Git、凭据助手和远端均可能在 stderr 回显令牌，克隆错误只报告状态。
     let _ = drainer.and_then(|t| t.join().ok());
     Err(RlError::App(AppError::coded(
-        ErrorCode::GitCommandFailed, format!("clone status={status}"),
+        ErrorCode::GitCommandFailed,
+        format!("clone status={status}"),
     )))
 }
 
@@ -365,23 +366,45 @@ fn dir_total_bytes(dir: &Path) -> u64 {
 /// 浅克隆 Git 仓库到临时目录并导入(与 URL 校验分离,测试可用本地仓库路径)。
 /// 克隆带超时与工作区体量上限;完成后移除 .git(无导入价值且拖慢 SKILL.md
 /// 扫描),无论成败都尽力清理临时目录(清理失败不掩盖导入结果)。
+#[cfg(test)]
 pub(super) fn clone_and_import(lib: &Library, url: &str) -> RlResult<SkillImportOutcome> {
     clone_and_import_with_limits(lib, url, CLONE_TIMEOUT, MAX_CLONE_BYTES)
 }
 
+#[cfg(test)]
 pub(super) fn clone_and_import_with_limits(
     lib: &Library,
     url: &str,
     timeout: Duration,
     max_bytes: u64,
 ) -> RlResult<SkillImportOutcome> {
+    let temp = clone_staging(url, timeout, max_bytes)?;
+    let result = import_staged_dir(lib, &temp, url);
+    let _ = remove_dir_tolerating_readonly(&temp);
+    result
+}
+
+fn import_staged_dir(
+    lib: &Library,
+    temp: &Path,
+    source_label: &str,
+) -> RlResult<SkillImportOutcome> {
+    let mut roots = Vec::new();
+    collect_skill_roots(temp, &mut roots, 0);
+    if roots.is_empty() {
+        return Err(RlError::coded(codes::SKILL_IMPORT_EMPTY, source_label));
+    }
+    import_from_roots(lib, &roots)
+}
+
+fn clone_staging(url: &str, timeout: Duration, max_bytes: u64) -> RlResult<PathBuf> {
     let parent = std::env::temp_dir();
     let temp = parent.join(format!(
         "repomeow-skill-clone-{}-{}",
         std::process::id(),
         now_ts_nanos()
     ));
-    let result = (|| -> RlResult<SkillImportOutcome> {
+    let result = (|| -> RlResult<PathBuf> {
         clone_repo(&parent, url, &temp, timeout)?;
         let git_dir = temp.join(".git");
         if git_dir.exists() {
@@ -390,25 +413,49 @@ pub(super) fn clone_and_import_with_limits(
         if dir_total_bytes(&temp) > max_bytes {
             return Err(RlError::coded(codes::REPO_TOO_LARGE, url));
         }
-        let mut roots = Vec::new();
-        collect_skill_roots(&temp, &mut roots, 0);
-        if roots.is_empty() {
-            return Err(RlError::coded(codes::SKILL_IMPORT_EMPTY, url));
-        }
-        import_from_roots(lib, &roots)
+        Ok(temp.clone())
     })();
-    // 尽力清理:Windows 杀软/索引器占用导致删除失败时不得把已成功的导入报错
-    let _ = remove_dir_tolerating_readonly(&temp);
+    if result.is_err() {
+        let _ = remove_dir_tolerating_readonly(&temp);
+    }
     result
 }
 
-/// 从 Git 仓库 URL(如 GitHub 仓库地址)克隆代码并导入其中的技能(仅 http/https)
-pub(super) fn skill_import_url(lib: &Library, url: &str) -> RlResult<SkillImportOutcome> {
+/// 已在锁外完成 Git 克隆与体量检查的临时仓库;Drop 时清理临时目录。
+pub(crate) struct PreparedSkillUrlImport {
+    temp: PathBuf,
+    source_label: String,
+}
+
+impl PreparedSkillUrlImport {
+    /// 在资源库写锁内执行纯本地扫描与导入(不再访问网络)。
+    pub(crate) fn import(&self, lib: &Library) -> RlResult<SkillImportOutcome> {
+        import_staged_dir(lib, &self.temp, &self.source_label)
+    }
+}
+
+impl Drop for PreparedSkillUrlImport {
+    fn drop(&mut self) {
+        let _ = remove_dir_tolerating_readonly(&self.temp);
+    }
+}
+
+/// 在跨进程资源锁之外克隆 http/https Git 仓库到临时目录(带超时与体量上限)。
+pub(crate) fn prepare_skill_url_import(url: &str) -> RlResult<PreparedSkillUrlImport> {
     let url = url.trim();
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(RlError::coded(codes::URL_INVALID, url));
     }
-    clone_and_import(lib, url)
+    let temp = clone_staging(url, CLONE_TIMEOUT, MAX_CLONE_BYTES)?;
+    Ok(PreparedSkillUrlImport {
+        temp,
+        source_label: url.to_string(),
+    })
+}
+
+#[cfg(test)]
+pub(super) fn skill_import_url(lib: &Library, url: &str) -> RlResult<SkillImportOutcome> {
+    prepare_skill_url_import(url)?.import(lib)
 }
 
 #[cfg(test)]

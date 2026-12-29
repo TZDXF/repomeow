@@ -1,8 +1,11 @@
 use serde::Serialize;
+use std::path::Path;
 use tauri::AppHandle;
 
 use crate::cli::skills::{BuiltinSkillFiles, BUILTIN_SKILLS};
-use crate::commands::ai::{cli_upsert_builtin_skills, RlResult};
+use crate::commands::ai::{
+    cli_upsert_builtin_skills, cli_upsert_builtin_skills_local, RlError, RlResult,
+};
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,8 +20,15 @@ pub struct CliSkillsInstallResult {
 /// 以同步最新技能内容);导入后在「项目 → AI 资源」部署到各 agent。
 #[tauri::command]
 pub async fn cli_install_builtin_skills(app: AppHandle) -> RlResult<CliSkillsInstallResult> {
-    let skills: BuiltinSkillFiles = BUILTIN_SKILLS
+    let skills = builtin_skill_files(None);
+    let (installed, updated) = cli_upsert_builtin_skills(&app, skills).await?;
+    Ok(CliSkillsInstallResult { installed, updated })
+}
+
+fn builtin_skill_files(name: Option<&str>) -> BuiltinSkillFiles {
+    BUILTIN_SKILLS
         .iter()
+        .filter(|skill| name.is_none_or(|wanted| skill.name == wanted))
         .map(|skill| {
             (
                 skill.name.to_string(),
@@ -30,8 +40,24 @@ pub async fn cli_install_builtin_skills(app: AppHandle) -> RlResult<CliSkillsIns
                     .collect(),
             )
         })
-        .collect();
-    let (installed, updated) = cli_upsert_builtin_skills(&app, skills).await?;
+        .collect()
+}
+
+/// 无 AppHandle 的内置技能导入:复用资源库跨进程锁、mutate_local 与本地 git 提交。
+pub(crate) fn install_builtin_skills_local(
+    data_root: &Path,
+    name: Option<&str>,
+) -> RlResult<CliSkillsInstallResult> {
+    if let Some(name) = name {
+        if !BUILTIN_SKILLS.iter().any(|skill| skill.name == name) {
+            return Err(RlError::coded(
+                "invalid_arguments",
+                format!("unknown builtin skill: {name}"),
+            ));
+        }
+    }
+    let (installed, updated) =
+        cli_upsert_builtin_skills_local(data_root, builtin_skill_files(name))?;
     Ok(CliSkillsInstallResult { installed, updated })
 }
 
@@ -70,7 +96,7 @@ fn change_path(value: &str, directory: &str, enabled: bool) -> String {
     }
 }
 
-fn user_path(enabled: Option<bool>) -> crate::error::AppResult<CliPathStatus> {
+pub(crate) fn user_path(enabled: Option<bool>) -> crate::error::AppResult<CliPathStatus> {
     let exe = std::env::current_exe()?;
     if enabled == Some(true) {
         let console = exe.with_file_name(if cfg!(windows) {

@@ -15,7 +15,12 @@ pub(crate) enum LockMode {
 pub(crate) fn is_short_transaction_only_path(command_path: &str) -> bool {
     matches!(
         command_path.trim(),
-        "wiki generate" | "wiki update" | "wiki regenerate-page" | "report generate" | "chat send"
+        "wiki generate"
+            | "wiki update"
+            | "wiki regenerate-page"
+            | "report generate"
+            | "chat send"
+            | "resource skill import"
     )
 }
 
@@ -33,6 +38,9 @@ pub(super) fn lock_mode_for_command(command: &Commands) -> LockMode {
         super::Commands::Wiki(super::WikiCommands::Generate { .. }) => "wiki generate",
         super::Commands::Wiki(super::WikiCommands::Update { .. }) => "wiki update",
         super::Commands::Report(super::ReportCommands::Generate { .. }) => "report generate",
+        super::Commands::Resource(super::resource_tool::ResourceCommands::Skill(
+            super::resource_tool::SkillCommands::Import { .. },
+        )) => "resource skill import",
         // 后续 `wiki regenerate-page` / `chat send` 落地时在此把新 variant 映射到对应路径,
         // 或直接复用上面的字符串常量;`lock_policy_for_path` 已支持这些路径。
         _ => return LockMode::Exclusive,
@@ -52,6 +60,7 @@ mod tests {
             "wiki regenerate-page",
             "report generate",
             "chat send",
+            "resource skill import",
         ] {
             assert_eq!(lock_mode_for_path(path), LockMode::ShortTransactionOnly);
         }

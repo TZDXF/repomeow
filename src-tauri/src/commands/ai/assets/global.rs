@@ -4,7 +4,7 @@
 //! 不写入资源库 git 仓库，也不会把某个 Agent 的全量配置覆盖成资源库快照。
 use super::super::resource_library::codes;
 use super::super::resource_library::{
-    store::{is_safe_directory, lock_op, Library, DIR_SKILLS, FILE_SKILLS},
+    store::{is_safe_directory, lock_op_for_library, Library, DIR_SKILLS, FILE_SKILLS},
     McpServer, RlError, RlResult, SkillLibrary,
 };
 use super::deployment_io::{
@@ -557,8 +557,8 @@ fn enlist_existing(root: &Path, state: &mut GlobalState, kind: &str) -> Vec<Glob
 #[tauri::command]
 pub async fn global_ai_resources(app: AppHandle, kind: String) -> RlResult<GlobalResourceSnapshot> {
     tokio::task::spawn_blocking(move || {
-        let _guard = lock_op();
         let library = Library::app(&app)?;
+        let _guard = lock_op_for_library(&library)?;
         library.ensure()?;
         snapshot(&library, &home(&app)?, &kind)
     })
@@ -807,27 +807,25 @@ fn import_local_with_writer(
             next = Some(adopted.clone());
             write_state(path, &adopted).map(|()| (server, true))
         }
-        None => {
-            crate::commands::ai::resource_library::import_mcp(library, &def, |server| {
-                let adopted = adopted_state(
-                    state,
-                    index,
-                    GlobalDeployment {
-                        kind: kind.into(),
-                        agent_id: agent.into(),
-                        resource_id: server.id.clone(),
-                        pinned: Some(false),
-                        read_only: local.linked(root),
-                        name: local.name.clone(),
-                        path: local.path.clone(),
-                        fingerprint: fingerprint.clone(),
-                    },
-                );
-                next = Some(adopted.clone());
-                write_state(path, &adopted)
-            })
-            .map(|server| (server, false))
-        }
+        None => crate::commands::ai::resource_library::import_mcp(library, &def, |server| {
+            let adopted = adopted_state(
+                state,
+                index,
+                GlobalDeployment {
+                    kind: kind.into(),
+                    agent_id: agent.into(),
+                    resource_id: server.id.clone(),
+                    pinned: Some(false),
+                    read_only: local.linked(root),
+                    name: local.name.clone(),
+                    path: local.path.clone(),
+                    fingerprint: fingerprint.clone(),
+                },
+            );
+            next = Some(adopted.clone());
+            write_state(path, &adopted)
+        })
+        .map(|server| (server, false)),
     };
     match result {
         Ok((server, existed)) => {
@@ -900,27 +898,45 @@ pub async fn global_ai_import(
     expected_revision: String,
 ) -> RlResult<GlobalImportOutcome> {
     tokio::task::spawn_blocking(move || {
-        let _guard = lock_op();
         let library = Library::app(&app)?;
-        library.ensure()?;
         let root = home(&app)?;
-        let path = state_path(&library);
-        let mut state = read_state(&path, &root)?;
-        if revision(&state, &kind)? != expected_revision {
-            return Err(RlError::coded(codes::GLOBAL_IMPORT_STALE, ""));
-        }
-        import_local(
+        global_import_core(
             &library,
             &root,
-            &path,
-            &mut state,
             &kind,
-            &agent_id,
             &resource_id,
+            &agent_id,
+            &expected_revision,
         )
     })
     .await
     .map_err(|e| problem(e.to_string()))?
+}
+
+pub(crate) fn global_import_core(
+    library: &Library,
+    home_root: &Path,
+    kind: &str,
+    resource_id: &str,
+    agent_id: &str,
+    expected_revision: &str,
+) -> RlResult<GlobalImportOutcome> {
+    let _guard = lock_op_for_library(library)?;
+    library.ensure()?;
+    let path = state_path(library);
+    let mut state = read_state(&path, home_root)?;
+    if revision(&state, kind)? != expected_revision {
+        return Err(RlError::coded(codes::GLOBAL_IMPORT_STALE, ""));
+    }
+    import_local(
+        library,
+        home_root,
+        &path,
+        &mut state,
+        kind,
+        agent_id,
+        resource_id,
+    )
 }
 
 fn read_optional_file(path: &Path) -> RlResult<Option<Vec<u8>>> {
@@ -1353,36 +1369,65 @@ pub async fn global_ai_assign(
     remove_agent_ids: Option<Vec<String>>,
 ) -> RlResult<GlobalAssignResult> {
     tokio::task::spawn_blocking(move || {
-        let _guard = lock_op();
         let library = Library::app(&app)?;
-        library.ensure()?;
         let root = home(&app)?;
-        let path = state_path(&library);
-        let mut state = read_state(&path, &root)?;
-        if revision(&state, &kind)? != expected_revision {
-            return Err(problem(
-                "configuration changed in another view; refresh before applying",
-            ));
-        }
-        assign_global(
+        global_assign_core(
             &library,
             &root,
-            &path,
-            &mut state,
-            GlobalAssignOptions {
-                kind: &kind,
-                resource_id: &resource_id,
-                agent_ids: &agent_ids,
-                force_agent_id: force_agent_id.as_deref(),
-                preserve_existing: preserve_existing.unwrap_or(false),
-                target_agent_id: target_agent_id.as_deref(),
-                overwrite_agent_ids: overwrite_agent_ids.as_deref(),
-                remove_agent_ids: remove_agent_ids.as_deref(),
-            },
+            &kind,
+            &resource_id,
+            &agent_ids,
+            &expected_revision,
+            force_agent_id.as_deref(),
+            preserve_existing.unwrap_or(false),
+            target_agent_id.as_deref(),
+            overwrite_agent_ids.as_deref(),
+            remove_agent_ids.as_deref(),
         )
     })
     .await
     .map_err(|e| problem(e.to_string()))?
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn global_assign_core(
+    library: &Library,
+    home_root: &Path,
+    kind: &str,
+    resource_id: &str,
+    agent_ids: &[String],
+    expected_revision: &str,
+    force_agent_id: Option<&str>,
+    preserve_existing: bool,
+    target_agent_id: Option<&str>,
+    overwrite_agent_ids: Option<&[String]>,
+    remove_agent_ids: Option<&[String]>,
+) -> RlResult<GlobalAssignResult> {
+    let _guard = lock_op_for_library(library)?;
+    library.ensure()?;
+    let path = state_path(library);
+    let mut state = read_state(&path, home_root)?;
+    if revision(&state, kind)? != expected_revision {
+        return Err(problem(
+            "configuration changed in another view; refresh before applying",
+        ));
+    }
+    assign_global(
+        library,
+        home_root,
+        &path,
+        &mut state,
+        GlobalAssignOptions {
+            kind,
+            resource_id,
+            agent_ids,
+            force_agent_id,
+            preserve_existing,
+            target_agent_id,
+            overwrite_agent_ids,
+            remove_agent_ids,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -2628,7 +2673,10 @@ mod tests {
 
         assert_eq!(serde_json::to_value(&state).unwrap(), state_json_before);
         assert_eq!(fs::read(&path).unwrap(), state_file_before);
-        assert_eq!(fs::read(library.root().join("mcp.json")).unwrap(), mcp_json_before);
+        assert_eq!(
+            fs::read(library.root().join("mcp.json")).unwrap(),
+            mcp_json_before
+        );
         assert_eq!(git_head(&library), head_before);
         assert!(git_status(&library).is_empty());
         let list: Vec<McpServer> = library.read_mcp_json().unwrap();

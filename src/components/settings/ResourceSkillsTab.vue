@@ -5,6 +5,7 @@ import { useRouter } from "vue-router";
 import { toast } from "vue-sonner";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { onCliDataChanged } from "@/lib/cli-sync";
 import {
   ArrowUpCircle,
   Download,
@@ -275,6 +276,8 @@ onActivated(() => {
   void load();
   void global.load();
 });
+// CLI 写资源库只递增 resource revision;列表静默重读,不触碰打开中的编辑弹窗草稿。
+onCliDataChanged(["resource"], load);
 
 /** 导入结果外显:成功条数 + 逐条跳过原因;返回是否导入了至少一个技能 */
 function announce(outcome: ResourceSkillImportOutcome): boolean {
