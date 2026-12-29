@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 mod account_tool;
 mod ai_tool;
+mod chat_tool;
 mod cli_tool;
 pub(crate) mod desktop_bridge;
 mod file_tool;
@@ -21,6 +22,9 @@ mod jdk_tool;
 pub(crate) mod lock_policy;
 mod notify_tool;
 use notify_tool::NotifyCommands;
+#[cfg(test)]
+#[cfg(test)]
+mod parser_chat_tests;
 #[cfg(test)]
 mod parser_file_terminal_tests;
 #[cfg(test)]
@@ -145,6 +149,114 @@ enum Commands {
     /// JDK 配置/本机探测与远端版本只读查询(只读查询/探测,不下载安装 JDK)
     #[command(subcommand)]
     Jdk(jdk_tool::JdkCommands),
+    /// 项目 AI 问答(无头运行内置问答 agent,会话历史与桌面端 ChatDock 互通)
+    #[command(subcommand)]
+    Chat(ChatCommands),
+}
+
+#[derive(Debug, Subcommand)]
+enum ChatCommands {
+    /// 发送一条用户消息并跑完整个 agent 工具循环直到最终回复(或审批拦截/超时)。
+    ///
+    /// 消息三选一必填互斥:--message / --content / --stdin(stdin 上限 1 MiB,在拿锁前读取,自动去 UTF-8 BOM);
+    /// 空消息或纯空白返回 invalid_arguments(退出码 2)。项目目录无需预先在 RepoMeow 登记。
+    ///
+    /// 会话持久化与桌面 ChatDock 完全同表(chat_history / chat_active_sessions):
+    /// 不传 --session-id 时新建会话并在结果中返回 sessionId;传 --session-id 时若已存在则加载该会话
+    /// 的完整历史上下文续聊,若不存在则以该 id 新建会话。session-id 仅允许 1..=128 位字母/数字/-/_。
+    ///
+    /// --model 支持 providerId/modelId(首个 / 拆分,模型 id 可含 /)或 providerId:modelId(: 在 / 前时优先按 : 拆分);
+    /// 不传取 ai-config.json 的 chat 偏好并回退 defaultModel。--thinking 取值为
+    /// off/minimal/low/medium/high/xhigh/max,不传时默认模型跟随 chat 偏好、显式 --model 时按模型推理能力取 medium 或 off。
+    ///
+    /// 工具审批策略(GUI 本身无审批步骤,无头默认安全收紧):
+    /// 只读工具 read / read_project_file / grep / find / ls 默认执行且路径被限制在项目目录内
+    /// (RestrictedEnv 沙箱,拒绝根外与符号链接逃逸);副作用工具 bash / write / edit 默认不执行——
+    /// 模型发起未授权调用时会被拦截且不产生副作用,输出 status="approval_required"、
+    /// finishReason="tool_approval_required" 及 pendingToolCalls 并以退出码 0 结束。
+    /// 显式授权用 --auto-approve(放行全部 bash/write/edit)或 --allow-tools bash,write(逗号分隔精确白名单,
+    /// 可重复传入;非法工具名报 invalid_arguments)。不会伪造修改成功。
+    ///
+    /// 输出契约:
+    /// - 默认 stdout 为单个 JSON 对象:{sessionId, status("ok"|"approval_required"), finishReason, message,
+    ///   messageId, usage{inputTokens,outputTokens,totalTokens,cachedTokens,costTotal,contextTokens},
+    ///   toolCallCount, pendingToolCalls[]}(camelCase)。
+    /// - --jsonl:stdout 逐行输出 NDJSON 事件,每行带 type 字段,字段名沿用 GUI ChatEvent(camelCase):
+    ///   首行 {"type":"session_start",sessionId,projectPath,model},中间事件 type 为
+    ///   textDelta / thinkingDelta / toolCall / toolResult / turnEnd / retryScheduled / retryStarted,
+    ///   最后一行 {"type":"done",sessionId,status,finishReason,message,messageId,usage,toolCallCount,pendingToolCalls}。
+    ///   --jsonl 致命错误不在 stdout 输出非事件内容:中途事件保留,错误以 {"code","message","detail"}
+    ///   写 stderr 并以非 0 退出(业务/AI 错误 1,参数错误 2)。
+    ///
+    /// 退出码:0 = 回合完成(含 status="approval_required");2 = 参数/stdin/格式错误(invalid_arguments);
+    /// 1 = 模型未配置/鉴权或网络失败/超时/存储失败等业务错误。
+    #[command(group(
+        clap::ArgGroup::new("chat_message_source")
+            .required(true)
+            .args(["message", "content", "stdin"])
+    ))]
+    Send {
+        /// 项目目录(文件读取与沙箱根边界以该目录为准;不要求预先登记)
+        #[arg(short = 'p', long, alias = "project", value_parser = crate::path_util::absolute_project_path)]
+        project_directory: String,
+        /// 用户消息文本(与 --content / --stdin 互斥)
+        #[arg(long, value_name = "TEXT")]
+        message: Option<String>,
+        /// 用户消息文本别名(与 --message / --stdin 互斥)
+        #[arg(long, value_name = "TEXT")]
+        content: Option<String>,
+        /// 从标准输入读取消息正文(上限 1 MiB,与 --message / --content 互斥)
+        #[arg(long)]
+        stdin: bool,
+        /// 会话 id(不传则新建会话;已存在则续聊该会话;不存在则以该 id 新建;仅允许字母数字 - _)
+        #[arg(long, value_name = "ID")]
+        session_id: Option<String>,
+        /// 模型引用 providerId/modelId 或 providerId:modelId(不传用 chat 偏好/defaultModel)
+        #[arg(long, value_name = "MODEL_REF")]
+        model: Option<String>,
+        /// 思考档位 off/minimal/low/medium/high/xhigh/max(不传跟随偏好或模型推理默认)
+        #[arg(long, value_name = "LEVEL")]
+        thinking: Option<String>,
+        /// 逐行输出 NDJSON 事件流而非最终单个 JSON 对象
+        #[arg(long)]
+        jsonl: bool,
+        /// 单回合超时秒数(默认 300;超时取消流与工具执行并以 chat_timeout 退出码 1 结束)
+        #[arg(long, default_value_t = crate::commands::chat::headless::DEFAULT_TIMEOUT_SECS, value_name = "SECS")]
+        timeout_secs: u64,
+        /// 显式授权自动执行所有副作用工具(bash / write / edit);默认关闭
+        #[arg(long)]
+        auto_approve: bool,
+        /// 授权指定工具名白名单(逗号分隔,可重复;可选 bash,write,edit,read,read_project_file,grep,find,ls)
+        #[arg(long, value_delimiter = ',', value_name = "NAMES")]
+        allow_tools: Vec<String>,
+    },
+    /// 列出项目会话历史(只读,按更新时间倒序,输出 {projectPath, sessions[]},每项含 sessionId/title/createdAt/updatedAt(Unix秒)/messageCount/active;--limit 默认 50,范围 1..=500)
+    SessionList {
+        /// 项目目录
+        #[arg(short = 'p', long, alias = "project", value_parser = crate::path_util::absolute_project_path)]
+        project_directory: String,
+        /// 返回条数上限(1..=500,默认 50)
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+    },
+    /// 读取会话完整历史(输出 sessionId/projectPath/title/updatedAt(Unix秒)/messageCount/messages(GUI 时间线)/toolRuns/state/agentMessages(完整 Agent 上下文含工具结果));不存在报 chat_session_not_found(退出码 1)
+    SessionGet {
+        /// 会话 id(仅允许字母数字 - _)
+        #[arg(long, value_name = "ID")]
+        session_id: String,
+        /// 项目目录(可选;不传时按 session-id 全局定位,若多项目同 id 报 chat_session_ambiguous 提示加 -p)
+        #[arg(short = 'p', long = "project", alias = "project-directory", value_parser = crate::path_util::absolute_project_path)]
+        project_directory: Option<String>,
+    },
+    /// 删除指定会话(原子事务删除,不触碰其他会话;不存在报 chat_session_not_found 退出码 1;session-id 严格校验拒绝 /、\、.. 等字符)
+    SessionDelete {
+        /// 会话 id(仅允许字母数字 - _)
+        #[arg(long, value_name = "ID")]
+        session_id: String,
+        /// 项目目录(可选;不传时按 session-id 定位)
+        #[arg(short = 'p', long = "project", alias = "project-directory", value_parser = crate::path_util::absolute_project_path)]
+        project_directory: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1373,6 +1485,7 @@ fn is_cli_head(arg: &str) -> bool {
                 | "settings"
                 | "toolchain"
                 | "jdk"
+                | "chat"
                 | "-h"
                 | "--help"
                 | "-V"
@@ -1532,6 +1645,20 @@ async fn run_cli() -> i32 {
             return failure_exit_code(&error);
         }
     }
+    if let Commands::Chat(ChatCommands::Send {
+        stdin: true,
+        message,
+        ..
+    }) = &mut cli.command
+    {
+        match chat_tool::load_chat_stdin_message() {
+            Ok(text) => *message = Some(text),
+            Err(error) => {
+                eprintln!("{}", error.to_json());
+                return failure_exit_code(&error);
+            }
+        }
+    }
     let domains = write_domains(&cli.command);
     let lock_mode = lock_policy::lock_mode_for_command(&cli.command);
     let guard = if domains.is_empty() {
@@ -1559,9 +1686,15 @@ async fn run_cli() -> i32 {
             return failure_exit_code(&failure);
         }
     };
+    let chat_jsonl = matches!(
+        &cli.command,
+        Commands::Chat(ChatCommands::Send { jsonl: true, .. })
+    );
     match dispatch(cli.command).await {
         Ok(value) => {
-            println!("{value}");
+            if !chat_jsonl {
+                println!("{value}");
+            }
             0
         }
         Err(failure) => {
@@ -1692,6 +1825,8 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
         Commands::Settings(settings_tool::SettingsCommands::Get { .. })
         | Commands::Toolchain(_)
         | Commands::Jdk(_) => &[],
+        // chat 会话历史由 SQLite 事务保证跨进程原子性;不声明写域以避免长回合持有全局写锁。
+        Commands::Chat(_) => &[],
         _ => &[],
     }
 }
@@ -2281,5 +2416,45 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
         }
         Commands::Toolchain(command) => toolchain_tool::execute(command).await,
         Commands::Jdk(command) => jdk_tool::execute(command).await,
+        // ── 项目 AI 问答(chat) ──────────────────────────────────────
+        Commands::Chat(ChatCommands::Send {
+            project_directory,
+            message,
+            content,
+            stdin: _,
+            session_id,
+            model,
+            thinking,
+            jsonl,
+            timeout_secs,
+            auto_approve,
+            allow_tools,
+        }) => {
+            let text = message.or(content).unwrap_or_default();
+            chat_tool::chat_send_impl(
+                project_directory,
+                text,
+                session_id,
+                model,
+                thinking,
+                jsonl,
+                timeout_secs,
+                auto_approve,
+                allow_tools,
+            )
+            .await
+        }
+        Commands::Chat(ChatCommands::SessionList {
+            project_directory,
+            limit,
+        }) => chat_tool::chat_session_list_impl(project_directory, limit),
+        Commands::Chat(ChatCommands::SessionGet {
+            session_id,
+            project_directory,
+        }) => chat_tool::chat_session_get_impl(project_directory, session_id),
+        Commands::Chat(ChatCommands::SessionDelete {
+            session_id,
+            project_directory,
+        }) => chat_tool::chat_session_delete_impl(project_directory, session_id),
     }
 }

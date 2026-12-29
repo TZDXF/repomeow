@@ -42,8 +42,7 @@ pub(super) fn lock_mode_for_command(command: &Commands) -> LockMode {
         super::Commands::Resource(super::resource_tool::ResourceCommands::Skill(
             super::resource_tool::SkillCommands::Import { .. },
         )) => "resource skill import",
-        // 后续 `wiki regenerate-page` / `chat send` 落地时在此把新 variant 映射到对应路径,
-        // 或直接复用上面的字符串常量;`lock_policy_for_path` 已支持这些路径。
+        super::Commands::Chat(super::ChatCommands::Send { .. }) => "chat send",
         _ => return LockMode::Exclusive,
     };
     lock_mode_for_path(path)
