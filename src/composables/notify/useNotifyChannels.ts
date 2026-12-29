@@ -7,7 +7,8 @@ import { hasEvents, validateChannel } from "@/lib/notify";
 import type { NotifyChannel, NotifyChannelInput, NotifyLogItem } from "@/types";
 
 /**
- * 通知渠道的数据层:渠道列表/发送记录的加载、整表保存、启停、删除与测试发送。
+ * 通知渠道的数据层:渠道列表/发送记录的加载、单渠道增量保存、启停、删除与测试发送。
+ * 写操作走后端按 id 增量接口(绝不整表覆盖),避免删掉内存尚未回读的 CLI 新增渠道。
  * 密钥语义由后端决定(留空 = 保留),这里只负责表单校验与错误提示。
  */
 export function useNotifyChannels() {
@@ -66,46 +67,50 @@ export function useNotifyChannels() {
     return null;
   }
 
-  async function saveAll(items: NotifyChannelInput[]) {
-    for (const item of items) {
-      const error = validate(item);
-      if (error) {
-        toast.error(error);
-        return false;
-      }
+  function reportSaveError(e: unknown) {
+    toast.error(t("notifyChannel.saveFailed"), { description: errorText(e) });
+  }
+
+  /** 新建/编辑提交:按 id 增量 upsert,后端不删除其它渠道 */
+  async function upsert(input: NotifyChannelInput): Promise<boolean> {
+    const error = validate(input);
+    if (error) {
+      toast.error(error);
+      return false;
     }
     try {
-      channels.value = await cmd<NotifyChannel[]>("save_notify_channels", { channels: items });
+      channels.value = await cmd<NotifyChannel[]>("upsert_notify_channel", { channel: input });
       return true;
     } catch (e) {
-      toast.error(t("notifyChannel.saveFailed"), { description: errorText(e) });
+      reportSaveError(e);
       return false;
     }
   }
 
-  /** 新建/编辑提交:按 id 覆盖或追加后整表保存 */
-  async function upsert(input: NotifyChannelInput) {
-    const exists = channels.value.some((channel) => channel.id === input.id),
-      inputs = channels.value.map((channel) =>
-        channel.id === input.id ? input : toInput(channel),
-      );
-    if (!exists) {
-      inputs.push(input);
+  /** 启停切换:只提交目标 id 与 enabled,后端事务内读取当前行合并其余字段 */
+  async function toggle(channel: NotifyChannel): Promise<boolean> {
+    try {
+      channels.value = await cmd<NotifyChannel[]>("patch_notify_channel", {
+        id: channel.id,
+        enabled: !channel.enabled,
+        events: null,
+      });
+      return true;
+    } catch (e) {
+      reportSaveError(e);
+      return false;
     }
-    return saveAll(inputs);
   }
 
-  async function toggle(channel: NotifyChannel) {
-    const inputs = channels.value.map((item) =>
-      item.id === channel.id ? { ...toInput(item), enabled: !item.enabled } : toInput(item),
-    );
-    await saveAll(inputs);
-  }
-
-  async function remove(id: string) {
-    const inputs = channels.value.filter((channel) => channel.id !== id).map(toInput);
-    if (await saveAll(inputs)) {
+  /** 删除单个渠道:后端按 id DELETE,绝不碰并发新增的其它渠道 */
+  async function remove(id: string): Promise<boolean> {
+    try {
+      channels.value = await cmd<NotifyChannel[]>("delete_notify_channel_by_id", { id });
       toast.success(t("notifyChannel.deleted"));
+      return true;
+    } catch (e) {
+      reportSaveError(e);
+      return false;
     }
   }
 
@@ -129,21 +134,6 @@ export function useNotifyChannels() {
   onCliDataChanged(["notify"], load);
 
   return { channels, logs, loading, loadFailed, testingIds, load, upsert, toggle, remove, test };
-}
-
-/** 渠道 → 保存入参(密钥留空表示保留) */
-function toInput(channel: NotifyChannel): NotifyChannelInput {
-  return {
-    id: channel.id,
-    name: channel.name,
-    kind: channel.kind,
-    webhookUrl: channel.webhookUrl,
-    secret: "",
-    clearSecret: false,
-    options: { ...(channel.options ?? {}) },
-    enabled: channel.enabled,
-    events: channel.events,
-  };
 }
 
 function errorText(error: unknown): string {

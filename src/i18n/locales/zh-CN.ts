@@ -262,6 +262,8 @@ export default {
     ai_not_configured: "请先在设置页配置 AI 的 API Key",
     ai_base_url_version_required:
       "接口地址必须包含 API 版本路径（如 /v1、/v4 或 /v1beta），应用不会自动补充",
+    ai_config_conflict: "AI 配置已被外部（如 CLI）修改，未覆盖最新配置",
+    ai_provider_not_found: "未找到指定的 AI 厂商，请检查厂商 ID",
     ai_request_failed: "AI 请求失败",
     ai_auth_failed: "API Key 无效或无权限（服务商返回 401/403），请检查 Key 与所属平台是否匹配",
     ai_endpoint_not_found: "接口不存在（404），请检查 Base URL 是否少了或多了版本路径（如 /v1）",
@@ -2477,6 +2479,7 @@ export default {
       ccSwitchNoKey: "缺密钥",
       ccSwitchImport: "导入({count})",
       ccSwitchImported: "已导入 {count} 个厂商;缺密钥的厂商请补齐 API Key",
+      externalConfigConflict: "配置已被外部（如 CLI）修改，已重新加载最新配置",
       addProviderTitle: "添加厂商",
       addProviderDesc: "从内置目录选择厂商以自动填入接口地址与预置模型,或选择自定义手动填写",
       providerSelect: "厂商",

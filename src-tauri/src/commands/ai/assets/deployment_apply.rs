@@ -2,22 +2,21 @@
 use super::*;
 
 /// 命令入口公共前置:库与项目校验、manifest revision 并发检查(防多视图互相覆盖)。
-pub(super) fn prepare(
-    app: &AppHandle,
+pub(super) fn prepare_library(
+    library: &Library,
     path: &str,
     kind: &str,
     expected_revision: &str,
-) -> RlResult<(Library, PathBuf)> {
-    let library = Library::app(app)?;
+) -> RlResult<PathBuf> {
     let root = project_root(path)?;
     validate_kind(kind)?;
-    let manifest = read_manifest(&manifest_file(&library, &root), &root)?;
+    let manifest = read_manifest(&manifest_file(library, &root), &root)?;
     if manifest_revision(&manifest)? != expected_revision {
         return Err(problem(
             "configuration changed in another view; refresh before applying",
         ));
     }
-    Ok((library, root))
+    Ok(root)
 }
 
 pub(super) fn add(

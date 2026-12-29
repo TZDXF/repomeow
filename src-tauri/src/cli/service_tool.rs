@@ -198,17 +198,79 @@ pub(super) fn logs_impl(
 
 pub(super) fn input_impl(id: u64, text: &str, enter: bool) -> Result<Value, ToolFailure> {
     let root = repomeow_data_root()?;
+    input_with_root(&root, id, text, enter)
+}
+
+pub(super) fn input_with_root(
+    root: &Path,
+    id: u64,
+    text: &str,
+    enter: bool,
+) -> Result<Value, ToolFailure> {
     let mut data = text.to_string();
     if enter {
         data.push('\r');
     }
-    crate::service::input(&root, id, &data)
+    crate::service::input(root, id, &data)
         .map_err(|error| ToolFailure::from_app("写入服务输入失败", error))?;
     Ok(json!({
         "id": id,
         "written": data.len(),
+        "bytesWritten": data.len(),
         "enter": enter
     }))
+}
+
+const MAX_PTY_DIMENSION: u16 = 1000;
+const MAX_RENAME_CHARS: usize = 120;
+
+pub(super) fn resize_impl(id: u64, cols: u16, rows: u16) -> Result<Value, ToolFailure> {
+    let root = repomeow_data_root()?;
+    resize_with_root(&root, id, cols, rows)
+}
+
+pub(super) fn resize_with_root(
+    root: &Path,
+    id: u64,
+    cols: u16,
+    rows: u16,
+) -> Result<Value, ToolFailure> {
+    if !(1..=MAX_PTY_DIMENSION).contains(&cols) || !(1..=MAX_PTY_DIMENSION).contains(&rows) {
+        return Err(invalid("--cols 与 --rows 必须在 1..=1000 之间"));
+    }
+    let entry = crate::service::get(root, id)
+        .map_err(|error| ToolFailure::from_app("读取会话状态失败", error))?;
+    if !entry.pty || !crate::service::is_active(&entry) {
+        let error = crate::error::AppError::coded(
+            crate::error::ErrorCode::ServiceNotInteractive,
+            if entry.pty {
+                format!("会话 {id} 未在运行,无法调整终端尺寸")
+            } else {
+                format!("会话 {id} 不是 PTY 会话,无法调整终端尺寸")
+            },
+        );
+        return Err(ToolFailure::from_app("调整终端尺寸失败", error));
+    }
+    crate::service::resize(root, id, cols, rows)
+        .map_err(|error| ToolFailure::from_app("调整终端尺寸失败", error))?;
+    Ok(json!({ "id": id, "cols": cols, "rows": rows, "resized": true }))
+}
+
+pub(super) fn rename_impl(id: u64, name: &str) -> Result<Value, ToolFailure> {
+    let root = repomeow_data_root()?;
+    rename_with_root(&root, id, name)
+}
+
+pub(super) fn rename_with_root(root: &Path, id: u64, name: &str) -> Result<Value, ToolFailure> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed.chars().count() > MAX_RENAME_CHARS {
+        return Err(invalid(format!(
+            "--name 去除首尾空白后不能为空且不能超过 {MAX_RENAME_CHARS} 个字符"
+        )));
+    }
+    let entry = crate::service::rename(root, id, trimmed)
+        .map_err(|error| ToolFailure::from_app("重命名会话失败", error))?;
+    Ok(json!({ "id": entry.id, "name": entry.label, "label": entry.label }))
 }
 
 pub(super) fn restart_impl(id: u64) -> Result<Value, ToolFailure> {
@@ -243,4 +305,78 @@ pub(super) fn remove_impl(id: u64) -> Result<Value, ToolFailure> {
     crate::service::remove(&root, id)
         .map_err(|error| ToolFailure::from_app("删除服务条目失败", error))?;
     Ok(json!({ "id": id, "removed": true }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::service::ServiceStatus;
+
+    #[test]
+    fn resize_validates_bounds_and_session_state() {
+        let root = std::env::temp_dir().join(format!(
+            "repomeow-resize-test-{}",
+            crate::time_util::now_ts_nanos()
+        ));
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+
+        for (cols, rows) in [(0, 24), (24, 0), (1001, 24), (24, 1001)] {
+            let err = resize_with_root(&root, 1, cols, rows).unwrap_err();
+            assert_eq!(err.code, "invalid_arguments");
+        }
+
+        let missing = resize_with_root(&root, 404_404, 80, 24).unwrap_err();
+        assert_eq!(missing.code, "service_not_found");
+
+        let (exited_id, _, _) =
+            crate::service::seed_test_session(&root, &project, "shell", ServiceStatus::Exited);
+        let exited = resize_with_root(&root, exited_id, 80, 24).unwrap_err();
+        assert_eq!(exited.code, "service_not_interactive");
+
+        let (id, _, size_path) =
+            crate::service::seed_test_session(&root, &project, "docker", ServiceStatus::Running);
+        let out = resize_with_root(&root, id, 120, 40).unwrap();
+        assert_eq!(out["resized"], json!(true));
+        assert_eq!(out["cols"], json!(120));
+        assert_eq!(out["rows"], json!(40));
+        assert_eq!(std::fs::read_to_string(&size_path).unwrap(), "120 40");
+
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn rename_updates_label_and_validates_length() {
+        let root = std::env::temp_dir().join(format!(
+            "repomeow-rename-test-{}",
+            crate::time_util::now_ts_nanos()
+        ));
+        let project = root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+
+        let (id, _, _) =
+            crate::service::seed_test_session(&root, &project, "shell", ServiceStatus::Stopped);
+        for bad in ["", "   ", &"a".repeat(121)] {
+            assert_eq!(
+                rename_with_root(&root, id, bad).unwrap_err().code,
+                "invalid_arguments"
+            );
+        }
+        assert_eq!(
+            rename_with_root(&root, 999_999, "ok").unwrap_err().code,
+            "service_not_found"
+        );
+
+        let name = "新 标签".to_string();
+        let out = rename_with_root(&root, id, &format!("  {name}  ")).unwrap();
+        assert_eq!(out["id"], json!(id));
+        assert_eq!(out["name"], json!(name));
+        assert_eq!(crate::service::get(&root, id).unwrap().label, name);
+        assert_eq!(crate::service::list(&root, None).unwrap()[0].label, name);
+
+        let max_name = "x".repeat(120);
+        assert!(rename_with_root(&root, id, &max_name).is_ok());
+
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

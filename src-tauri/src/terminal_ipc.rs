@@ -10,11 +10,11 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::terminal::{
     self, list_command_sessions_impl, run_command_session_impl, stop_command_session_impl,
-    write_command_session_impl, TerminalManager,
+    TerminalManager,
 };
 use crate::db::Db;
 use crate::error::{AppError, AppResult, ErrorCode};
@@ -58,6 +58,11 @@ pub(crate) enum TerminalIpcRequest {
         project_directory: String,
         command: TerminalCommandRef,
     },
+    CreateShell {
+        project_directory: String,
+        shell: Option<String>,
+        name: Option<String>,
+    },
     Start {
         id: u64,
         project_directory: Option<String>,
@@ -80,6 +85,11 @@ pub(crate) enum TerminalIpcRequest {
         project_directory: String,
         work_dir: Option<String>,
         updated_page_ids: Vec<String>,
+    },
+    /// CLI 请求已运行的桌面实例向 WebView 广播轻量事件(不启动新实例)。
+    EmitEvent {
+        event: String,
+        payload: Value,
     },
 }
 
@@ -232,25 +242,11 @@ fn dispatch(app: &AppHandle, request: TerminalIpcRequest) -> AppResult<Value> {
             text,
             enter,
         } => {
-            let session =
-                require_controllable_session(app, &manager, id, project_directory.as_deref())?;
-            if session.status != crate::models::TerminalSessionStatus::Running {
-                return Ok(json!({
-                    "id": id,
-                    "written": false,
-                    "reason": "not_running",
-                    "session": session,
-                }));
-            }
-            if text.is_empty() && !enter {
-                return Err(AppError::coded(
-                    ErrorCode::CommandContentRequired,
-                    "input text",
-                ));
-            }
-            let data = if enter { format!("{text}\n") } else { text };
-            write_command_session_impl(&manager, id, &data)?;
-            Ok(json!({ "id": id, "written": true, "enter": enter }))
+            let project_filter = project_directory
+                .as_deref()
+                .map(|directory| resolve_project(app, directory).map(|project| project.0))
+                .transpose()?;
+            execute_terminal_input(&manager.0, project_filter, id, &text, enter)
         }
         TerminalIpcRequest::Create {
             project_directory,
@@ -259,12 +255,36 @@ fn dispatch(app: &AppHandle, request: TerminalIpcRequest) -> AppResult<Value> {
             let session = create_registered_session(app, &manager, &project_directory, command)?;
             Ok(json!({ "started": true, "session": session }))
         }
+        TerminalIpcRequest::CreateShell {
+            project_directory,
+            shell,
+            name,
+        } => {
+            let (project_id, project_name, project_path) =
+                resolve_project(app, &project_directory)?;
+            let session = terminal::create_shell_session_impl(
+                app,
+                &manager,
+                project_id,
+                &project_name,
+                &project_path,
+                shell,
+                name.as_deref(),
+                "cli",
+            )?;
+            Ok(json!({
+                "started": true,
+                "id": session.id,
+                "kind": session.kind,
+                "name": session.label,
+                "session": session,
+            }))
+        }
         TerminalIpcRequest::Start {
             id,
             project_directory,
         } => {
-            let session =
-                require_controllable_session(app, &manager, id, project_directory.as_deref())?;
+            let session = require_session(app, &manager, id, project_directory.as_deref())?;
             if session.status == crate::models::TerminalSessionStatus::Running {
                 return Ok(json!({ "started": false, "alreadyRunning": true, "session": session }));
             }
@@ -286,7 +306,7 @@ fn dispatch(app: &AppHandle, request: TerminalIpcRequest) -> AppResult<Value> {
             id,
             project_directory,
         } => {
-            require_controllable_session(app, &manager, id, project_directory.as_deref())?;
+            require_session(app, &manager, id, project_directory.as_deref())?;
             let session = terminal::restart_command_session_impl(app, &manager, id)?;
             Ok(json!({ "started": true, "session": session }))
         }
@@ -349,6 +369,18 @@ fn dispatch(app: &AppHandle, request: TerminalIpcRequest) -> AppResult<Value> {
                 "projectId": project_id,
             }))
         }
+        TerminalIpcRequest::EmitEvent { event, payload } => {
+            // 仅放行需要无头补发的前端缓存刷新事件,避免把 IPC 变成任意事件注入面。
+            if event != "report://generated" {
+                return Err(AppError::coded(
+                    ErrorCode::InvalidPath,
+                    format!("不允许经 CLI IPC 广播事件: {event}"),
+                ));
+            }
+            app.emit(&event, payload)
+                .map_err(|error| AppError::coded(ErrorCode::IoError, error.to_string()))?;
+            Ok(json!({ "emitted": true, "event": event }))
+        }
     }
 }
 
@@ -385,28 +417,37 @@ fn require_session(
         .ok_or_else(|| AppError::coded(ErrorCode::TerminalSessionNotFound, id.to_string()))
 }
 
-fn require_controllable_session(
-    app: &AppHandle,
-    manager: &Arc<TerminalManager>,
+/// 向共享会话 PTY 写入输入,与 `service input` 使用同一底层 `service::input`:
+/// 会话不存在报 `service_not_found`,非 PTY 或未运行报 `service_not_interactive`,无 kind 白名单。
+pub(crate) fn execute_terminal_input(
+    data_root: &Path,
+    project_filter: Option<i64>,
     id: u64,
-    project_directory: Option<&str>,
-) -> AppResult<TerminalSessionInfo> {
-    let session = require_session(app, manager, id, project_directory)?;
-    if terminal_kind_cli_controllable(&session.kind) {
-        Ok(session)
-    } else {
-        Err(AppError::coded(
-            ErrorCode::CommandNotFound,
-            format!(
-                "terminal session {id} kind {} is not CLI-controllable",
-                session.kind
-            ),
-        ))
+    text: &str,
+    enter: bool,
+) -> AppResult<Value> {
+    let entry = crate::service::get(data_root, id)?;
+    if project_filter.is_some_and(|project_id| entry.project_id != project_id) {
+        return Err(AppError::coded(ErrorCode::ServiceNotFound, id.to_string()));
     }
-}
-
-fn terminal_kind_cli_controllable(kind: &str) -> bool {
-    matches!(kind, "npm" | "custom")
+    if text.is_empty() && !enter {
+        return Err(AppError::coded(
+            ErrorCode::CommandContentRequired,
+            "input text",
+        ));
+    }
+    let data = if enter {
+        format!("{text}\r")
+    } else {
+        text.to_string()
+    };
+    crate::service::input(data_root, id, &data)?;
+    Ok(json!({
+        "id": id,
+        "written": true,
+        "bytesWritten": data.len(),
+        "enter": enter,
+    }))
 }
 
 fn command_not_found(detail: impl Into<String>) -> AppError {
@@ -604,13 +645,70 @@ mod tests {
     }
 
     #[test]
-    fn only_registered_command_tab_types_are_cli_controllable() {
-        for kind in ["npm", "custom"] {
-            assert!(terminal_kind_cli_controllable(kind));
+    fn non_npm_session_input_matches_service_semantics_without_kind_restriction() {
+        let root = std::env::temp_dir().join(format!(
+            "repomeow-terminal-ipc-input-{}",
+            crate::time_util::now_ts_nanos()
+        ));
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+
+        for kind in ["shell", "docker", "java", "custom"] {
+            // 运行中的非 npm 会话可以 input,不再被 kind 白名单拒绝。
+            let (running_id, input_path, _) = crate::service::seed_test_session(
+                &root,
+                &project,
+                kind,
+                crate::service::ServiceStatus::Running,
+            );
+            let value = execute_terminal_input(&root, None, running_id, "ls", true).unwrap();
+            assert_eq!(value["written"], json!(true));
+            assert_eq!(value["bytesWritten"], json!(3));
+            assert_eq!(fs::read(&input_path).unwrap(), b"ls\r");
+
+            // 同一批会话经 service 核心写入字节一致。
+            let (service_id, service_input_path, _) = crate::service::seed_test_session(
+                &root,
+                &project,
+                kind,
+                crate::service::ServiceStatus::Running,
+            );
+            crate::service::input(&root, service_id, "ls\r").unwrap();
+            assert_eq!(fs::read(&service_input_path).unwrap(), b"ls\r");
+
+            // 未运行会话不再静默返回 written:false,而是与 service input 一样报 service_not_interactive。
+            let (stopped_id, _, _) = crate::service::seed_test_session(
+                &root,
+                &project,
+                kind,
+                crate::service::ServiceStatus::Stopped,
+            );
+            let terminal_err =
+                execute_terminal_input(&root, None, stopped_id, "x", false).unwrap_err();
+            let service_err = crate::service::input(&root, stopped_id, "x").unwrap_err();
+            assert_eq!(terminal_err.code(), "service_not_interactive");
+            assert_eq!(terminal_err.code(), service_err.code());
         }
-        for kind in ["shell", "ai", "docker", "java", "unknown"] {
-            assert!(!terminal_kind_cli_controllable(kind));
-        }
+
+        // 不存在的会话与 service 一致报 service_not_found。
+        let missing_err = execute_terminal_input(&root, None, 999_999, "x", false).unwrap_err();
+        assert_eq!(missing_err.code(), "service_not_found");
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn create_shell_request_serializes_camel_case() {
+        let request = TerminalIpcRequest::CreateShell {
+            project_directory: "D:/repo".into(),
+            shell: Some("powershell".into()),
+            name: Some("build".into()),
+        };
+        let value = serde_json::to_value(&request).unwrap();
+        assert_eq!(value["action"], json!("create_shell"));
+        assert_eq!(value["projectDirectory"], json!("D:/repo"));
+        assert_eq!(value["shell"], json!("powershell"));
+        assert_eq!(value["name"], json!("build"));
     }
 
     #[test]

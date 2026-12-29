@@ -65,7 +65,8 @@ const events: { value: NotifyEvent; labelKey: string; hintKey: string }[] = NOTI
 );
 
 /** 当前 kind 的描述符(表单字段、文案、必填规则都从这里取) */
-const descriptor = computed(() => kindDescriptor(form.value.kind)),
+const isEdit = computed(() => props.editing !== null),
+  descriptor = computed(() => kindDescriptor(form.value.kind)),
   showWebhook = computed(() => needsWebhookField(form.value.kind, form.value.options)),
   /** 编辑且未换类型时:后端仍有旧凭据,留空即保留 */
   hasStoredSecret = computed(
@@ -97,8 +98,11 @@ watch(open, (isOpen) => {
     : createEmptyChannelInput(crypto.randomUUID());
 });
 
-/** 切换渠道类型:保留名称/启停/订阅内容,清空旧 kind 的 options 与凭据 */
+/** 切换渠道类型:保留名称/启停/订阅内容,清空旧 kind 的 options 与凭据(仅新建态允许) */
 function changeKind(value: unknown) {
+  if (props.editing) {
+    return;
+  }
   const kind = String(value);
   form.value = switchChannelKind(form.value, kind as NotifyChannelInput["kind"]);
 }
@@ -162,7 +166,7 @@ function submit() {
           <!-- kind:12 种渠道,字段随描述符动态渲染 -->
           <div class="flex flex-col gap-1.5">
             <label class="text-sm font-medium">{{ t("notifyChannel.kindLabel") }}</label>
-            <Select :model-value="form.kind" @update:model-value="changeKind">
+            <Select :model-value="form.kind" :disabled="isEdit" @update:model-value="changeKind">
               <SelectTrigger class="h-8 w-full text-xs">
                 <SelectValue />
               </SelectTrigger>
@@ -187,6 +191,7 @@ function submit() {
             <Select
               v-if="field.type === 'select'"
               :model-value="optionValue(field)"
+              :disabled="isEdit && field.key === 'provider'"
               @update:model-value="(value) => setOption(field, value)"
             >
               <SelectTrigger class="h-8 w-full text-xs">

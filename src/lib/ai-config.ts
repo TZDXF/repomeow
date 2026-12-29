@@ -154,14 +154,27 @@ export function emptyChatPrefs(): ChatPrefs {
   return { providerId: null, modelId: null, thinking: "medium" };
 }
 
-/** 读取配置;后端文件缺失时自动播种(含旧 settings.json 三键迁移) */
-export function getAiConfig(): Promise<AiConfigFile> {
-  return cmd<AiConfigFile>("ai_config_get");
+/** 读取配置(含后端附带顶层 configHash);后端文件缺失时自动播种(含旧 settings.json 三键迁移) */
+export function getAiConfig(): Promise<AiConfigFile & { configHash?: string }> {
+  return cmd<AiConfigFile & { configHash?: string }>("ai_config_get");
 }
 
-/** 全量保存配置(原子写;后端保存前做引用归一化) */
-export function saveAiConfig(config: AiConfigFile): Promise<void> {
-  return cmd<void>("ai_config_save", { config });
+/**
+ * 全量保存配置(原子写;后端保存前做引用归一化)。
+ * 传 `expectedHash` 时启用乐观并发检查:若文件已被外部(CLI 等)改动,返回
+ * `ai_config_conflict` 错误而不覆盖;返回保存后的最新 configHash。
+ */
+export function saveAiConfig(config: AiConfigFile, expectedHash?: string | null): Promise<string> {
+  return cmd<string>("ai_config_save", { config, expectedHash: expectedHash ?? null });
+}
+
+/** 判断命令错误是否为 AI 配置乐观锁冲突(`ai_config_conflict`)。 */
+export function isAiConfigConflict(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { code?: unknown }).code === "ai_config_conflict"
+  );
 }
 
 /** 在系统文件管理器中打开配置文件所在目录 */

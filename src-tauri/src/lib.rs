@@ -369,6 +369,7 @@ pub fn run() {
             commands::script::delete_custom_command,
             commands::hook::list_project_hooks,
             commands::hook::create_project_hook,
+            commands::hook::update_project_hook,
             commands::hook::set_project_hook_enabled,
             commands::hook::delete_project_hook,
             commands::hook::reorder_project_hooks,
@@ -442,6 +443,10 @@ pub fn run() {
             commands::report::list_report_authors,
             commands::notify::list_notify_channels,
             commands::notify::save_notify_channels,
+            // 单渠道增量写:避免 GUI 整表覆盖删掉并发 CLI 新增的渠道
+            commands::notify::upsert_notify_channel,
+            commands::notify::patch_notify_channel,
+            commands::notify::delete_notify_channel_by_id,
             commands::notify::test_notify_channel,
             commands::notify::list_notify_log,
             commands::notify::notify_app_update,

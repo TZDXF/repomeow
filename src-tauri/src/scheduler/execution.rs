@@ -208,6 +208,18 @@ pub(crate) fn save_schedule_report(
 ///
 /// 报告历史和提交明细在同一事务中写入。更新运行时间失败时尝试删除已写入的
 /// 报告历史,并保留原始更新错误;只有运行时间更新成功后才发送前端事件。
+/// 一次调度触发的完整结果(供无头 CLI schedule-run 返回;GUI fire_schedule 取首份 id)。
+#[derive(Debug, Clone)]
+pub(crate) struct ScheduleFireResult {
+    pub(crate) history_ids: Vec<i64>,
+    pub(crate) date_from: String,
+    pub(crate) date_to: String,
+    pub(crate) range_label: String,
+    pub(crate) partial: bool,
+    pub(crate) notification_sent: usize,
+    pub(crate) notification_failed: usize,
+}
+
 pub(crate) async fn fire_schedule(
     app: &AppHandle,
     data_dir: &Path,
@@ -220,10 +232,19 @@ pub(crate) async fn fire_schedule(
         schedule.name.clone()
     };
     let mut task = BackgroundTask::new(app, "report", task_label, 4);
-    let result = execute_schedule(app, data_dir, schedule, fired_at, &mut task).await;
+    let db = app.state::<crate::db::Db>();
+    let result = execute_schedule(
+        &db,
+        data_dir,
+        schedule,
+        fired_at,
+        Some(app),
+        Some(&mut task),
+    )
+    .await;
     match &result {
-        Ok((_, partial)) => task.finish(
-            if *partial {
+        Ok(res) => task.finish(
+            if res.partial {
                 TaskOutcome::Partial
             } else {
                 TaskOutcome::Succeeded
@@ -239,7 +260,24 @@ pub(crate) async fn fire_schedule(
             Some(error.code()),
         ),
     }
-    result.map(|(id, _)| id)
+    result.map(|res| res.history_ids.first().copied().unwrap_or_default())
+}
+
+/// 无窗口无头立即执行调度:与 GUI fire_schedule 共用日期口径、动态范围、Hook 与通知链路,
+/// 但不创建桌面 BackgroundTask / PTY Hook;前端事件在桌面运行时经非拉起 IPC 补发。
+pub(crate) async fn fire_schedule_headless(
+    db: &crate::db::Db,
+    data_dir: &Path,
+    schedule: &ReportSchedule,
+    fired_at: chrono::DateTime<chrono::Local>,
+) -> AppResult<ScheduleFireResult> {
+    execute_schedule(db, data_dir, schedule, fired_at, None, None).await
+}
+
+fn set_progress(task: &mut Option<&mut BackgroundTask>, completed: usize) {
+    if let Some(task) = task.as_mut() {
+        task.set_completed(completed);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -309,12 +347,13 @@ fn delivery_outcome(summary: &DeliverySummary) -> Option<TaskOutcome> {
 }
 
 async fn execute_schedule(
-    app: &AppHandle,
+    db: &crate::db::Db,
     data_dir: &Path,
     schedule: &ReportSchedule,
     fired_at: chrono::DateTime<chrono::Local>,
-    background_task: &mut BackgroundTask,
-) -> AppResult<(i64, bool)> {
+    desktop_app: Option<&AppHandle>,
+    mut background_task: Option<&mut BackgroundTask>,
+) -> AppResult<ScheduleFireResult> {
     eprintln!(
         "[scheduler] 触发任务({}) @ {}",
         schedule.report_type,
@@ -323,7 +362,6 @@ async fn execute_schedule(
 
     // 1. 固定项目与动态标签/工作空间成员取并集;每次执行实时反查,新加入成员自动生效。
     let effective_project_ids: Vec<i64> = {
-        let db = app.state::<crate::db::Db>();
         let conn = db.0.lock().unwrap();
         crate::commands::report::resolve_schedule_project_ids(
             &conn,
@@ -352,9 +390,8 @@ async fn execute_schedule(
         return Err(AppError::coded(ErrorCode::AiNotConfigured, "model"));
     }
 
-    // 3. 读取提示词模板(按报告类型) + 语言(决定 schedule 兜底名 / 报告连词 / AI 输出语言)
+    // 3. 读取提示词模板 + 语言
     let language = load_language(data_dir);
-    // schedule.name 为空时给个兜底展示名,沿界面语言;前端 UI 自己再 `s.name || t("reportSchedule.title")` 兜一次
     let is_weekly = schedule.report_type == "weekly";
     let default_name = default_schedule_name(is_weekly, &language);
     let schedule_name = if schedule.name.is_empty() {
@@ -374,19 +411,16 @@ async fn execute_schedule(
     } else {
         format!("{system_prompt}\n\nRespond in English.")
     };
-    background_task.set_completed(1);
+    set_progress(&mut background_task, 1);
 
     // 4. 计算日期范围
     let today = fired_at.date_naive();
     let today_str = today.format("%Y-%m-%d").to_string();
     let (date_from, date_to) = if is_weekly {
         if schedule.weekly_workweek {
-            // 工作周模式:工作周起始日(含前挂的调休周日)~ 今天
-            // (chinese-days 缓存走 runtime_data_root,与持久化 data_dir 分开解析)
             let start = work_week_start(today, &workday::cache_root());
             (start.format("%Y-%m-%d").to_string(), today_str.clone())
         } else {
-            // 自定义模式:本周 weekly_start_weekday 日 ~ 今天(起始日晚于今天时取上周对应日)
             let monday =
                 today - chrono::Duration::days(today.weekday().num_days_from_monday() as i64);
             let offset = schedule.weekly_start_weekday.clamp(1, 7) - 1;
@@ -397,7 +431,6 @@ async fn execute_schedule(
             (start.format("%Y-%m-%d").to_string(), today_str.clone())
         }
     } else {
-        // 日报按任务配置取前一天(次日生成,覆盖全天)或当天
         let report_date = daily_report_date(today, schedule.previous_day);
         let date = report_date.format("%Y-%m-%d").to_string();
         (date.clone(), date)
@@ -410,18 +443,24 @@ async fn execute_schedule(
         format!("{date_from} ~ {date_to}")
     };
 
-    // 5. 解析作者过滤并逐项目拉取提交("指定作者"模式按 name+email 精确匹配)
+    // 5. 解析作者过滤并逐项目拉取提交
     let filter =
         crate::commands::report::parse_author_filter(&schedule.author_mode, &schedule.authors)
             .map_err(|error| {
                 eprintln!("[scheduler] {schedule_name}: 作者模式非法: {error}");
                 error
             })?;
-    let db_state = app.state::<crate::db::Db>();
-    let hook_projects = load_schedule_hook_projects(&db_state, &effective_project_ids)?;
+    let hook_projects = load_schedule_hook_projects(db, &effective_project_ids)?;
     for project in &hook_projects {
         let ctx = schedule_report_hook_context(project, "before_report", &schedule_name);
-        if let Err(error) = crate::commands::hook::runner::run_pre_stage_hooks(app, &ctx).await {
+        let hook_result = match desktop_app {
+            Some(app) => crate::commands::hook::runner::run_pre_stage_hooks(app, &ctx).await,
+            None => {
+                crate::commands::hook::runner::run_pre_stage_hooks_headless(db, data_dir, &ctx)
+                    .await
+            }
+        };
+        if let Err(error) = hook_result {
             eprintln!(
                 "[scheduler] {schedule_name}: 项目 {}({}) 报告前置 Hook 失败,中止本次报告: {error}",
                 project.id, project.name
@@ -430,25 +469,23 @@ async fn execute_schedule(
         }
     }
     let groups = crate::commands::ai::collect_report_groups(
-        &db_state,
+        db,
         &effective_project_ids,
         &date_from,
         &date_to,
         &filter,
         schedule.split_by_author,
-        // 定时任务与改动前一致:单个项目读不到提交就跳过,不让整次触发失败
         true,
     )
     .await?;
 
     if groups.is_empty() {
         eprintln!("[scheduler] {schedule_name}: 无提交记录,跳过");
-        // 不写历史、不更新 last_run_at，等待下次触发
         return Err(AppError::coded(ErrorCode::SchedulerNoCommits, ""));
     }
-    background_task.set_completed(2);
+    set_progress(&mut background_task, 2);
 
-    // 6-7. 逐份生成:分作者模式下每位作者一份正文;某一份失败不丢弃其它已生成的报告
+    // 6-7. 逐份生成
     let (generated, failures) = {
         let ai_config = ai_config.clone();
         let system_prompt = system_prompt.clone();
@@ -459,17 +496,16 @@ async fn execute_schedule(
         })
         .await
     };
-    background_task.set_completed(3);
+    set_progress(&mut background_task, 3);
 
     if generated.is_empty() {
-        // 全部失败:不写历史、不更新 last_run_at(与改动前一致)
         return Err(AppError::coded(
             ErrorCode::ReportTaskFailed,
             failures.join("; "),
         ));
     }
 
-    // 8. 逐份事务落库(报告历史 + 提交明细 + 用量)。单份失败只丢那一份。
+    // 8. 逐份事务落库
     let mut saved: Vec<(i64, Option<crate::models::GitAuthor>, String, Vec<String>)> = Vec::new();
     let mut save_errors: Vec<String> = Vec::new();
     for report in &generated {
@@ -479,7 +515,7 @@ async fn execute_schedule(
             .map(|project| project.project_name.clone())
             .collect();
         match save_schedule_report(
-            &db_state,
+            db,
             schedule,
             report,
             &date_from,
@@ -503,29 +539,23 @@ async fn execute_schedule(
     }
 
     if saved.is_empty() {
-        // 一份都没落下:不更新 last_run_at(与改动前一致)
         return Err(AppError::coded(
             ErrorCode::ReportTaskFailed,
             save_errors.join("; "),
         ));
     }
 
-    // 9. 更新 last_run_at(整次触发只更新一次);失败时清理本次已提交的历史并保留原始错误
+    // 9. 更新 last_run_at
     let mark_failed = {
-        let db = app.state::<crate::db::Db>();
         let conn = db.0.lock().unwrap();
         match mark_last_run(&conn, &schedule.id, fired_at.timestamp()) {
             Ok(()) => None,
             Err(mark_err) => {
                 for (history_id, ..) in &saved {
-                    match delete_report_history_row(&conn, *history_id) {
-                        Ok(()) => eprintln!(
-                            "[scheduler] 清理孤儿历史成功: history_id={history_id}, schedule_id={}",
-                            schedule.id
-                        ),
-                        Err(cleanup_err) => eprintln!(
+                    if let Err(cleanup_err) = delete_report_history_row(&conn, *history_id) {
+                        eprintln!(
                             "[scheduler] 清理孤儿历史失败: history_id={history_id}, cleanup_err={cleanup_err}; 保留原始 mark_last_run 错误继续上抛"
-                        ),
+                        );
                     }
                 }
                 Some(mark_err)
@@ -535,38 +565,63 @@ async fn execute_schedule(
     if let Some(mark_err) = mark_failed {
         return Err(mark_err);
     }
-    background_task.set_completed(4);
+    set_progress(&mut background_task, 4);
 
-    // 10-11. 逐份通知前端与通知渠道:分作者 N 人 → N 条历史 + N 次渠道投递
+    // 10-11. 通知前端与通知渠道 + report_after Hook
     let mut delivery = DeliverySummary::default();
-    let mut first_history_id: Option<i64> = None;
+    let mut history_ids: Vec<i64> = Vec::with_capacity(saved.len());
     for (history_id, author, result, project_names) in saved {
-        if first_history_id.is_none() {
-            first_history_id = Some(history_id);
-        }
+        history_ids.push(history_id);
         let payload = ReportGeneratedPayload {
             schedule_name: schedule_name.clone(),
             history_id,
             date_from: date_from.clone(),
             date_to: date_to.clone(),
         };
-        if let Err(e) = app.emit("report://generated", payload) {
-            eprintln!("[scheduler] 发送前端通知失败: {e}");
+        match desktop_app {
+            Some(app) => {
+                if let Err(e) = app.emit("report://generated", payload) {
+                    eprintln!("[scheduler] 发送前端通知失败: {e}");
+                }
+            }
+            None => {
+                let value = serde_json::to_value(&payload).unwrap_or_default();
+                if let Err(error) =
+                    crate::cli::desktop_bridge::try_emit_desktop_event("report://generated", value)
+                        .await
+                {
+                    eprintln!("[scheduler] 补发桌面报告事件失败: {}", error.message);
+                }
+            }
         }
-        // 分作者时在既有 schedule_name 后缀上作者,不改通知模块的消息格式
         let notify_name = match author.as_ref().map(crate::commands::report::author_label) {
             Some(label) if !label.is_empty() => format!("{schedule_name} · {label}"),
             _ => schedule_name.clone(),
         };
-        match crate::commands::notify::notify_report(
-            app,
-            &notify_name,
-            &range_label,
-            &project_names,
-            &result,
-        )
-        .await
-        {
+        let notify_result = match desktop_app {
+            Some(app) => {
+                crate::commands::notify::notify_report(
+                    app,
+                    &notify_name,
+                    &range_label,
+                    &project_names,
+                    &result,
+                )
+                .await
+            }
+            None => {
+                crate::commands::notify::notify_report_for_db(
+                    db,
+                    data_dir,
+                    &notify_name,
+                    &range_label,
+                    &project_names,
+                    &result,
+                )
+                .await
+            }
+        };
+        match notify_result {
             Ok(summary) => {
                 delivery.sent += summary.sent;
                 delivery.failed += summary.failed;
@@ -580,13 +635,36 @@ async fn execute_schedule(
     }
     for project in &hook_projects {
         let ctx = schedule_report_hook_context(project, "report_after", &schedule_name);
-        crate::commands::hook::runner::spawn_stage_hooks_with_context(app, ctx);
+        match desktop_app {
+            Some(app) => {
+                crate::commands::hook::runner::spawn_stage_hooks_with_context(app, ctx);
+            }
+            None => {
+                match crate::commands::hook::runner::run_stage_hooks_headless(db, data_dir, &ctx)
+                    .await
+                {
+                    Ok(outcome) if outcome.failed == 0 => {}
+                    Ok(outcome) => eprintln!(
+                        "[scheduler] report_after Hook 部分失败: {}",
+                        outcome.failures.join("; ")
+                    ),
+                    Err(error) => eprintln!("[scheduler] report_after Hook 执行失败: {error}"),
+                }
+            }
+        }
     }
-    background_task.set_delivery(delivery_outcome(&delivery));
-    Ok((
-        first_history_id.unwrap_or_default(),
-        !failures.is_empty() || !save_errors.is_empty(),
-    ))
+    if let Some(task) = background_task {
+        task.set_delivery(delivery_outcome(&delivery));
+    }
+    Ok(ScheduleFireResult {
+        history_ids,
+        date_from,
+        date_to,
+        range_label,
+        partial: !failures.is_empty() || !save_errors.is_empty(),
+        notification_sent: delivery.sent,
+        notification_failed: delivery.failed,
+    })
 }
 
 #[cfg(test)]

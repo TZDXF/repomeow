@@ -66,13 +66,40 @@ pub(super) fn save_meta_in(dir: &Path, mut meta: WikiMeta) -> AppResult<()> {
     Ok(())
 }
 
-pub(crate) fn save_config_in(dir: &Path, mut config: WikiGenerationConfig) -> AppResult<()> {
+pub(crate) fn save_config_in(dir: &Path, config: WikiGenerationConfig) -> AppResult<()> {
+    save_config_mode_in(dir, config, true)
+}
+
+pub(crate) fn save_config_mode_in(
+    dir: &Path,
+    mut config: WikiGenerationConfig,
+    preserve_extra: bool,
+) -> AppResult<()> {
     let _guard = super::operation_guard(dir)?;
     config.version = CONFIG_VERSION;
     fs::create_dir_all(dir)?;
     let target = dir.join(CONFIG_FILE);
     let tmp = dir.join(format!("{CONFIG_FILE}.tmp"));
-    let json = serde_json::to_string_pretty(&config)
+    let mut value = serde_json::to_value(&config)
+        .map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?;
+    // 保留 config.json 里未建模的额外字段(如手工写入的扩展开关),已清空的本模型字段不残留。
+    if let Some(next) = value.as_object_mut().filter(|_| preserve_extra) {
+        if let Ok(raw) = fs::read_to_string(&target) {
+            if let Ok(serde_json::Value::Object(prev)) =
+                serde_json::from_str::<serde_json::Value>(&raw)
+            {
+                for (key, val) in prev {
+                    if !matches!(
+                        key.as_str(),
+                        "version" | "model" | "thinking" | "concurrency"
+                    ) {
+                        next.entry(key).or_insert(val);
+                    }
+                }
+            }
+        }
+    }
+    let json = serde_json::to_string_pretty(&value)
         .map_err(|e| AppError::coded(ErrorCode::IoError, e.to_string()))?;
     fs::write(&tmp, json)?;
     fs::rename(&tmp, &target)?;
@@ -605,13 +632,13 @@ fn save_wiki_meta_in(
     Ok(())
 }
 
-pub(crate) fn commit_wiki(
-    app: AppHandle,
-    project_path: String,
+pub(crate) fn commit_wiki_at(
+    data_root: &Path,
+    project_path: &str,
     kind: WikiCommitKind,
     title: Option<String>,
 ) -> AppResult<()> {
-    let dir = wiki_dir(&app, &project_path)?;
+    let dir = wiki_dir_at(data_root, project_path);
     let meta = fs::read_to_string(dir.join(META_FILE))
         .ok()
         .and_then(|raw| serde_json::from_str::<WikiMeta>(&raw).ok())
@@ -620,7 +647,7 @@ pub(crate) fn commit_wiki(
         kind,
         &meta,
         title.as_deref(),
-        head_sha(&project_path).as_deref(),
+        head_sha(project_path).as_deref(),
     );
     cleanup_wiki_page_staging_in(&dir)?;
     commit_wiki_in(&dir, &message)

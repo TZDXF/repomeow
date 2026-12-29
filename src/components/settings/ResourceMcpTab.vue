@@ -2,6 +2,7 @@
 import { computed, onActivated, ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
+import { onCliDataChanged } from "@/lib/cli-sync";
 import { Copy, Pencil, Plus, Trash2 } from "@lucide/vue";
 import ConfirmDialog from "@/components/common/ConfirmDialog.vue";
 import { Badge } from "@/components/ui/badge";
@@ -69,6 +70,8 @@ onActivated(() => {
   void load();
   void global.load();
 });
+// CLI 新建/更新/删除 MCP 后刷新列表,编辑对话框内部草稿不受列表重读覆盖。
+onCliDataChanged(["resource"], load);
 
 function openCreate() {
   editingServer.value = null;

@@ -1,19 +1,19 @@
 //! 资源库存储层:文件布局、进程内互斥、原子写、JSON 读写。
 //!
-//! 互斥:应用经 single-instance 插件保证单进程,此处用进程内 `Mutex` 兜底
-//! 并发命令(不引入锁文件,避免崩溃残留导致永久锁死)。git 网络操作另有
-//! `mod.rs` 里的异步 `SYNC_LOCK` 串行化,避免并发 fetch/push 争抢 refs。
+//! 互斥:进程内 `Mutex` + 数据根下 `resource-op.lock` 的 OS 文件锁跨进程互斥
+//! (崩溃由 OS 释放锁,固定先 Mutex 后文件锁)。git 网络操作另有 `mod.rs`
+//! 里的异步 `SYNC_LOCK` 串行化,避免并发 fetch/push 争抢 refs。
 //!
-use std::fs;
+use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
-use serde::de::DeserializeOwned;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
 use tauri::AppHandle;
 
-use super::super::assets::deployment_io::{atomic_write, safe_path, SkillTree};
-use super::errors::{codes, RlError, RlResult};
+use super::super::assets::deployment_io::{SkillTree, atomic_write, safe_path};
+use super::errors::{RlError, RlResult, codes};
 use super::models::{LibraryMeta, LibraryState, McpServer, SkillLibrary};
 
 pub const LIBRARY_DIR_NAME: &str = "resource-library";
@@ -59,11 +59,31 @@ fn is_safe_directory_component(part: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
 }
 
-/// 全模块互斥:串行化库数据读写(短临界区,不含网络操作)
+/// 进程内互斥:与跨进程 OS 文件锁固定按「先进程内 Mutex、后 OS 文件锁」顺序获取。
 static OP_LOCK: Mutex<()> = Mutex::new(());
 
-pub fn lock_op() -> MutexGuard<'static, ()> {
-    OP_LOCK.lock().unwrap_or_else(|p| p.into_inner())
+/// 同时持有进程内互斥与 `<data_root>/resource-op.lock` 文件锁的临界区 guard。
+/// OS 锁在进程崩溃时由系统释放;文件本身保留,无需删除。
+pub struct ResourceOpGuard {
+    _process: MutexGuard<'static, ()>,
+    _file: File,
+}
+
+/// 对指定数据根获取跨进程资源操作锁。临界区内只做本地落盘与 revision 校验,
+/// git fetch/push、URL 克隆等网络操作必须在释放本 guard 后执行。
+pub(crate) fn lock_op_at(data_root: &Path) -> RlResult<ResourceOpGuard> {
+    let process = OP_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let file = crate::data_sync::lock_file(&data_root.join("resource-op.lock"))?;
+    Ok(ResourceOpGuard {
+        _process: process,
+        _file: file,
+    })
+}
+
+/// 以资源库目录的父目录作为数据根,保证库写与项目/全局部署写使用同一把跨进程锁。
+pub(crate) fn lock_op_for_library(library: &Library) -> RlResult<ResourceOpGuard> {
+    let data_root = library.root().parent().unwrap_or_else(|| library.root());
+    lock_op_at(data_root)
 }
 
 /// 全局资源库:所有命令经 `Library::app` 拿到 `~/.repomeow/resource-library`
@@ -585,5 +605,25 @@ mod tests {
         lib.write_body("sk1", "x").unwrap();
         lib.clear_all().unwrap();
         assert!(root.exists() && !root.join(DIR_SKILLS).join("sk1").exists());
+    }
+    #[test]
+    fn cross_process_guard_excludes_independent_file_handles() {
+        let dir = std::env::temp_dir().join(format!(
+            "repomeow-resource-lock-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let guard = lock_op_at(&dir).unwrap();
+        let probe = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.join("resource-op.lock"))
+            .unwrap();
+        assert!(probe.try_lock().is_err());
+        drop(guard);
+        assert!(probe.try_lock().is_ok());
+        drop(probe);
+        fs::remove_dir_all(dir).unwrap();
     }
 }

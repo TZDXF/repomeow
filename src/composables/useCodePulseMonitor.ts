@@ -17,11 +17,15 @@ export const CODE_PULSE_OPEN_EVENT = "code-pulse://open-window";
 export interface CodePulseMonitorStateEvent {
   projectId: number;
   active: boolean;
+  /** 后端在 registry 锁内分配的单调序号；生产必带，旧测试 mock 省略时按兼容策略直接应用。 */
+  seq?: number;
 }
 
 export interface CodePulseMonitoringInfo {
   active: boolean;
   snapshot: CodePulseSnapshot | null;
+  /** 查询快照对应的后端已发起广播高水位 seq：seq <= 该值的事件不新于快照。 */
+  seq?: number;
 }
 
 export interface CodePulseMonitorDeps {
@@ -110,6 +114,23 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
     epoch = 0,
     currentLoop: Promise<void> | null = null;
   const cleanups: (() => void)[] = [];
+  // 每个 project 最后应用的单调 seq（含 queryState 基线）：丢弃一切 seq <= 该值的迟到状态事件。
+  const lastSeenSeqByProject = new Map<number, number>();
+
+  function lastSeenSeq(projectId: number): number {
+    return lastSeenSeqByProject.get(projectId) ?? 0;
+  }
+
+  function noteSeq(projectId: number, seq: number | undefined) {
+    if (typeof seq === "number" && seq > lastSeenSeq(projectId)) {
+      lastSeenSeqByProject.set(projectId, seq);
+    }
+  }
+
+  /** 带 seq 的事件只有在严格大于已应用基线时才新鲜；无 seq 的旧 mock 事件不做乱序拦截。 */
+  function isStaleSeq(projectId: number, seq: number | undefined): boolean {
+    return typeof seq === "number" && seq <= lastSeenSeq(projectId);
+  }
 
   function safeWindowLabel(): string {
     try {
@@ -223,6 +244,12 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
     if (disposed || !ev || ev.projectId !== options.projectId()) {
       return;
     }
+    // 乱序旧事件（如退订的 active=false 晚于新订阅的 active=true 到达）直接忽略，
+    // 不改开关、不清 localSubWant、不触发退订；无 seq 的旧 mock 兼容处理为正常应用。
+    if (isStaleSeq(ev.projectId, ev.seq)) {
+      return;
+    }
+    noteSeq(ev.projectId, ev.seq);
     epoch++;
     const wasEnabled = enabled.value;
     enabled.value = ev.active;
@@ -230,10 +257,17 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
       // 被动跟随窗口不重复 subscribe；若刚从关闭切到开启且尚无快照，补拉一次当前快照。
       if (!wasEnabled && !subscribed) {
         const token = epoch;
+        const projectId = options.projectId();
         void deps
-          .queryState(options.projectId())
+          .queryState(projectId)
           .then((info) => {
-            if (disposed || token !== epoch || !enabled.value || !info.active) {
+            if (
+              disposed ||
+              token !== epoch ||
+              !enabled.value ||
+              !info.active ||
+              (typeof info.seq === "number" && info.seq < lastSeenSeq(projectId))
+            ) {
               return;
             }
             if (info.snapshot) {
@@ -263,12 +297,18 @@ export function useCodePulseMonitor(options: UseCodePulseMonitorOptions) {
   /** 初次挂载对齐后端真实状态：后端已在监听则直接显示监听中并取回当前快照。 */
   function reconcileInitialState() {
     const token = epoch;
+    const projectId = options.projectId();
     void deps
-      .queryState(options.projectId())
+      .queryState(projectId)
       .then((info) => {
         if (disposed || token !== epoch) {
           return;
         }
+        // 若 query 在途期间已收到更新的 seq 事件，query 快照已过时，不得回退状态或基线。
+        if (typeof info.seq === "number" && info.seq < lastSeenSeq(projectId)) {
+          return;
+        }
+        noteSeq(projectId, info.seq);
         epoch++;
         enabled.value = info.active;
         if (info.active && info.snapshot) {

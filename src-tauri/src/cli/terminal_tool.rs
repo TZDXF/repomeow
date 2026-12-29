@@ -55,6 +55,30 @@ pub(super) async fn execute(command: TerminalCommands) -> Result<Value, ToolFail
                 project_directory,
                 command: TerminalCommandRef::Custom { id },
             },
+            TerminalCreateCommands::Shell {
+                project_directory,
+                shell,
+                name,
+            } => {
+                let directory = match project_directory {
+                    Some(dir) => dir,
+                    None => std::env::current_dir()
+                        .map_err(|error| {
+                            ToolFailure::new(
+                                "invalid_project_directory",
+                                "无法获取当前工作目录作为 Shell 项目目录",
+                            )
+                            .with_detail(error.to_string())
+                        })?
+                        .to_string_lossy()
+                        .into_owned(),
+                };
+                TerminalIpcRequest::CreateShell {
+                    project_directory: directory,
+                    shell,
+                    name,
+                }
+            }
         },
         TerminalCommands::Start {
             id,
@@ -89,7 +113,9 @@ pub(super) async fn execute_via_desktop(request: TerminalIpcRequest) -> Result<V
     result
 }
 
-fn create_request(request: &TerminalIpcRequest) -> Result<(PathBuf, PathBuf), ToolFailure> {
+pub(super) fn create_request(
+    request: &TerminalIpcRequest,
+) -> Result<(PathBuf, PathBuf), ToolFailure> {
     let directory = repomeow_data_root()?.join("ipc");
     std::fs::create_dir_all(&directory).map_err(|error| {
         ToolFailure::new("terminal_ipc_prepare_failed", "创建终端控制目录失败")
@@ -140,6 +166,14 @@ async fn launch_desktop_and_wait(
                 .with_detail(error.to_string())
         })?;
 
+    wait_for_response(request_path, response_path, DESKTOP_RESPONSE_TIMEOUT).await
+}
+
+pub(super) async fn wait_for_response(
+    _request_path: &Path,
+    response_path: &Path,
+    timeout: Duration,
+) -> Result<Value, ToolFailure> {
     let started = Instant::now();
     loop {
         if response_path.is_file() {
@@ -164,7 +198,7 @@ async fn launch_desktop_and_wait(
                 detail: response.detail,
             });
         }
-        if started.elapsed() >= DESKTOP_RESPONSE_TIMEOUT {
+        if started.elapsed() >= timeout {
             return Err(ToolFailure::new(
                 "desktop_response_timeout",
                 "等待 RepoMeow 桌面应用响应超时",

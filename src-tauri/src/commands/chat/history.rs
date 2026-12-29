@@ -6,33 +6,45 @@ use super::*;
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatHistoryEntry {
-    id: String,
-    title: String,
-    updated_at: i64,
+    pub(crate) id: String,
+    pub(crate) title: String,
+    pub(crate) updated_at: i64,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatHistorySnapshot {
-    entry: ChatHistoryEntry,
-    state: Value,
+    pub(crate) entry: ChatHistoryEntry,
+    pub(crate) state: Value,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatHistory {
-    entries: Vec<ChatHistoryEntry>,
-    active: Option<ChatHistorySnapshot>,
+    pub(crate) entries: Vec<ChatHistoryEntry>,
+    pub(crate) active: Option<ChatHistorySnapshot>,
+}
+
+/// 会话列表摘要(CLI `chat session-list` 与持久化查询共用;`updatedAt` 与 GUI 同为 Unix 秒)。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSessionSummary {
+    pub session_id: String,
+    pub title: String,
+    pub created_at: Option<i64>,
+    pub updated_at: i64,
+    pub message_count: usize,
+    pub active: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SavedContext {
+pub(crate) struct SavedContext {
     #[serde(deserialize_with = "deserialize_messages")]
-    messages: Vec<AgentMessage>,
-    context_tokens: i64,
-    breakdown: Option<ChatContextBreakdown>,
-    last_compaction_ts: i64,
+    pub(crate) messages: Vec<AgentMessage>,
+    pub(crate) context_tokens: i64,
+    pub(crate) breakdown: Option<ChatContextBreakdown>,
+    pub(crate) last_compaction_ts: i64,
 }
 
 // TypedMessage 的内部 role tag 与载荷自身的 role 字段重叠,不能直接用
@@ -134,7 +146,7 @@ pub fn chat_history_get(db: State<'_, Db>, project_path: String) -> AppResult<Ch
     get_history(&db, &project_path)
 }
 
-fn get_history(db: &Db, project_path: &str) -> AppResult<ChatHistory> {
+pub(super) fn get_history(db: &Db, project_path: &str) -> AppResult<ChatHistory> {
     let path = clean_str(project_path);
     let conn = db.0.lock().unwrap();
     let mut stmt = conn.prepare(
@@ -285,6 +297,167 @@ fn delete_history(db: &Db, project_path: &str, session_id: &str) -> AppResult<()
         chat_sessions().lock().unwrap().remove(&path);
     }
     Ok(())
+}
+
+// ── 无头 CLI 纯数据库读写核心(不依赖进程内 CHAT_SESSIONS / AppHandle) ──
+
+/// 查询单个会话(含 GUI 时间线 `state`);不存在返回 Ok(None)。
+pub(crate) fn query_session_snapshot(
+    conn: &Connection,
+    project_path: &str,
+    session_id: &str,
+) -> AppResult<Option<ChatHistorySnapshot>> {
+    let row: Option<(String, i64, String)> = conn
+        .query_row(
+            "SELECT title, updated_at, state FROM chat_history WHERE project_path = ?1 AND id = ?2",
+            params![clean_str(project_path), session_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    row.map(|(title, updated_at, state)| {
+        Ok(ChatHistorySnapshot {
+            entry: ChatHistoryEntry {
+                id: session_id.to_string(),
+                title,
+                updated_at,
+            },
+            state: serde_json::from_str(&state).map_err(json_error)?,
+        })
+    })
+    .transpose()
+}
+
+/// 读取可续聊的 Agent 上下文(`context` 列,经 GUI 同一 `deserialize_messages` 还原)。
+pub(crate) fn load_session_context(
+    conn: &Connection,
+    project_path: &str,
+    session_id: &str,
+) -> AppResult<Option<SavedContext>> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT context FROM chat_history WHERE project_path = ?1 AND id = ?2",
+            params![clean_str(project_path), session_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    raw.map(|text| serde_json::from_str(&text).map_err(json_error))
+        .transpose()
+}
+
+/// 列出项目下会话摘要(按更新时间倒序,与 GUI `get_history` 排序一致)。
+pub(crate) fn list_session_summaries(
+    db: &Db,
+    project_path: &str,
+    limit: usize,
+) -> AppResult<Vec<ChatSessionSummary>> {
+    let path = clean_str(project_path);
+    let conn = db.0.lock().unwrap();
+    let mut stmt = conn.prepare(
+        "SELECT h.id, h.title, h.updated_at, h.state,
+                EXISTS(SELECT 1 FROM chat_active_sessions a
+                       WHERE a.project_path = h.project_path AND a.session_id = h.id)
+         FROM chat_history h WHERE h.project_path = ?1
+         ORDER BY h.updated_at DESC, h.id DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![path, limit.min(i64::MAX as usize) as i64], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, bool>(4)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (session_id, title, updated_at, state_raw, active) = row?;
+        let state: Value = serde_json::from_str(&state_raw).unwrap_or(Value::Null);
+        let messages = state.get("messages").and_then(Value::as_array);
+        let message_count = messages.map_or(0, Vec::len);
+        let created_at = messages
+            .and_then(|list| list.first())
+            .and_then(|first| first.get("createdAt"))
+            .and_then(Value::as_i64);
+        out.push(ChatSessionSummary {
+            session_id,
+            title,
+            created_at,
+            updated_at,
+            message_count,
+            active,
+        });
+    }
+    Ok(out)
+}
+
+/// 按 session_id 查找所属项目路径(用于 `session-get` / `session-delete` 未传 `-p` 时定位)。
+pub(crate) fn find_session_projects(conn: &Connection, session_id: &str) -> AppResult<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT project_path FROM chat_history WHERE id = ?1 ORDER BY project_path",
+    )?;
+    let rows = stmt.query_map([session_id], |row| row.get::<_, String>(0))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+/// 原子写入单个会话的 GUI 时间线与 Agent 上下文(同事务更新活动会话指针,与 GUI `save_history` 同表同 schema)。
+pub(crate) fn upsert_session_snapshot(
+    db: &Db,
+    project_path: &str,
+    session_id: &str,
+    title: &str,
+    state: &Value,
+    context: &SavedContext,
+) -> AppResult<ChatHistoryEntry> {
+    let path = clean_str(project_path);
+    let state_raw = serde_json::to_string(state).map_err(json_error)?;
+    let context_raw = serde_json::to_string(context).map_err(json_error)?;
+    let entry = ChatHistoryEntry {
+        id: session_id.to_string(),
+        title: title.to_string(),
+        updated_at: crate::time_util::now_ts(),
+    };
+    let mut conn = db.0.lock().unwrap();
+    let tx = conn.transaction()?;
+    tx.execute(
+        "INSERT INTO chat_history(project_path, id, title, updated_at, state, context)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(project_path, id) DO UPDATE SET title = excluded.title,
+         updated_at = excluded.updated_at, state = excluded.state,
+         context = excluded.context",
+        params![
+            path,
+            entry.id,
+            entry.title,
+            entry.updated_at,
+            state_raw,
+            context_raw
+        ],
+    )?;
+    set_active(&tx, &path, Some(&entry.id))?;
+    tx.commit()?;
+    Ok(entry)
+}
+
+/// 原子删除单个会话;若删除的是该项目活动会话则清空活动指针(与 GUI `delete_history` 语义一致)。
+/// 返回是否确有删除。
+pub(crate) fn delete_session_row(db: &Db, project_path: &str, session_id: &str) -> AppResult<bool> {
+    let path = clean_str(project_path);
+    let mut conn = db.0.lock().unwrap();
+    let tx = conn.transaction()?;
+    let changed = tx.execute(
+        "DELETE FROM chat_history WHERE project_path = ?1 AND id = ?2",
+        params![path, session_id],
+    )?;
+    if changed == 0 {
+        tx.commit()?;
+        return Ok(false);
+    }
+    tx.execute(
+        "UPDATE chat_active_sessions SET session_id = NULL WHERE project_path = ?1 AND session_id = ?2",
+        params![path, session_id],
+    )?;
+    tx.commit()?;
+    Ok(true)
 }
 
 #[cfg(test)]
