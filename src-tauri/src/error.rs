@@ -248,6 +248,10 @@ pub enum ErrorCode {
     AiNotConfigured,
     /// Base URL 未显式携带 API 版本路径(如 /v1、/v4、/v1beta)
     AiBaseUrlVersionRequired,
+    /// AI 配置文件自读取后被外部修改(乐观锁 expectedHash 不匹配)
+    AiConfigConflict,
+    /// 指定的 AI 厂商 id 在配置中不存在
+    AiProviderNotFound,
     /// 传输层失败(DNS、拒绝连接、证书、代理等无 status 的错误)
     AiRequestFailed,
     /// 服务商拒绝鉴权:API Key 无效或无权限(HTTP 401/403)
@@ -454,6 +458,8 @@ impl ErrorCode {
             // AI
             Self::AiNotConfigured => "ai_not_configured",
             Self::AiBaseUrlVersionRequired => "ai_base_url_version_required",
+            Self::AiConfigConflict => "ai_config_conflict",
+            Self::AiProviderNotFound => "ai_provider_not_found",
             Self::AiRequestFailed => "ai_request_failed",
             Self::AiAuthFailed => "ai_auth_failed",
             Self::AiEndpointNotFound => "ai_endpoint_not_found",

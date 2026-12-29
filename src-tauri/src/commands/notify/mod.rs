@@ -34,7 +34,7 @@ pub(crate) use dispatch_core::notify_report_for_db;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
@@ -817,10 +817,126 @@ pub fn save_notify_channels(
 ) -> AppResult<Vec<NotifyChannelView>> {
     let mut conn = db.0.lock().unwrap();
     write_channels(&mut conn, &channels)?;
-    Ok(list_channels(&conn)?
+    list_channel_views(&conn)
+}
+
+fn list_channel_views(conn: &Connection) -> AppResult<Vec<NotifyChannelView>> {
+    Ok(list_channels(conn)?
         .into_iter()
         .map(|(channel, created_at, updated_at)| channel_view(channel, created_at, updated_at))
         .collect())
+}
+
+/// 单渠道增量 upsert 纯函数:Immediate 事务内只写目标 id,绝不删除其它渠道。
+/// 已有渠道禁止原地改 kind / 中继 provider(与 CLI 安全口径一致);webhook 留空且已有值时
+/// 继承原 webhook,凭据留空由 `persist_channels` 继承同 kind 已存密钥。
+pub(crate) fn upsert_channel_row(
+    conn: &mut Connection,
+    input: &NotifyChannelInput,
+) -> AppResult<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut merged = input.clone();
+    if let Some(existing) = get_channel(&tx, input.id.trim())? {
+        let old_kind = ChannelKind::parse(&existing.kind);
+        let new_kind = ChannelKind::parse(&merged.kind);
+        if old_kind != new_kind {
+            return Err(invalid("切换渠道类型请新建渠道"));
+        }
+        if let Some(kind) = new_kind {
+            let old_options = normalize_options(kind, &existing.options);
+            let new_options = normalize_options(kind, &merged.options);
+            if old_options.get("provider") != new_options.get("provider") {
+                return Err(invalid("切换中继服务请新建渠道"));
+            }
+        }
+        if merged.webhook_url.trim().is_empty() {
+            merged.webhook_url = existing.webhook_url;
+        }
+    }
+    persist_channels(&tx, std::slice::from_ref(&merged), false)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// 单渠道局部字段 patch(目前支持 enabled / events):事务内先读数据库当前行再改传入字段,
+/// 绝不拿 GUI 内存里的旧 options 覆盖整行,也不触碰其它渠道。
+pub(crate) fn patch_channel_row(
+    conn: &mut Connection,
+    id: &str,
+    enabled: Option<bool>,
+    events: Option<Vec<String>>,
+) -> AppResult<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let existing = get_channel(&tx, id.trim())?
+        .ok_or_else(|| AppError::coded(ErrorCode::NotifyChannelNotFound, id.to_string()))?;
+    if events
+        .as_ref()
+        .is_some_and(|list| normalize_events(list).is_empty())
+    {
+        return Err(invalid("至少订阅一个事件"));
+    }
+    let merged = NotifyChannelInput {
+        id: existing.id.clone(),
+        name: existing.name.clone(),
+        kind: existing.kind.clone(),
+        webhook_url: existing.webhook_url.clone(),
+        secret: String::new(),
+        clear_secret: false,
+        options: existing.options.clone(),
+        enabled: enabled.unwrap_or(existing.enabled),
+        events: events.unwrap_or_else(|| existing.events.clone()),
+    };
+    persist_channels(&tx, std::slice::from_ref(&merged), false)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// 按 id 单渠道删除:Immediate 事务内只 `DELETE WHERE id = ?`,绝不碰其它行。
+pub(crate) fn delete_channel_row(conn: &mut Connection, id: &str) -> AppResult<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if tx.execute("DELETE FROM notify_channels WHERE id = ?1", params![id])? == 0 {
+        return Err(AppError::coded(
+            ErrorCode::NotifyChannelNotFound,
+            id.to_string(),
+        ));
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// 编辑弹窗保存:按 id 增量 upsert(不整表覆盖,不删并发新增的其它渠道)。
+#[tauri::command]
+pub fn upsert_notify_channel(
+    db: State<'_, Db>,
+    channel: NotifyChannelInput,
+) -> AppResult<Vec<NotifyChannelView>> {
+    let mut conn = db.0.lock().unwrap();
+    upsert_channel_row(&mut conn, &channel)?;
+    list_channel_views(&conn)
+}
+
+/// 增量更新单个渠道的启停/订阅事件;只改传入字段,行内其余配置与凭据保持数据库当前值。
+#[tauri::command]
+pub fn patch_notify_channel(
+    db: State<'_, Db>,
+    id: String,
+    enabled: Option<bool>,
+    events: Option<Vec<String>>,
+) -> AppResult<Vec<NotifyChannelView>> {
+    let mut conn = db.0.lock().unwrap();
+    patch_channel_row(&mut conn, &id, enabled, events)?;
+    list_channel_views(&conn)
+}
+
+/// 按 id 删除单个渠道,返回最新渠道列表。
+#[tauri::command]
+pub fn delete_notify_channel_by_id(
+    db: State<'_, Db>,
+    id: String,
+) -> AppResult<Vec<NotifyChannelView>> {
+    let mut conn = db.0.lock().unwrap();
+    delete_channel_row(&mut conn, &id)?;
+    list_channel_views(&conn)
 }
 
 /// 测试发送:用已保存的渠道配置发一条测试消息,结果写投递记录。
@@ -908,7 +1024,7 @@ pub(crate) fn scrub(text: &str, channel: &NotifyChannel) -> String {
         out = out.replace(webhook, "<webhook>");
         // URL 末段 token(部分错误串只带路径,不带 scheme)
         if let Some(token) = webhook.trim_end_matches('/').rsplit('/').next() {
-            if token.len() >= 8 {
+            if token.len() >= 4 {
                 out = out.replace(token, "***");
             }
         }

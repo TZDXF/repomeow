@@ -2396,3 +2396,119 @@ async fn live_feishu_send() {
 
 const LIVE_WEBHOOK_ENV: &str = "REPOMEOW_FEISHU_WEBHOOK";
 const LIVE_SECRET_ENV: &str = "REPOMEOW_FEISHU_SECRET";
+
+// ── 单渠道增量写(防 GUI 整表覆盖删掉并发 CLI 新增渠道) ──────────────────
+
+#[test]
+fn incremental_upsert_patch_delete_never_touch_other_rows() {
+    let mut conn = test_conn();
+    let mut a = channel_input("c-a", "https://open.feishu.cn/open-apis/bot/v2/hook/aaa");
+    a.secret = "sec-a-12345".into();
+    let mut b = channel_input("cli-b", "https://open.feishu.cn/open-apis/bot/v2/hook/bbb");
+    b.name = "CLI 新增 B".into();
+    write_channels(&mut conn, &[a.clone(), b.clone()]).unwrap();
+
+    // 1) upsert A:只更新 A,不删 B;留空 secret 保留原密钥,留空 webhook 继承原地址
+    let mut edited_a = a.clone();
+    edited_a.name = "A 改名".into();
+    edited_a.webhook_url = String::new();
+    upsert_channel_row(&mut conn, &edited_a).unwrap();
+    let after_a = get_channel(&conn, "c-a").unwrap().unwrap();
+    let after_b = get_channel(&conn, "cli-b").unwrap().unwrap();
+    assert_eq!(after_a.name, "A 改名");
+    assert_eq!(after_a.webhook_url, a.webhook_url);
+    assert_eq!(after_a.secret, "sec-a-12345");
+    assert_eq!(after_b.name, "CLI 新增 B");
+
+    // 2) upsert 禁止原地改 kind 与 provider
+    let mut switch_kind = edited_a.clone();
+    switch_kind.kind = "wecom".into();
+    assert!(upsert_channel_row(&mut conn, &switch_kind).is_err());
+
+    let mut qq = channel_input("qq-1", "");
+    qq.kind = "qq".into();
+    qq.options.insert("provider".into(), "qmsg".into());
+    qq.options.insert("targetId".into(), "123".into());
+    qq.secret = "qmsg-key-123456".into();
+    upsert_channel_row(&mut conn, &qq).unwrap();
+    assert!(get_channel(&conn, "c-a").unwrap().is_some());
+    assert!(get_channel(&conn, "cli-b").unwrap().is_some());
+    let mut switch_provider = qq.clone();
+    switch_provider
+        .options
+        .insert("provider".into(), "OneBot".into());
+    switch_provider
+        .options
+        .insert("targetType".into(), "group".into());
+    switch_provider.webhook_url = "http://127.0.0.1:3000/onebot".into();
+    assert!(upsert_channel_row(&mut conn, &switch_provider).is_err());
+    assert!(get_channel(&conn, "qq-1").unwrap().is_some());
+
+    // 3) patch 先读数据库当前行再改 enabled:外部刚更新的 options 不被旧 GUI 快照覆盖
+    conn.execute(
+        "UPDATE notify_channels SET options = ?1 WHERE id = ?2",
+        rusqlite::params![r#"{"chatId":"42"}"#, "c-a"],
+    )
+    .unwrap();
+    // 注:c-a 是 feishu 不支持 chatId 白名单,persist 会按白名单过滤但保留启用状态切换
+    patch_channel_row(&mut conn, "c-a", Some(false), None).unwrap();
+    let patched = get_channel(&conn, "c-a").unwrap().unwrap();
+    assert!(!patched.enabled);
+    assert_eq!(patched.secret, "sec-a-12345");
+    assert_eq!(patched.webhook_url, a.webhook_url);
+
+    // 用 telegram 验证非敏感 options 保留
+    let mut tg = channel_input("tg-1", "");
+    tg.kind = "telegram".into();
+    tg.secret = "123456:telegram-bot-secret".into();
+    tg.options.insert("chatId".into(), "1001".into());
+    upsert_channel_row(&mut conn, &tg).unwrap();
+    conn.execute(
+        "UPDATE notify_channels SET options = ?1 WHERE id = 'tg-1'",
+        rusqlite::params![r#"{"chatId":"9999"}"#],
+    )
+    .unwrap();
+    // 上面占位符只有 ?1,参数恰好一个
+    patch_channel_row(&mut conn, "tg-1", Some(false), Some(vec!["report".into()])).unwrap();
+    let tg_after = get_channel(&conn, "tg-1").unwrap().unwrap();
+    assert_eq!(
+        tg_after.option("chatId"),
+        "9999",
+        "patch 不得拿内存旧 options 覆盖数据库新值"
+    );
+    assert_eq!(tg_after.events, vec!["report".to_string()]);
+    assert!(!tg_after.enabled);
+
+    // patch 空 events 拒绝
+    assert!(patch_channel_row(&mut conn, "tg-1", None, Some(vec![])).is_err());
+    // 不存在的 id 返回 NotifyChannelNotFound
+    assert!(patch_channel_row(&mut conn, "missing", Some(true), None)
+        .unwrap_err()
+        .is_code(ErrorCode::NotifyChannelNotFound));
+
+    // 4) delete 只删指定 id
+    delete_channel_row(&mut conn, "c-a").unwrap();
+    assert!(get_channel(&conn, "c-a").unwrap().is_none());
+    assert!(get_channel(&conn, "cli-b").unwrap().is_some());
+    assert!(get_channel(&conn, "tg-1").unwrap().is_some());
+    assert!(delete_channel_row(&mut conn, "c-a")
+        .unwrap_err()
+        .is_code(ErrorCode::NotifyChannelNotFound));
+}
+
+#[test]
+fn short_webhook_token_fragment_is_scrubbed() {
+    let channel = NotifyChannel {
+        id: "short".into(),
+        name: "短 token".into(),
+        kind: ChannelKind::Generic.as_str().into(),
+        webhook_url: "http://127.0.0.1:8080/hook/abcd1234".into(),
+        secret: "s3cr3t9".into(),
+        options: HashMap::new(),
+        enabled: true,
+        events: vec![EVENT_TEST.into()],
+    };
+    let cleaned = scrub("http 400 body=echo abcd1234 and s3cr3t9 failed", &channel);
+    assert!(!cleaned.contains("abcd1234"), "{cleaned}");
+    assert!(!cleaned.contains("s3cr3t9"), "{cleaned}");
+}
