@@ -32,6 +32,7 @@ pub(super) fn lock_mode_for_command(command: &Commands) -> LockMode {
     let path = match command {
         super::Commands::Wiki(super::WikiCommands::Generate { .. }) => "wiki generate",
         super::Commands::Wiki(super::WikiCommands::Update { .. }) => "wiki update",
+        super::Commands::Wiki(super::WikiCommands::RegeneratePage { .. }) => "wiki regenerate-page",
         super::Commands::Report(super::ReportCommands::Generate { .. }) => "report generate",
         // 后续 `wiki regenerate-page` / `chat send` 落地时在此把新 variant 映射到对应路径,
         // 或直接复用上面的字符串常量;`lock_policy_for_path` 已支持这些路径。

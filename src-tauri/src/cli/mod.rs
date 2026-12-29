@@ -20,6 +20,8 @@ mod notify_tool;
 use notify_tool::NotifyCommands;
 #[cfg(test)]
 mod parser_tests;
+#[cfg(test)]
+mod parser_wiki_tests;
 mod pin_tool;
 mod project_tool;
 mod report_tool;
@@ -126,13 +128,13 @@ enum WikiCommands {
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
     },
-    /// 列出 Wiki 大纲(每页 id/标题/简介/分区/来源文件,及 stale 标记)
+    /// 列出 Wiki 大纲(每页 id/标题/简介/分区/来源文件;顶层 stale 表示整本落后于当前 HEAD,pages 数组元素不含 stale 字段)
     Pages {
         /// RepoMeow 中项目登记使用的目录
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
     },
-    /// 读取 Wiki 某一页正文(页面 id 来自 pages;超长截断)
+    /// 读取 Wiki 某一页正文(按 UTF-8 字符边界分页切片;返回的 stale 为整本级标记而非单页独立标记)
     Read {
         /// RepoMeow 中项目登记使用的目录
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
@@ -140,6 +142,12 @@ enum WikiCommands {
         /// 页面 id(来自 pages 的大纲清单)
         #[arg(long)]
         page_id: String,
+        /// 起始字节偏移(默认 0;落在多字节字符中间时向后对齐到下一字符边界;大于正文总长时返回空串、truncated=false 且不报错)
+        #[arg(long, default_value_t = 0)]
+        offset_bytes: usize,
+        /// 单次返回最大字节数(默认 24576 即 24 KiB;允许 1..=262144 即 256 KiB,超出范围报 invalid_arguments 退出码 2)。截断时 truncated=true 且 nextOffsetBytes 为下次 offset-bytes,未截断时 nextOffsetBytes 为 null
+        #[arg(long, default_value_t = wiki_tool::WIKI_PAGE_MAX_BYTES)]
+        max_bytes: usize,
     },
     /// 整本生成或重新生成 Wiki(等待全部页面完成,调用 AI 并消耗额度)
     Generate {
@@ -153,12 +161,27 @@ enum WikiCommands {
         #[arg(long, default_value_t = 2)]
         concurrency: usize,
     },
-    /// 按代码变更增量更新受影响的 Wiki 页面(等待完成,调用 AI 并消耗额度)
+    /// 按代码变更增量更新受影响的 Wiki 页面(等待完成,调用 AI 并消耗额度)。语言默认取应用 settings.json 的 language(再缺省 zh-CN)。有页面更新时会经桌面 IPC 触发 wiki_update Hook,桌面未运行会拉起桌面 GUI。GUI 在增量失败时默认自动整本重生成;CLI 默认直接报错,只有显式传 --fallback-regenerate 才自动整本重生成
     Update {
         /// 项目目录
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
-        /// 生成语言:zh-CN(默认)/ en-US
+        /// 生成语言:zh-CN / en-US(不传时取应用 settings.json 的 language,再缺省 zh-CN)
+        #[arg(long)]
+        language: Option<String>,
+        /// 增量更新失败时自动回退整本重生成(默认 false 直接报错;开启后回退成功返回 fellBackToGenerate=true 与整本 pageIds)
+        #[arg(long)]
+        fallback_regenerate: bool,
+    },
+    /// 只重生成指定单页 Wiki,不会整本重建也不覆盖其它页面(调用 AI 并消耗额度)。依赖已存在且已生成完成的 Wiki 大纲,请先确保 wiki 已存在;复用项目 config.json 的模型/思考配置。与 GUI 单页重生成一致,不触发 wiki_update Hook
+    RegeneratePage {
+        /// 项目目录
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
+        project_directory: String,
+        /// 要重生成的页面 id(来自 wiki pages 的大纲清单)
+        #[arg(long)]
+        page_id: String,
+        /// 生成语言:zh-CN / en-US(不传时取应用 settings.json 的 language,再缺省 zh-CN)
         #[arg(long)]
         language: Option<String>,
     },
@@ -168,20 +191,23 @@ enum WikiCommands {
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
     },
-    /// 覆盖式写入项目 Wiki 生成配置(所有字段可选,缺省跟随应用默认)
+    /// 局部 patch 写入项目 Wiki 生成配置(默认仅覆盖本次显式传入的参数,未传字段原样保留;--reset-unspecified 恢复旧的整份重置行为)。校验规则与 GUI 对齐:concurrency 限 1-8,thinking 限合法枚举,model 需在 AI 配置目录中存在,校验失败报 invalid_arguments 退出码 2
     ConfigSet {
         /// RepoMeow 中项目登记使用的目录
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
-        /// 模型引用(复合值 providerId/modelId;不传 = 跟随默认模型)
+        /// 模型引用(复合值 providerId/modelId,校验存在性;传空字符串 "" 清除为跟随默认模型;不传则保留现有值)
         #[arg(long)]
         model: Option<String>,
-        /// 思考强度(off/minimal/low/medium/high/xhigh/max;不传 = 模型默认)
+        /// 思考强度(off/minimal/low/medium/high/xhigh/max;传空字符串 "" 清除为模型默认;不传则保留现有值)
         #[arg(long)]
         thinking: Option<String>,
-        /// 页面并发数(不传/0 = 跟随全局 AI 并发)
+        /// 页面并发数(1-8,传 0 或 >8 报错;不传则保留现有值)
         #[arg(long)]
         concurrency: Option<usize>,
+        /// 先重置为默认配置再应用本次参数(默认 false 为安全局部 patch;true 恢复旧版未传字段清空的整份覆盖)
+        #[arg(long)]
+        reset_unspecified: bool,
     },
     /// 删除项目已生成的 Wiki(整个 wiki 目录;不影响项目登记)
     Delete {
@@ -1174,9 +1200,11 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
         Commands::Project(_) => &[
             "project", "tag", "script", "pin", "hidden", "report", "wiki",
         ],
-        Commands::Wiki(WikiCommands::Generate { .. } | WikiCommands::Update { .. }) => {
-            &["wiki", "ai"]
-        }
+        Commands::Wiki(
+            WikiCommands::Generate { .. }
+            | WikiCommands::Update { .. }
+            | WikiCommands::RegeneratePage { .. },
+        ) => &["wiki", "ai"],
         Commands::Wiki(WikiCommands::ConfigSet { .. } | WikiCommands::Delete { .. }) => &["wiki"],
         Commands::Report(
             ReportCommands::HistoryCreate { .. } | ReportCommands::HistoryUpdate { .. },
@@ -1240,13 +1268,17 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
         Commands::Wiki(WikiCommands::Read {
             project_directory,
             page_id,
-        }) => Ok(json!(read_wiki_page_impl(
+            offset_bytes,
+            max_bytes,
+        }) => read_wiki_page_impl(
             ReadWikiPageInput {
                 project_directory,
                 page_id,
             },
-            None
-        )?)),
+            offset_bytes,
+            max_bytes,
+            None,
+        ),
         Commands::Wiki(WikiCommands::Generate {
             project_directory,
             language,
@@ -1255,7 +1287,13 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
         Commands::Wiki(WikiCommands::Update {
             project_directory,
             language,
-        }) => update_wiki_impl(project_directory, language, None).await,
+            fallback_regenerate,
+        }) => update_wiki_impl(project_directory, language, fallback_regenerate, None).await,
+        Commands::Wiki(WikiCommands::RegeneratePage {
+            project_directory,
+            page_id,
+            language,
+        }) => regenerate_page_wiki_impl(project_directory, page_id, language, None).await,
         Commands::Project(ProjectCommands::ReadFile {
             project_directory,
             path,
@@ -1314,7 +1352,15 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
             model,
             thinking,
             concurrency,
-        }) => wiki_config_set_impl(&project_directory, model, thinking, concurrency, None),
+            reset_unspecified,
+        }) => wiki_config_set_impl(
+            &project_directory,
+            model,
+            thinking,
+            concurrency,
+            reset_unspecified,
+            None,
+        ),
         Commands::Wiki(WikiCommands::Delete { project_directory }) => {
             delete_wiki_impl(&project_directory, None)
         }

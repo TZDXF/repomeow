@@ -39,17 +39,6 @@ pub struct WikiPagesOutput {
     pub pages: Vec<Value>,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct WikiPageOutput {
-    pub id: String,
-    pub title: String,
-    pub file: String,
-    pub stale: bool,
-    pub content: String,
-    pub truncated: bool,
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReadProjectFileInput {

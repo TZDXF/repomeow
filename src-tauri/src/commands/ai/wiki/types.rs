@@ -18,9 +18,9 @@ pub struct RegenerateWikiPageRequest {
     pub(crate) run_id: String,
     pub(crate) project_path: String,
     pub(crate) language: String,
-    pub(super) page: wiki::WikiOutlinePage,
+    pub(crate) page: wiki::WikiOutlinePage,
     #[serde(default)]
-    pub(super) changed_files: Vec<String>,
+    pub(crate) changed_files: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -33,11 +33,11 @@ pub struct UpdateWikiRequest {
     pub(crate) automatic: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RegeneratedWikiPage {
-    pub(super) model: String,
-    pub(super) generator: String,
+    pub(crate) model: String,
+    pub(crate) generator: String,
 }
 
 #[derive(Clone, Serialize)]

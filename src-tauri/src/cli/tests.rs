@@ -235,6 +235,7 @@ async fn wiki_update_without_generated_wiki_is_a_noop() {
     let result = update_wiki_impl(
         project.to_string_lossy().into_owned(),
         None,
+        false,
         Some(&data_root),
     )
     .await
@@ -379,17 +380,21 @@ fn wiki_pages_list_and_read_page() {
             project_directory: project_path.clone(),
             page_id: "overview".into(),
         },
+        0,
+        WIKI_PAGE_MAX_BYTES,
         Some(&data_root),
     )
     .unwrap();
-    assert!(page.content.contains("这是内容"));
-    assert!(!page.truncated);
+    assert!(page["content"].as_str().unwrap().contains("这是内容"));
+    assert!(!page["truncated"].as_bool().unwrap());
 
     let missing = read_wiki_page_impl(
         ReadWikiPageInput {
             project_directory: project_path,
             page_id: "nope".into(),
         },
+        0,
+        WIKI_PAGE_MAX_BYTES,
         Some(&data_root),
     )
     .unwrap_err();
@@ -992,12 +997,18 @@ fn wiki_config_and_delete_lifecycle() {
 
     let got = wiki_config_get_impl(&project_path, Some(&data_root)).unwrap();
     assert_eq!(got["exists"], json!(false));
+    fs::write(
+        data_root.join("ai-config.json"),
+        r#"{"version":1,"providers":{"aether":{"baseUrl":"https://example.com/v1","apiKey":"sk-test","models":[{"id":"step-3.7-flash"}]}}}"#,
+    )
+    .unwrap();
 
     let set = wiki_config_set_impl(
         &project_path,
         Some("aether/step-3.7-flash".into()),
         Some("high".into()),
         Some(4),
+        false,
         Some(&data_root),
     )
     .unwrap();

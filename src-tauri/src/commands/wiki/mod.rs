@@ -20,10 +20,10 @@ pub(crate) use context::{collect_wiki_context, read_wiki_files_in};
 pub(crate) use paths::{wiki_dir_at, wiki_dir_in};
 pub(crate) use snapshot::wiki_changed_files;
 pub(crate) use storage::{
-    begin_wiki_at, begin_wiki_page_staging_in, cancel_wiki_page_staging_in, commit_wiki,
+    begin_wiki_at, begin_wiki_page_staging_in, cancel_wiki_page_staging_in, commit_wiki_at,
     load_config_in, load_wiki_at, load_wiki_config_at, load_wiki_config_internal,
     promote_wiki_page_staging_in, read_wiki_page_staging_in, remove_wiki_dir, save_config_in,
-    save_wiki_meta_at,
+    save_config_mode_in, save_wiki_meta_at,
 };
 pub use types::*;
 
