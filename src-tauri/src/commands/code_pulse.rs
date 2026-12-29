@@ -30,6 +30,9 @@ pub const CODE_PULSE_STATE_EVENT: &str = "code-pulse://monitor-state";
 const BUCKET_PERIOD_MS: i64 = 60_000;
 const MAX_CANDLES: usize = 360;
 const MAX_MARKERS: usize = 160;
+/// 提交/reflog 摘要详情的兜底字节上限（16 KiB，UTF-8 字符边界截断）：正常提交说明不截断，
+/// 仅防几百 KB 级病态文本随快照 clone 与每次广播膨胀。
+const MAX_MARKER_DETAIL_BYTES: usize = 16 * 1024;
 const MAX_REFLOG_SCAN: usize = 500;
 const MAX_REFLOG_MARKERS_PER_SCAN: usize = 50;
 const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -741,7 +744,16 @@ impl PulseData {
 
 fn clean_marker_detail(value: &str) -> String {
     // 只折叠空白，不按 120 字截断提交日志；完整展示交由前端弹层换行承担。
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
+    // 仅对超过 16 KiB 的病理超长文本在 UTF-8 字符边界兜底截断，避免切断多字节产生 panic/乱码。
+    let collapsed = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    if collapsed.len() <= MAX_MARKER_DETAIL_BYTES {
+        return collapsed;
+    }
+    let mut end = MAX_MARKER_DETAIL_BYTES;
+    while !collapsed.is_char_boundary(end) {
+        end -= 1;
+    }
+    collapsed[..end].to_string()
 }
 
 fn classify_reflog_message(message: &str) -> Option<(CodePulseMarkerKind, String)> {
@@ -983,6 +995,8 @@ struct PulseRegistry {
     sessions: HashMap<i64, Arc<PulseSession>>,
     pending: HashMap<String, PendingSubscription>,
     next_token: u64,
+    /// 监听状态事件单调递增序号（全局单调，首值为 1），与状态变更在同一 registry 临界区分配。
+    next_monitor_seq: u64,
 }
 
 static REGISTRY: OnceLock<Mutex<PulseRegistry>> = OnceLock::new();
@@ -990,6 +1004,8 @@ static REGISTRY: OnceLock<Mutex<PulseRegistry>> = OnceLock::new();
 /// 全局订阅注册表：sessions 与 pending 共用同一把外层锁，保证登记 pending、窗口销毁清理、
 /// 扫描完成核验并插入 sessions 都在同一临界区内互斥，不存在「清理时表空、清理后又插入」的缝隙。
 /// 锁顺序恒为 registry → session.subscribers / session.data；worker 只拿 session.data 不碰 registry。
+/// `emit_monitor_state_locked` 持锁时只调 Tauri `app.emit`（进程内无 Rust 监听者重入 registry），
+/// 使广播发起顺序与 seq 分配顺序严格一致。
 fn registry() -> &'static Mutex<PulseRegistry> {
     REGISTRY.get_or_init(|| Mutex::new(PulseRegistry::default()))
 }
@@ -1004,47 +1020,81 @@ fn emit_snapshot(app: &AppHandle, snapshot: &CodePulseSnapshot) {
     let _ = app.emit(CODE_PULSE_EVENT, snapshot);
 }
 
-fn emit_monitor_state(app: &AppHandle, project_id: i64, active: bool) {
+fn next_monitor_seq_locked(reg: &mut PulseRegistry) -> u64 {
+    reg.next_monitor_seq = reg.next_monitor_seq.wrapping_add(1);
+    reg.next_monitor_seq
+}
+
+/// 必须在持有 registry 锁、且刚完成 subscribers/active 状态变更的同一临界区内调用：
+/// 锁内完成「捕获当前 active + 分配单调 seq + 发起 emit」，保证 seq 更大的事件一定对应更新的状态。
+/// 锁内串行发起已尽量消除后端乱序；跨 WebView IPC 投递/事件调度仍可能乱序（如测试或重放乱序到达），
+/// 因此 `seq` 配合前端忽略 `seq <= lastSeenSeq` 才是最终防乱序保证。
+fn emit_monitor_state_locked(
+    reg: &mut PulseRegistry,
+    app: &AppHandle,
+    project_id: i64,
+    active: bool,
+) {
+    let seq = next_monitor_seq_locked(reg);
     let _ = app.emit(
         CODE_PULSE_STATE_EVENT,
-        CodePulseMonitorEvent { project_id, active },
+        CodePulseMonitorEvent {
+            project_id,
+            active,
+            seq,
+        },
     );
 }
 
-fn is_project_monitoring(project_id: i64) -> bool {
-    let reg = registry().lock().unwrap();
+fn is_project_monitoring_locked(reg: &PulseRegistry, project_id: i64) -> bool {
     reg.sessions
         .get(&project_id)
         .is_some_and(|session| !session.stop.load(Ordering::SeqCst))
 }
 
+#[cfg(test)]
+fn is_project_monitoring(project_id: i64) -> bool {
+    let reg = registry().lock().unwrap();
+    is_project_monitoring_locked(&reg, project_id)
+}
+
 fn monitoring_info(project_id: i64) -> CodePulseMonitoringInfo {
     let reg = registry().lock().unwrap();
+    // 所有状态广播都在 registry 锁内发出，因此 next_monitor_seq 是已发起广播的高水位：
+    // seq <= info.seq 的迟到事件不新于本次查询快照（同 seq 事件幂等），seq > info.seq 才代表更新状态。
+    let seq = reg.next_monitor_seq;
     if let Some(session) = reg.sessions.get(&project_id) {
         if !session.stop.load(Ordering::SeqCst) {
             let snapshot = session.data.lock().unwrap().snapshot.clone();
             return CodePulseMonitoringInfo {
                 active: true,
                 snapshot: Some(snapshot),
+                seq,
             };
         }
     }
     CodePulseMonitoringInfo {
         active: false,
         snapshot: None,
+        seq,
     }
 }
 
-/// 用户主动停止 = 停止该项目全局监听：作废该项目 pending 扫描并停止当前会话，
-/// 不受其它窗口是否仍持有旧 subscriberId 影响；窗口关闭退订则仍走引用计数。
-fn stop_project_monitoring(project_id: i64) {
-    let mut reg = registry().lock().unwrap();
+fn stop_project_monitoring_locked(reg: &mut PulseRegistry, project_id: i64) {
     reg.pending
         .retain(|_, pending| pending.project_id != project_id);
     if let Some(session) = reg.sessions.remove(&project_id) {
         session.stop.store(true, Ordering::SeqCst);
         session.subscribers.lock().unwrap().clear();
     }
+}
+
+/// 用户主动停止 = 停止该项目全局监听：作废该项目 pending 扫描并停止当前会话，
+/// 不受其它窗口是否仍持有旧 subscriberId 影响；窗口关闭退订则仍走引用计数。
+#[cfg(test)]
+fn stop_project_monitoring(project_id: i64) {
+    let mut reg = registry().lock().unwrap();
+    stop_project_monitoring_locked(&mut reg, project_id);
 }
 
 fn insert_subscriber(session: &PulseSession, subscriber: &str) {
@@ -1055,8 +1105,7 @@ fn insert_subscriber(session: &PulseSession, subscriber: &str) {
         .insert(subscriber.to_string());
 }
 
-fn remove_subscriber(project_id: i64, subscriber: &str) {
-    let mut reg = registry().lock().unwrap();
+fn remove_subscriber_locked(reg: &mut PulseRegistry, project_id: i64, subscriber: &str) {
     if reg
         .pending
         .get(subscriber)
@@ -1076,9 +1125,18 @@ fn remove_subscriber(project_id: i64, subscriber: &str) {
     }
 }
 
-fn remove_window_subscribers(project_id: i64, window_label: &str) {
-    let prefix = format!("{window_label}:");
+#[cfg(test)]
+fn remove_subscriber(project_id: i64, subscriber: &str) {
     let mut reg = registry().lock().unwrap();
+    remove_subscriber_locked(&mut reg, project_id, subscriber);
+}
+
+fn remove_window_subscribers_locked(
+    reg: &mut PulseRegistry,
+    project_id: i64,
+    window_label: &str,
+) {
+    let prefix = format!("{window_label}:");
     reg.pending
         .retain(|id, pending| !(pending.project_id == project_id && id.starts_with(&prefix)));
     let should_remove = reg.sessions.get(&project_id).is_some_and(|session| {
@@ -1091,6 +1149,11 @@ fn remove_window_subscribers(project_id: i64, window_label: &str) {
             session.stop.store(true, Ordering::SeqCst);
         }
     }
+}
+
+fn remove_window_subscribers(project_id: i64, window_label: &str) {
+    let mut reg = registry().lock().unwrap();
+    remove_window_subscribers_locked(&mut reg, project_id, window_label);
 }
 
 fn is_relevant_event(event: &notify::Event, root: &Path) -> bool {
@@ -1313,6 +1376,7 @@ fn run_worker(app: AppHandle, session: Arc<PulseSession>) {
 pub struct CodePulseMonitorEvent {
     pub project_id: i64,
     pub active: bool,
+    pub seq: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -1320,6 +1384,7 @@ pub struct CodePulseMonitorEvent {
 pub struct CodePulseMonitoringInfo {
     pub active: bool,
     pub snapshot: Option<CodePulseSnapshot>,
+    pub seq: u64,
 }
 
 enum SubscribeStart {
@@ -1328,12 +1393,20 @@ enum SubscribeStart {
 }
 
 /// 在锁内检查现有活跃会话；没有则先登记可取消的 pending 订阅，把耗时扫描放到锁外执行。
-fn start_subscription(project_id: i64, subscriber: &str) -> SubscribeStart {
+fn start_subscription(
+    app: Option<&AppHandle>,
+    project_id: i64,
+    subscriber: &str,
+) -> SubscribeStart {
     let mut reg = registry().lock().unwrap();
     if let Some(session) = reg.sessions.get(&project_id) {
         if !session.stop.load(Ordering::SeqCst) {
             insert_subscriber(session, subscriber);
             let snapshot = session.data.lock().unwrap().snapshot.clone();
+            if let Some(app) = app {
+                let active = is_project_monitoring_locked(&reg, project_id);
+                emit_monitor_state_locked(&mut reg, app, project_id, active);
+            }
             return SubscribeStart::AlreadyActive(snapshot);
         }
     }
@@ -1363,6 +1436,7 @@ fn cancel_pending(project_id: i64, subscriber: &str, token: u64) {
 /// 扫描结束后调用：在同一把 registry 锁内核验 pending 仍然存活且 token 匹配，
 /// 然后才移除 pending、插入/并入有效 session。已作废的订阅直接返回 Err，绝不启动 worker。
 fn finish_pending_subscription(
+    app: Option<&AppHandle>,
     project_id: i64,
     subscriber: &str,
     token: u64,
@@ -1378,11 +1452,15 @@ fn finish_pending_subscription(
     }
     reg.pending.remove(subscriber);
 
-    if let Some(existing) = reg.sessions.get(&project_id) {
+    if let Some(existing) = reg.sessions.get(&project_id).cloned() {
         if !existing.stop.load(Ordering::SeqCst) {
-            insert_subscriber(existing, subscriber);
+            insert_subscriber(&existing, subscriber);
             let snapshot = existing.data.lock().unwrap().snapshot.clone();
-            return Ok((existing.clone(), false, snapshot));
+            if let Some(app) = app {
+                let active = is_project_monitoring_locked(&reg, project_id);
+                emit_monitor_state_locked(&mut reg, app, project_id, active);
+            }
+            return Ok((existing, false, snapshot));
         }
     }
 
@@ -1393,6 +1471,9 @@ fn finish_pending_subscription(
         stop: AtomicBool::new(false),
     });
     reg.sessions.insert(project_id, session.clone());
+    if let Some(app) = app {
+        emit_monitor_state_locked(&mut reg, app, project_id, true);
+    }
     Ok((session, true, snapshot))
 }
 
@@ -1416,19 +1497,24 @@ fn pending_subscription_active(project_id: i64, subscriber: &str, token: u64) ->
         .is_some_and(|pending| pending.project_id == project_id && pending.token == token)
 }
 
-fn prepare_subscription(project_id: i64, subscriber: &str) -> AppResult<SubscribeStart> {
+fn prepare_subscription(
+    app: Option<&AppHandle>,
+    project_id: i64,
+    subscriber: &str,
+) -> AppResult<SubscribeStart> {
     if subscriber.trim().is_empty() {
         return Err(AppError::coded(
             ErrorCode::InvalidPath,
             "empty code pulse subscriber",
         ));
     }
-    Ok(start_subscription(project_id, subscriber))
+    Ok(start_subscription(app, project_id, subscriber))
 }
 
 /// 使用调用线程预先登记的 token 执行扫描与提交。若任务在阻塞队列排队期间窗口已关闭，
 /// pending token 已被作废，这里在开始昂贵扫描前直接拒绝；扫描完成提交时还会在同一把 registry 锁下复核。
 fn subscribe_pending_with<F>(
+    app: Option<&AppHandle>,
     project_id: i64,
     subscriber: &str,
     token: u64,
@@ -1449,7 +1535,7 @@ where
         }
     };
     let (session, is_new, snapshot) =
-        finish_pending_subscription(project_id, subscriber, token, data)?;
+        finish_pending_subscription(app, project_id, subscriber, token, data)?;
     Ok(SubscribeOutcome {
         snapshot,
         new_session: is_new.then_some(session),
@@ -1461,13 +1547,13 @@ fn subscribe_with<F>(project_id: i64, subscriber: &str, scan: F) -> AppResult<Su
 where
     F: FnOnce() -> AppResult<PulseData>,
 {
-    match prepare_subscription(project_id, subscriber)? {
+    match prepare_subscription(None, project_id, subscriber)? {
         SubscribeStart::AlreadyActive(snapshot) => Ok(SubscribeOutcome {
             snapshot,
             new_session: None,
         }),
         SubscribeStart::Pending(token) => {
-            subscribe_pending_with(project_id, subscriber, token, scan)
+            subscribe_pending_with(None, project_id, subscriber, token, scan)
         }
     }
 }
@@ -1486,11 +1572,13 @@ fn finalize_subscribe_outcome(
             .name(format!("code-pulse-{project_id}"))
             .spawn(move || run_worker(app_handle, worker_session))
         {
-            remove_subscriber(project_id, subscriber);
+            let mut reg = registry().lock().unwrap();
+            remove_subscriber_locked(&mut reg, project_id, subscriber);
+            let active = is_project_monitoring_locked(&reg, project_id);
+            emit_monitor_state_locked(&mut reg, app, project_id, active);
             return Err(AppError::coded(ErrorCode::IoError, err.to_string()));
         }
     }
-    emit_monitor_state(app, project_id, true);
     emit_snapshot(app, &outcome.snapshot);
     Ok(outcome.snapshot)
 }
@@ -1501,7 +1589,7 @@ fn subscribe_pending_sync(
     subscriber: &str,
     token: u64,
 ) -> AppResult<CodePulseSnapshot> {
-    let outcome = subscribe_pending_with(project_id, subscriber, token, || {
+    let outcome = subscribe_pending_with(Some(app), project_id, subscriber, token, || {
         let project = project_for(app, project_id)?;
         if !Path::new(&project.path).is_dir() {
             return Err(AppError::coded(ErrorCode::InvalidPath, project.path));
@@ -1520,9 +1608,8 @@ pub async fn subscribe_code_pulse(
 ) -> AppResult<CodePulseSnapshot> {
     // 必须在投递 spawn_blocking 之前在调用线程登记 pending token：否则窗口在任务排队期间关闭时，
     // 关闭清理看不到尚未登记的订阅，迟到任务会在窗口消失后才登记并遗留无订阅者的会话。
-    match prepare_subscription(project_id, &subscriber)? {
+    match prepare_subscription(Some(&app), project_id, &subscriber)? {
         SubscribeStart::AlreadyActive(snapshot) => {
-            emit_monitor_state(&app, project_id, true);
             emit_snapshot(&app, &snapshot);
             Ok(snapshot)
         }
@@ -1546,10 +1633,10 @@ pub async fn subscribe_code_pulse(
 
 #[tauri::command]
 pub fn unsubscribe_code_pulse(app: AppHandle, project_id: i64, subscriber: String) -> AppResult<()> {
-    remove_subscriber(project_id, &subscriber);
-    if !is_project_monitoring(project_id) {
-        emit_monitor_state(&app, project_id, false);
-    }
+    let mut reg = registry().lock().unwrap();
+    remove_subscriber_locked(&mut reg, project_id, &subscriber);
+    let active = is_project_monitoring_locked(&reg, project_id);
+    emit_monitor_state_locked(&mut reg, &app, project_id, active);
     Ok(())
 }
 
@@ -1562,8 +1649,9 @@ pub fn get_code_pulse_monitoring_state(project_id: i64) -> AppResult<CodePulseMo
 /// 用户主动关闭全局监听：停止后端会话并广播 active=false，让所有窗口同步变为未监听。
 #[tauri::command]
 pub fn stop_code_pulse_monitoring(app: AppHandle, project_id: i64) -> AppResult<()> {
-    stop_project_monitoring(project_id);
-    emit_monitor_state(&app, project_id, false);
+    let mut reg = registry().lock().unwrap();
+    stop_project_monitoring_locked(&mut reg, project_id);
+    emit_monitor_state_locked(&mut reg, &app, project_id, false);
     Ok(())
 }
 
@@ -1618,9 +1706,11 @@ pub async fn open_code_pulse_window(app: AppHandle, project_id: i64) -> AppResul
             WindowEvent::Destroyed | WindowEvent::CloseRequested { .. }
         ) {
             remove_window_subscribers(project_id, &close_label);
-            if !is_project_monitoring(project_id) {
-                emit_monitor_state(&cleanup_app, project_id, false);
-            }
+            // active 与 seq 仍在同一锁内实时读取并发起 emit：即使并发新订阅插在移除与广播之间，
+            // 这里读到的也是最新 active（或并发新订阅持有更大 seq），不会用旧 false 覆盖新会话。
+            let mut reg = registry().lock().unwrap();
+            let active = is_project_monitoring_locked(&reg, project_id);
+            emit_monitor_state_locked(&mut reg, &cleanup_app, project_id, active);
         }
     });
     Ok(())
@@ -2046,7 +2136,7 @@ mod tests {
         let subscriber = "code-pulse-9420:queued-close";
 
         // 模拟 async 命令调用线程在投递 spawn_blocking 前完成 pending 登记。
-        let token = match prepare_subscription(project_id, subscriber).unwrap() {
+        let token = match prepare_subscription(None, project_id, subscriber).unwrap() {
             SubscribeStart::Pending(token) => token,
             SubscribeStart::AlreadyActive(_) => panic!("expected pending subscription"),
         };
@@ -2059,7 +2149,7 @@ mod tests {
         let worker_scans = scanned_count.clone();
         let worker = std::thread::spawn(move || {
             worker_barrier.wait();
-            subscribe_pending_with(project_id, subscriber, token, || {
+            subscribe_pending_with(None, project_id, subscriber, token, || {
                 worker_scans.fetch_add(1, Ordering::SeqCst);
                 Ok(dummy_pulse_data())
             })
@@ -2434,16 +2524,17 @@ mod tests {
 
         // 同一 subscriber 的两次并发扫描：旧 token 晚到时不得误删或覆盖新 token 的 pending 记录。
         let stale_project = -98_410_013;
-        let token1 = match start_subscription(stale_project, "code-pulse-9413:dup") {
+        let token1 = match start_subscription(None, stale_project, "code-pulse-9413:dup") {
             SubscribeStart::Pending(token) => token,
             SubscribeStart::AlreadyActive(_) => panic!("expected pending"),
         };
-        let token2 = match start_subscription(stale_project, "code-pulse-9413:dup") {
+        let token2 = match start_subscription(None, stale_project, "code-pulse-9413:dup") {
             SubscribeStart::Pending(token) => token,
             SubscribeStart::AlreadyActive(_) => panic!("expected pending"),
         };
         assert_ne!(token1, token2);
         assert!(finish_pending_subscription(
+            None,
             stale_project,
             "code-pulse-9413:dup",
             token1,
@@ -2456,6 +2547,7 @@ mod tests {
             .pending
             .contains_key("code-pulse-9413:dup"));
         assert!(finish_pending_subscription(
+            None,
             stale_project,
             "code-pulse-9413:dup",
             token2,
@@ -2522,6 +2614,122 @@ mod tests {
         assert_eq!(kind, CodePulseMarkerKind::Commit);
         assert_eq!(detail, long_subject);
         assert!(!detail.contains('…'));
+    }
+
+    #[test]
+    fn marker_detail_truncates_only_pathological_overflow_on_char_boundary() {
+        let exact = "a".repeat(MAX_MARKER_DETAIL_BYTES);
+        assert_eq!(clean_marker_detail(&exact), exact);
+        assert_eq!(clean_marker_detail(&exact).len(), MAX_MARKER_DETAIL_BYTES);
+
+        let over_ascii = format!("{exact}bcdef");
+        let truncated_ascii = clean_marker_detail(&over_ascii);
+        assert_eq!(truncated_ascii.len(), MAX_MARKER_DETAIL_BYTES);
+        assert_eq!(truncated_ascii, exact);
+
+        // 中文每字 3 字节：16384 不是 3 的倍数，应回退到 16383（5461 个完整汉字）而不 panic/乱码。
+        let chinese = "中".repeat(6000);
+        let truncated_cn = clean_marker_detail(&chinese);
+        assert_eq!(truncated_cn, "中".repeat(5461));
+        assert_eq!(truncated_cn.len(), 16_383);
+
+        // 模拟几百 KB 的病态 commit subject：经 reflog 解析后也不超过 16 KiB。
+        let pathological = format!("commit: feat: {}", "x".repeat(512 * 1024));
+        let (_, detail) = classify_reflog_message(&pathological).expect("commit marker");
+        assert_eq!(detail.len(), MAX_MARKER_DETAIL_BYTES);
+    }
+
+    #[test]
+    fn monitor_state_payloads_serialize_seq_field() {
+        let event = serde_json::to_value(CodePulseMonitorEvent {
+            project_id: 7,
+            active: true,
+            seq: 12,
+        })
+        .unwrap();
+        assert_eq!(event["projectId"], 7);
+        assert_eq!(event["active"], true);
+        assert_eq!(event["seq"], 12);
+        assert!(event.get("project_id").is_none());
+
+        let info = serde_json::to_value(CodePulseMonitoringInfo {
+            active: false,
+            snapshot: None,
+            seq: 12,
+        })
+        .unwrap();
+        assert_eq!(info["active"], false);
+        assert_eq!(info["seq"], 12);
+    }
+
+    #[test]
+    fn monitor_seq_is_monotonic_under_concurrent_transitions_and_in_query_snapshot() {
+        let project_id = -98_410_030;
+        let (seq_a, info_a) = {
+            let mut reg = registry().lock().unwrap();
+            let seq = next_monitor_seq_locked(&mut reg);
+            (seq, (is_project_monitoring_locked(&reg, project_id), reg.next_monitor_seq))
+        };
+        assert!(!info_a.0);
+        assert_eq!(info_a.1, seq_a);
+        assert_eq!(monitoring_info(project_id).seq, seq_a);
+
+        // 8 个线程并发做订阅/退订状态变更并在同一临界区内分配 seq、读取 active，记录顺序即分配顺序。
+        let recorded = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let handles: Vec<_> = (0..8)
+            .map(|t| {
+                let recorded = recorded.clone();
+                std::thread::spawn(move || {
+                    for i in 0..40 {
+                        let subscriber = format!("thread-{t}:sub-{i}");
+                        let mut reg = registry().lock().unwrap();
+                        if i % 2 == 0 {
+                            if let Some(session) = reg.sessions.get(&project_id).cloned() {
+                                insert_subscriber(&session, &subscriber);
+                            } else {
+                                let session = dummy_pulse_session(&[&subscriber]);
+                                reg.sessions.insert(project_id, session);
+                            }
+                        } else {
+                            remove_subscriber_locked(&mut reg, project_id, &subscriber);
+                        }
+                        let active = is_project_monitoring_locked(&reg, project_id);
+                        let seq = next_monitor_seq_locked(&mut reg);
+                        recorded.lock().unwrap().push((seq, active));
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        let mut entries = recorded.lock().unwrap().clone();
+        assert_eq!(entries.len(), 8 * 40);
+        for pair in entries.windows(2) {
+            assert!(pair[0].0 < pair[1].0, "seq must strictly increase in critical-section order");
+        }
+        // 按 seq 重排后最后一条状态必须与后端真实监听状态一致（不受 emit 乱序影响的依据）。
+        entries.sort_by_key(|(seq, _)| *seq);
+        let last_active = entries.last().unwrap().1;
+        assert_eq!(last_active, is_project_monitoring(project_id));
+
+        // 只读 queryState 返回当前高水位 seq 与最新 active；后续变更分配更大 seq。
+        let info = monitoring_info(project_id);
+        assert_eq!(info.active, last_active);
+        assert_eq!(info.seq, entries.last().unwrap().0);
+        // 最后在同一临界区全局停止并分配新 seq：queryState 返回的 seq 随之推进且 active=false。
+        let next_seq = {
+            let mut reg = registry().lock().unwrap();
+            stop_project_monitoring_locked(&mut reg, project_id);
+            let seq = next_monitor_seq_locked(&mut reg);
+            assert!(!is_project_monitoring_locked(&reg, project_id));
+            seq
+        };
+        assert!(next_seq > info.seq);
+        let stopped_info = monitoring_info(project_id);
+        assert!(!stopped_info.active);
+        assert!(stopped_info.seq >= next_seq);
     }
 
     #[test]
