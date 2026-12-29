@@ -21,6 +21,7 @@ export const useProjectsStore = defineStore("projects", () => {
      * 详情页/文件/Wiki/提交图路由反查、报告任务名等)统一走 getProjectById,
      * 避免首页搜索期间这些场景误判「项目不存在」而回退 #id 或误报 not-found */
     projectsById = ref(new Map<number, Project>()),
+    projectIndexReady = ref(false),
     archivedProjects = ref<Project[]>([]),
     loading = ref(false),
     query = ref(""),
@@ -54,12 +55,14 @@ export const useProjectsStore = defineStore("projects", () => {
   let fetchSequence = 0;
   async function fetchProjects(options: { withGit?: boolean } = {}) {
     const sequence = ++fetchSequence;
-    const withGit = options.withGit ?? true;
+    const withGit = options.withGit ?? true,
+      queryText = query.value.trim() || null,
+      tagIds = selectedTagIds.value.length ? selectedTagIds.value : null;
     loading.value = true;
     try {
       const list = await cmd<Project[]>("list_projects", {
-          query: query.value.trim() ? query.value.trim() : null,
-          tagIds: selectedTagIds.value.length ? selectedTagIds.value : null,
+          query: queryText,
+          tagIds,
         }),
         previous = new Map(projects.value.map((p) => [p.id, p] as const));
       if (sequence !== fetchSequence) {
@@ -69,7 +72,11 @@ export const useProjectsStore = defineStore("projects", () => {
         preserveGit(p, previous.get(p.id));
       });
       projects.value = list;
-      upsertProjects(list);
+      if (queryText || tagIds) {
+        upsertProjects(list);
+      } else {
+        replaceProjectIndex(list);
+      }
       if (withGit) {
         // Git 状态后台补齐,不阻塞列表渲染(一次批量 IPC,后端带缓存)
         refreshAllGitStatus();
@@ -79,6 +86,15 @@ export const useProjectsStore = defineStore("projects", () => {
         loading.value = false;
       }
     }
+  }
+
+  function replaceProjectIndex(all: Project[]) {
+    const previous = projectsById.value;
+    for (const project of all) {
+      preserveGit(project, previous.get(project.id));
+    }
+    projectsById.value = new Map(all.map((project) => [project.id, project]));
+    projectIndexReady.value = true;
   }
 
   async function refreshFromExternal() {
@@ -92,11 +108,7 @@ export const useProjectsStore = defineStore("projects", () => {
         loading.value = false;
       }
     }
-    const previous = projectsById.value;
-    for (const project of all) {
-      preserveGit(project, previous.get(project.id));
-    }
-    projectsById.value = new Map(all.map((project) => [project.id, project]));
+    replaceProjectIndex(all);
     // 无筛选时全量索引与首页来自同一查询。期间若有新请求,仍按最新条件回读。
     if (sequence === fetchSequence && !query.value.trim() && !selectedTagIds.value.length) {
       projects.value = all;
@@ -643,6 +655,7 @@ export const useProjectsStore = defineStore("projects", () => {
     refreshFromExternal,
     projects,
     projectsById,
+    projectIndexReady,
     archivedProjects,
     loading,
     query,

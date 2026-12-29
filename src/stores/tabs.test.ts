@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { nextTick } from "vue";
-import { createPinia, setActivePinia } from "pinia";
+import { createPinia, disposePinia, setActivePinia } from "pinia";
 import { resolveTabFromPath, useTabsStore } from "@/stores/tabs";
 import { router } from "@/router";
+import { useProjectsStore } from "@/stores/projects";
+import { cmd } from "@/lib/tauri";
+
+vi.mock("@/lib/tauri", () => ({ cmd: vi.fn() }));
 
 // 用带响应式的假 router 替代真实 hash 路由,测试内直接改 currentRoute 驱动 store 的自动建档
 vi.mock("@/router", async () => {
@@ -51,7 +55,65 @@ describe("tabs store", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     delete (globalThis as { localStorage?: unknown }).localStorage;
-    setActivePinia(createPinia());
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    return () => disposePinia(pinia);
+  });
+
+  it.each(["archiveProject", "deleteProject"] as const)(
+    "%s 仅在成功后关闭项目标签并恢复相邻项目子页",
+    async (action) => {
+      await setRoute("/projects/1/files");
+      const store = useTabsStore(),
+        projects = useProjectsStore();
+      vi.mocked(cmd).mockResolvedValueOnce([
+        { id: 1, path: "/one" },
+        { id: 2, path: "/two" },
+      ]);
+      await projects.fetchProjects({ withGit: false });
+      await setRoute("/projects/2/wiki");
+      vi.mocked(cmd).mockRejectedValueOnce(new Error("failed"));
+      await expect(projects[action](2)).rejects.toThrow("failed");
+      expect(store.openProjectIds).toEqual([1, 2]);
+      expect(pushMock).not.toHaveBeenCalled();
+
+      await projects[action](2);
+      expect(store.openProjectIds).toEqual([1]);
+      expect(store.getProjectPath(2)).toBe("/projects/2");
+      expect(pushMock).toHaveBeenCalledWith("/projects/1/files");
+    },
+  );
+
+  it("全量加载后清除历史残留，筛选和后台归档不影响当前页面", async () => {
+    await setRoute("/");
+    const setItem = vi.fn();
+    (globalThis as { localStorage?: unknown }).localStorage = {
+      getItem: () => "[1,2,3]",
+      setItem,
+    };
+    const store = useTabsStore(),
+      projects = useProjectsStore();
+    projects.query = "demo";
+    vi.mocked(cmd).mockResolvedValueOnce([]);
+    await projects.fetchProjects({ withGit: false });
+    expect(store.openProjectIds).toEqual([1, 2, 3]);
+    projects.query = "";
+    vi.mocked(cmd).mockResolvedValueOnce([{ id: 2, path: "/two" }]);
+    await projects.fetchProjects({ withGit: false });
+    expect(store.openProjectIds).toEqual([2]);
+    expect(setItem).toHaveBeenLastCalledWith("repomeow.tabs.v1", "[2]");
+    await projects.archiveProject(2);
+    expect(setItem).toHaveBeenLastCalledWith("repomeow.tabs.v1", "[]");
+    expect(pushMock).not.toHaveBeenCalled();
+  });
+
+  it("首次全量加载前删除项目只关闭对应标签", async () => {
+    await setRoute("/settings");
+    const store = useTabsStore();
+    store.openProjects([1, 2]);
+    await useProjectsStore().deleteProject(1);
+    expect(store.openProjectIds).toEqual([2]);
+    expect(pushMock).not.toHaveBeenCalled();
   });
 
   it("工作空间批量打开保留已有顺序，重复项不再创建标签页", async () => {

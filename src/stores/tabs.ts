@@ -1,6 +1,7 @@
 import { ref, watch } from "vue";
 import { defineStore } from "pinia";
 import { router } from "@/router";
+import { useProjectsStore } from "@/stores/projects";
 
 export type TabKind = "home" | "project" | "history" | "settings" | "other";
 
@@ -158,6 +159,29 @@ export const useTabsStore = defineStore("title-tabs", () => {
       if (resolved.kind === "project" && resolved.projectId !== undefined) {
         openProject(resolved.projectId);
         lastProjectPaths.value[resolved.projectId] = path;
+      }
+    },
+    { immediate: true },
+  );
+
+  // 首次全量加载前索引可能为空或只有搜索结果，不能据此清除持久化标签。
+  const projects = useProjectsStore();
+  // 首次全量请求可能被搜索取代，此时只关闭已确认归档或删除的项目。
+  projects.$onAction(({ name, args, after }) => {
+    if (!projects.projectIndexReady && (name === "archiveProject" || name === "deleteProject")) {
+      after(() => {
+        closeTab(args[0]);
+      });
+    }
+  });
+  watch(
+    () =>
+      projects.projectIndexReady
+        ? openProjectIds.value.filter((id) => !projects.projectsById.has(id))
+        : [],
+    (missing) => {
+      if (missing.length) {
+        closeTabs(missing);
       }
     },
     { immediate: true },
