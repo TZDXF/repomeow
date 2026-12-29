@@ -109,8 +109,17 @@ fn seed_ai_catalog(data_root: &Path, base_url: &str) {
 
 /// 计算与后端 `wiki_dir_in` 一致的目录(`<basename>-<fnv1a64 低32位 hex>`)。
 fn wiki_dir_of(data_root: &Path, project: &Path) -> PathBuf {
-    let clean = project.to_string_lossy().replace('\\', "/");
-    let base = clean.rsplit('/').next().unwrap_or("root");
+    // 与后端 clean_str 一致：Windows 归一为反斜杠，Unix 保留正斜杠，均去尾部分隔符。
+    let clean = if cfg!(windows) {
+        project
+            .to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_string()
+    } else {
+        project.to_string_lossy().trim_end_matches('/').to_string()
+    };
+    let base = clean.rsplit(['\\', '/']).next().unwrap_or("root");
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for byte in clean.as_bytes() {
         hash ^= u64::from(*byte);
