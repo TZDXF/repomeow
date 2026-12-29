@@ -32,7 +32,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn cli_head_detection_only_accepts_known_subcommands() {
-    // 与 Commands 一一对应的 18 个顶层业务组(不含内部 __service-runner 与 help/version flag)。
+    // 与 Commands 一一对应的 21 个顶层业务组(合并 chat 后 22 个)(不含内部 __service-runner 与 help/version flag)。
     for head in [
         "wiki",
         "project",
@@ -52,6 +52,9 @@ fn cli_head_detection_only_accepts_known_subcommands() {
         "terminal",
         "service",
         "cli",
+        "settings",
+        "toolchain",
+        "jdk",
     ] {
         assert!(is_cli_head(head), "should enter CLI mode: {head}");
     }
