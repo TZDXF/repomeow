@@ -300,7 +300,7 @@ enum WikiCommands {
         #[arg(long, default_value_t = 2)]
         concurrency: usize,
     },
-    /// 按代码变更增量更新受影响的 Wiki 页面(等待完成,调用 AI 并消耗额度)。语言默认取应用 settings.json 的 language(再缺省 zh-CN)。有页面更新时会经桌面 IPC 触发 wiki_update Hook,桌面未运行会拉起桌面 GUI。GUI 在增量失败时默认自动整本重生成;CLI 默认直接报错,只有显式传 --fallback-regenerate 才自动整本重生成
+    /// 按代码变更增量更新受影响的 Wiki 页面(等待完成,调用 AI 并消耗额度)。语言默认取应用 settings.json 的 language(再缺省 zh-CN)。默认在有页面更新时于 CLI 本地无头执行 wiki_update 阶段 Hook,不拉起桌面 GUI(--no-hooks 跳过)。GUI 在增量失败时默认自动整本重生成;CLI 默认直接报错,只有显式传 --fallback-regenerate 才自动整本重生成
     Update {
         /// 项目目录
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
@@ -702,7 +702,7 @@ enum ReportCommands {
     },
     /// 列出系统级调度(当前仅 git_update 后台检查)
     SystemSchedules,
-    /// 保存系统级调度 git_update(运行中的桌面应用需重启后生效)
+    /// 保存系统级调度 git_update(同数据目录桌面端自动感知变更并唤醒 Git 检查循环,无需重启)
     SystemScheduleSave {
         /// true 开启 / false 关闭
         #[arg(long, action = clap::ArgAction::Set)]

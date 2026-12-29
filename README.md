@@ -88,7 +88,7 @@
 
 ## 让 AI agent 也能用
 
-安装包里带一个独立的 `repomeow-cli`：不开窗口，直接以 JSON 输出项目、报告、配置等数据，退出码可被判读，适合脚本和 AI 调用。CLI 写入后，同数据目录的 GUI 会自动刷新。长驻启动命令（dev server / watch / 本地后端）可交给 `service` 托管：独立 runner 以 PTY 运行，多个会话共享同一进程，id、注册表与命令历史元数据落盘；PTY 输出只保存在内存中每代 2 MiB 的环形缓冲（重启/停止即清空，自然退出后 Runner 额外保留约 30 秒供读尾部，不落盘），需要完整日志可在命令里做 Shell 重定向。桌面终端面板的「服务」页签可直接输入、查看全屏 TUI、调整尺寸，也能重启或停止。
+安装包里带一个独立的 `repomeow-cli`：不开窗口，直接以 JSON 输出项目、报告、配置等数据，退出码可被判读，适合脚本和 AI 调用。CLI 写入后，同数据目录的 GUI 会自动刷新。长驻启动命令（dev server / watch / 本地后端）可交给 `service` 托管：独立 runner 以 PTY 运行，多个会话共享同一进程，id、注册表与命令历史元数据落盘；PTY 输出只保存在内存中每代 2 MiB 的环形缓冲（重启/停止即清空，自然退出后 Runner 额外保留约 30 秒供读尾部，不落盘），需要完整日志可在命令里做 Shell 重定向。桌面终端面板统一显示共享的终端与服务会话，可直接输入与交互、查看全屏 TUI、调整尺寸，也能重启或停止。CLI 还提供 22 个顶层命令组，包括无头项目 AI 问答（`chat send`，默认拦截副作用工具）、资源库 Skill/MCP 与项目部署写闭环（`resource`，带跨进程锁与 revision 校验）、无头阶段 Hook 执行（`hook run --headless`，以及默认本地无头跑 Hook 的 `report generate` 和 `wiki update`）。
 
 配合内置的 `repomeow` 技能，Codex、Claude Code 这类 agent 可以直接帮你登记项目、生成报告、改设置：
 
@@ -105,7 +105,7 @@
 | 内容 | 位置 |
 | --- | --- |
 | 项目、标签、自定义命令、报告历史、AI 用量 | `projects.db`（SQLite） |
-| 大部分界面与功能设置 | `settings.json`（JDK 配置、打开方式顺序及部分工作台筛选/布局偏好存于 WebView localStorage，不在此文件） |
+| 大部分界面与功能设置（含 JDK 配置 `jdkSettings`） | `settings.json`（打开方式顺序及部分工作台筛选/布局偏好存于 WebView localStorage，JDK 旧 localStorage 配置首次启动自动迁移进来） |
 | AI 提示词 | `prompts/*.md` |
 | AI 接入配置 | `ai-config.json` |
 | 生成的 Wiki | `wiki/<项目名>-<hash>/` |

@@ -99,7 +99,7 @@ pub(super) enum SkillCommands {
 
 #[derive(Debug, Subcommand)]
 pub(super) enum McpCommands {
-    /// 列出服务器(隐藏连接参数和凭据)
+    /// 列出服务器(默认把 command、全部 args、url 及 env/headers 的值全部置为 ***)
     List,
     /// 查询单个服务器配置
     Get {
