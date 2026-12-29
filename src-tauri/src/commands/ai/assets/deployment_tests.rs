@@ -8,10 +8,13 @@ struct Fixture {
 }
 impl Fixture {
     fn new() -> Self {
+        static NEXT_FIXTURE: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
         let base = std::env::temp_dir().join(format!(
-            "repomeow-deploy-{}-{}",
+            "repomeow-deploy-{}-{}-{}",
             std::process::id(),
-            crate::time_util::now_ts_nanos()
+            crate::time_util::now_ts_nanos(),
+            NEXT_FIXTURE.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let root = base.join("project");
         fs::create_dir_all(&root).unwrap();
