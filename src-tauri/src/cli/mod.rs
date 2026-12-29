@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 mod account_tool;
 mod ai_tool;
+mod cli_tool;
 pub(crate) mod desktop_bridge;
 mod file_tool;
 mod hook_tool;
@@ -25,6 +26,8 @@ mod parser_file_terminal_tests;
 mod parser_naa_tests;
 #[cfg(test)]
 mod parser_report_hook_tests;
+#[cfg(test)]
+mod parser_resource_tests;
 #[cfg(test)]
 mod parser_tests;
 #[cfg(test)]
@@ -104,9 +107,12 @@ enum Commands {
     /// 项目条目隐藏
     #[command(subcommand)]
     Hidden(HiddenCommands),
-    /// 只读查询资源库 Skill、MCP 与项目/全局部署
+    /// 资源库 Skill/MCP 与项目/全局部署查询和写入
     #[command(subcommand)]
     Resource(resource_tool::ResourceCommands),
+    /// CLI 自举(导入内置技能到资源库)与用户 PATH 状态管理
+    #[command(subcommand)]
+    Cli(cli_tool::CliToolCommands),
     /// AI 接入配置、模型探测、连接测试与用量
     #[command(subcommand)]
     Ai(AiCommands),
@@ -1349,6 +1355,7 @@ fn is_cli_head(arg: &str) -> bool {
                 | "file"
                 | "terminal"
                 | "service"
+                | "cli"
                 | "-h"
                 | "--help"
                 | "-V"
@@ -1495,6 +1502,12 @@ async fn run_cli() -> i32 {
             return failure_exit_code(&error);
         }
     }
+    if let Commands::Resource(command) = &mut cli.command {
+        if let Err(error) = resource_tool::preload(command) {
+            eprintln!("{}", error.to_json());
+            return failure_exit_code(&error);
+        }
+    }
     let domains = write_domains(&cli.command);
     let lock_mode = lock_policy::lock_mode_for_command(&cli.command);
     let guard = if domains.is_empty() {
@@ -1606,6 +1619,29 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
         Commands::Pin(_) => &["pin"],
         Commands::Hidden(HiddenCommands::Set { .. }) => &["hidden"],
         // models/test 为纯只读探测,不拿写锁也不触发 GUI 失效;配置/厂商写操作声明 ai 域。
+        Commands::Resource(command) => match command {
+            resource_tool::ResourceCommands::Skill(
+                resource_tool::SkillCommands::List
+                | resource_tool::SkillCommands::Groups
+                | resource_tool::SkillCommands::Get { .. }
+                | resource_tool::SkillCommands::Read { .. }
+                | resource_tool::SkillCommands::Files { .. }
+                | resource_tool::SkillCommands::ReadFile { .. },
+            )
+            | resource_tool::ResourceCommands::Mcp(
+                resource_tool::McpCommands::List | resource_tool::McpCommands::Get { .. },
+            )
+            | resource_tool::ResourceCommands::Project { action: None, .. }
+            | resource_tool::ResourceCommands::Global { action: None, .. } => &[],
+            resource_tool::ResourceCommands::Project {
+                action: Some(_), ..
+            }
+            | resource_tool::ResourceCommands::Global {
+                action: Some(_), ..
+            } => &["project-ai", "resource"],
+            _ => &["resource"],
+        },
+        Commands::Cli(cli_tool::CliToolCommands::InstallSkill { .. }) => &["resource"],
         Commands::Ai(
             AiCommands::ConfigGet
             | AiCommands::Models { .. }
@@ -1990,10 +2026,10 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
         }) => set_hidden_impl(&project_directory, &kind, &target_key, hidden, None),
         // ── AI 配置 / 用量 / 提示词 ───────────────────────────────────
         Commands::Resource(command) => {
-            blocking_tool("读取 AI 资源失败", move || {
-                resource_tool::run(command)
-            })
-            .await
+            blocking_tool("AI 资源操作失败", move || resource_tool::run(command)).await
+        }
+        Commands::Cli(command) => {
+            blocking_tool("CLI 工具操作失败", move || cli_tool::run(command)).await
         }
         Commands::Ai(AiCommands::ConfigGet) => ai_config_get_impl(None),
         Commands::Ai(AiCommands::ConfigSave {

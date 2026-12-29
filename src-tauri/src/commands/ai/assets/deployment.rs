@@ -1,7 +1,7 @@
 //! 全局资源库 → 项目配置;非托管目录/服务器也可认领为本地来源(记录来源路径,不入库)。
 //! 部署记录位于应用数据目录,不污染项目。分组是选择快捷方式而非动态订阅;更新仅由用户手动应用。
 use super::super::resource_library::{
-    store::{is_safe_directory, lock_op, Library, DIR_SKILLS, FILE_MCP, FILE_SKILLS},
+    store::{is_safe_directory, lock_op_for_library, Library, DIR_SKILLS, FILE_MCP, FILE_SKILLS},
     McpServer, RlResult, Skill, SkillGroup, SkillLibrary,
 };
 use super::deployment_io::*;
@@ -245,8 +245,8 @@ pub async fn project_ai_resources(
     kind: String,
 ) -> RlResult<ProjectResourceSnapshot> {
     tokio::task::spawn_blocking(move || {
-        let _guard = lock_op();
         let library = Library::app(&app)?;
+        let _guard = lock_op_for_library(&library)?;
         project_resource_snapshot(&library, &path, &kind)
     })
     .await
@@ -282,6 +282,18 @@ pub struct ApplyResult {
     failures: Vec<ApplyFailure>,
 }
 
+pub(crate) fn project_add_core(
+    library: &Library,
+    path: &str,
+    kind: &str,
+    resource_ids: &[String],
+    expected_revision: &str,
+) -> RlResult<ApplyResult> {
+    let _guard = lock_op_for_library(library)?;
+    let root = prepare_library(library, path, kind, expected_revision)?;
+    add(library, &root, kind, resource_ids)
+}
+
 /// 把资源库资源加入项目列表:仅登记 shortlist,不部署到任何 Agent。
 #[tauri::command]
 pub async fn project_ai_add(
@@ -292,9 +304,8 @@ pub async fn project_ai_add(
     expected_revision: String,
 ) -> RlResult<ApplyResult> {
     tokio::task::spawn_blocking(move || {
-        let _guard = lock_op();
-        let (library, root) = prepare(&app, &path, &kind, &expected_revision)?;
-        add(&library, &root, &kind, &resource_ids)
+        let library = Library::app(&app)?;
+        project_add_core(&library, &path, &kind, &resource_ids, &expected_revision)
     })
     .await
     .map_err(|e| problem(e.to_string()))?
@@ -314,6 +325,19 @@ pub struct AssignResult {
     failures: Vec<AssignFailure>,
 }
 
+pub(crate) fn project_assign_core(
+    library: &Library,
+    path: &str,
+    kind: &str,
+    resource_id: &str,
+    agent_ids: &[String],
+    expected_revision: &str,
+) -> RlResult<AssignResult> {
+    let _guard = lock_op_for_library(library)?;
+    let root = prepare_library(library, path, kind, expected_revision)?;
+    assign(library, &root, kind, resource_id, agent_ids)
+}
+
 /// agentIds 是单个资源的完整目标 Agent 集合;逐 Agent 复用部署管线,失败互不影响。
 #[tauri::command]
 pub async fn project_ai_assign(
@@ -325,12 +349,40 @@ pub async fn project_ai_assign(
     expected_revision: String,
 ) -> RlResult<AssignResult> {
     tokio::task::spawn_blocking(move || {
-        let _guard = lock_op();
-        let (library, root) = prepare(&app, &path, &kind, &expected_revision)?;
-        assign(&library, &root, &kind, &resource_id, &agent_ids)
+        let library = Library::app(&app)?;
+        project_assign_core(
+            &library,
+            &path,
+            &kind,
+            &resource_id,
+            &agent_ids,
+            &expected_revision,
+        )
     })
     .await
     .map_err(|e| problem(e.to_string()))?
+}
+
+pub(crate) fn project_assign_local_core(
+    library: &Library,
+    path: &str,
+    kind: &str,
+    source: &str,
+    name: Option<&str>,
+    agent_ids: &[String],
+    expected_revision: &str,
+) -> RlResult<AssignResult> {
+    let _guard = lock_op_for_library(library)?;
+    let root = prepare_library(library, path, kind, expected_revision)?;
+    assign_local(
+        library,
+        &root,
+        kind,
+        source,
+        name,
+        agent_ids,
+        expected_revision,
+    )
 }
 
 /// 直接从本地来源分配/解除 Agent 部署:项目清单和停用时转存的内容均位于 project-ai,
@@ -346,13 +398,10 @@ pub async fn project_ai_assign_local(
     expected_revision: String,
 ) -> RlResult<AssignResult> {
     tokio::task::spawn_blocking(move || {
-        let _guard = lock_op();
         let library = Library::app(&app)?;
-        let root = project_root(&path)?;
-        validate_kind(&kind)?;
-        assign_local(
+        project_assign_local_core(
             &library,
-            &root,
+            &path,
             &kind,
             &source,
             name.as_deref(),
@@ -362,6 +411,33 @@ pub async fn project_ai_assign_local(
     })
     .await
     .map_err(|e| problem(e.to_string()))?
+}
+
+/// 从项目移除资源;`remove_agents` 非空时仅解除指定 Agent 部署并保留 shortlist。
+pub(crate) fn project_remove_core(
+    library: &Library,
+    path: &str,
+    kind: &str,
+    resource_id: &str,
+    remove_agents: Option<&[String]>,
+    expected_revision: &str,
+) -> RlResult<AssignResult> {
+    let _guard = lock_op_for_library(library)?;
+    let root = prepare_library(library, path, kind, expected_revision)?;
+    if let Some(remove) = remove_agents.filter(|ids| !ids.is_empty()) {
+        let manifest = read_manifest(&manifest_file(library, &root), &root)?;
+        let remaining: Vec<String> = manifest
+            .entries
+            .iter()
+            .filter(|e| {
+                e.kind == kind && e.resource_id == resource_id && !remove.contains(&e.agent_id)
+            })
+            .map(|e| e.agent_id.clone())
+            .collect();
+        assign(library, &root, kind, resource_id, &remaining)
+    } else {
+        remove_resource(library, &root, kind, resource_id)
+    }
 }
 
 /// 从项目列表移除资源:先解除全部 Agent 的部署,全部成功后才移出 shortlist。
@@ -374,18 +450,37 @@ pub async fn project_ai_remove(
     expected_revision: String,
 ) -> RlResult<AssignResult> {
     tokio::task::spawn_blocking(move || {
-        let _guard = lock_op();
-        let (library, root) = prepare(&app, &path, &kind, &expected_revision)?;
-        remove_resource(&library, &root, &kind, &resource_id)
+        let library = Library::app(&app)?;
+        project_remove_core(
+            &library,
+            &path,
+            &kind,
+            &resource_id,
+            None,
+            &expected_revision,
+        )
     })
     .await
     .map_err(|e| problem(e.to_string()))?
 }
 
+pub(crate) fn project_repair_core(
+    library: &Library,
+    path: &str,
+    kind: &str,
+    resource_id: &str,
+    agent_id: &str,
+    action: &str,
+    expected_revision: &str,
+) -> RlResult<()> {
+    let _guard = lock_op_for_library(library)?;
+    let root = prepare_library(library, path, kind, expected_revision)?;
+    repair(library, &root, kind, resource_id, agent_id, action)
+}
+
 /// 修复异常部署(modified/conflict 等)的兜底出口:
 /// - `reapply`:覆盖更新——以来源最新定义重写项目内容,**丢弃本地修改**(跳过基线校验);
-///   本地来源的来源 Agent 语义为把现状认领为新基线(来源即文件本身,无内容可写)。
-/// - `detach`:强制解除——仅删除托管记录,**保留项目文件**,之后可按非托管资源重新认领/导入。
+/// - `detach`:强制解除——仅删除托管记录,**保留项目文件**。
 #[tauri::command]
 pub async fn project_ai_repair(
     app: AppHandle,
@@ -397,9 +492,16 @@ pub async fn project_ai_repair(
     expected_revision: String,
 ) -> RlResult<()> {
     tokio::task::spawn_blocking(move || {
-        let _guard = lock_op();
-        let (library, root) = prepare(&app, &path, &kind, &expected_revision)?;
-        repair(&library, &root, &kind, &resource_id, &agent_id, &action)
+        let library = Library::app(&app)?;
+        project_repair_core(
+            &library,
+            &path,
+            &kind,
+            &resource_id,
+            &agent_id,
+            &action,
+            &expected_revision,
+        )
     })
     .await
     .map_err(|e| problem(e.to_string()))?
@@ -413,8 +515,26 @@ pub struct ImportOutcome {
     existed: bool,
 }
 
+pub(crate) fn project_import_core(
+    library: &Library,
+    path: &str,
+    kind: &str,
+    source: &str,
+    name: Option<&str>,
+    expected_revision: &str,
+) -> RlResult<ImportOutcome> {
+    let _guard = lock_op_for_library(library)?;
+    let root = prepare_library(library, path, kind, expected_revision)?;
+    library.ensure()?;
+    if kind == "skills" {
+        import_skill(library, &root, source)
+    } else {
+        let name = name.ok_or_else(|| problem("MCP server name required"))?;
+        import_mcp(library, &root, source, name)
+    }
+}
+
 /// 一键导入非托管资源:收入资源库(同名复用已有条目)并按现状认领为托管配置。
-/// skills: source = 项目内技能目录(如 .claude/skills/foo);mcp: source = 配置文件路径、name = 服务器名。
 #[tauri::command]
 pub async fn project_ai_import(
     app: AppHandle,
@@ -425,15 +545,15 @@ pub async fn project_ai_import(
     expected_revision: String,
 ) -> RlResult<ImportOutcome> {
     tokio::task::spawn_blocking(move || {
-        let _guard = lock_op();
-        let (library, root) = prepare(&app, &path, &kind, &expected_revision)?;
-        library.ensure()?;
-        if kind == "skills" {
-            import_skill(&library, &root, &source)
-        } else {
-            let name = name.ok_or_else(|| problem("MCP server name required"))?;
-            import_mcp(&library, &root, &source, &name)
-        }
+        let library = Library::app(&app)?;
+        project_import_core(
+            &library,
+            &path,
+            &kind,
+            &source,
+            name.as_deref(),
+            &expected_revision,
+        )
     })
     .await
     .map_err(|e| problem(e.to_string()))?
@@ -445,8 +565,20 @@ pub struct ClaimOutcome {
     resource_id: String,
 }
 
-/// 认领非托管资源为项目本地来源(不进资源库):记录来源路径,来源 Agent 按现状登记为已配置。
-/// skills: source = 项目内技能目录;mcp: source = 配置文件路径、name = 服务器名。
+pub(crate) fn project_claim_core(
+    library: &Library,
+    path: &str,
+    kind: &str,
+    source: &str,
+    name: Option<&str>,
+    expected_revision: &str,
+) -> RlResult<ClaimOutcome> {
+    let _guard = lock_op_for_library(library)?;
+    let root = prepare_library(library, path, kind, expected_revision)?;
+    claim_local(library, &root, kind, source, name)
+}
+
+/// 认领非托管资源为项目本地来源(不进资源库)。
 #[tauri::command]
 pub async fn project_ai_claim_local(
     app: AppHandle,
@@ -457,16 +589,34 @@ pub async fn project_ai_claim_local(
     expected_revision: String,
 ) -> RlResult<ClaimOutcome> {
     tokio::task::spawn_blocking(move || {
-        let _guard = lock_op();
-        let (library, root) = prepare(&app, &path, &kind, &expected_revision)?;
-        claim_local(&library, &root, &kind, &source, name.as_deref())
+        let library = Library::app(&app)?;
+        project_claim_core(
+            &library,
+            &path,
+            &kind,
+            &source,
+            name.as_deref(),
+            &expected_revision,
+        )
     })
     .await
     .map_err(|e| problem(e.to_string()))?
 }
 
-/// 删除非托管资源:skills 删除整个技能目录,mcp 从配置文件中移除服务器条目。
-/// 仅允许删除 manifest 未托管的路径/条目,避免误删已认领或已部署内容。
+pub(crate) fn project_delete_unmanaged_core(
+    library: &Library,
+    path: &str,
+    kind: &str,
+    source: &str,
+    name: Option<&str>,
+    expected_revision: &str,
+) -> RlResult<()> {
+    let _guard = lock_op_for_library(library)?;
+    let root = prepare_library(library, path, kind, expected_revision)?;
+    delete_unmanaged(library, &root, kind, source, name)
+}
+
+/// 删除非托管资源:仅允许删除 manifest 未托管的路径/条目。
 #[tauri::command]
 pub async fn project_ai_delete_unmanaged(
     app: AppHandle,
@@ -477,9 +627,15 @@ pub async fn project_ai_delete_unmanaged(
     expected_revision: String,
 ) -> RlResult<()> {
     tokio::task::spawn_blocking(move || {
-        let _guard = lock_op();
-        let (library, root) = prepare(&app, &path, &kind, &expected_revision)?;
-        delete_unmanaged(&library, &root, &kind, &source, name.as_deref())
+        let library = Library::app(&app)?;
+        project_delete_unmanaged_core(
+            &library,
+            &path,
+            &kind,
+            &source,
+            name.as_deref(),
+            &expected_revision,
+        )
     })
     .await
     .map_err(|e| problem(e.to_string()))?

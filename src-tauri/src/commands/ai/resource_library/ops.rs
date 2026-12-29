@@ -169,7 +169,7 @@ pub(super) fn library_info(lib: &Library) -> RlResult<LibraryInfo> {
     })
 }
 
-pub(super) fn skill_list(lib: &Library) -> RlResult<SkillLibrary> {
+pub(crate) fn skill_list(lib: &Library) -> RlResult<SkillLibrary> {
     lib.ensure()?;
     lib.read_plain_json(FILE_SKILLS)
 }
@@ -685,9 +685,8 @@ pub(super) fn skill_check_marketplace_updates(
     Ok(statuses)
 }
 
-#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
-pub(super) fn skill_update(
+pub(crate) fn skill_update(
     lib: &Library,
     id: &str,
     name: Option<String>,
@@ -875,7 +874,7 @@ fn server_from_input(def: McpServerInput, ts: i64) -> McpServer {
     }
 }
 
-pub(super) fn mcp_create(lib: &Library, def: &McpServerInput) -> RlResult<McpServer> {
+pub(crate) fn mcp_create(lib: &Library, def: &McpServerInput) -> RlResult<McpServer> {
     mcp_create_with(lib, def, |_| Ok(()))
 }
 
@@ -907,7 +906,7 @@ pub(super) fn mcp_create_with(
     Ok(server)
 }
 
-pub(super) fn mcp_update(lib: &Library, id: &str, def: &McpServerInput) -> RlResult<McpServer> {
+pub(crate) fn mcp_update(lib: &Library, id: &str, def: &McpServerInput) -> RlResult<McpServer> {
     lib.ensure()?;
     let def = validate_mcp(def)?;
     let mut list: Vec<McpServer> = lib.read_mcp_json()?;
@@ -934,7 +933,7 @@ pub(super) fn mcp_update(lib: &Library, id: &str, def: &McpServerInput) -> RlRes
     Ok(server)
 }
 
-pub(super) fn mcp_delete(lib: &Library, id: &str) -> RlResult<()> {
+pub(crate) fn mcp_delete(lib: &Library, id: &str) -> RlResult<()> {
     lib.ensure()?;
     let mut list: Vec<McpServer> = lib.read_mcp_json()?;
     let Some(index) = list.iter().position(|m| m.id == id) else {

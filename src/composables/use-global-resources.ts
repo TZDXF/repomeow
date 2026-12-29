@@ -1,6 +1,7 @@
 import { onBeforeUnmount, ref, shallowRef } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
+import { onCliDataChanged } from "@/lib/cli-sync";
 import type { ProjectResourceKind } from "@/lib/project-ai-resources";
 import {
   assignGlobalResource,
@@ -33,6 +34,11 @@ export function useGlobalResources(kind: ProjectResourceKind) {
     disposed = true;
     sequence++;
     pendingOverwrite.value?.decide(null);
+  });
+  onCliDataChanged(["resource", "project-ai"], async () => {
+    if (!disposed && !busy.value && !pendingOverwrite.value) {
+      await load();
+    }
   });
   function agentName(id: string) {
     return snapshot.value?.targets.find((target) => target.id === id)?.name ?? id;
