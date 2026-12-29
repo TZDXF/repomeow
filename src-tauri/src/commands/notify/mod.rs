@@ -19,6 +19,7 @@
 //! - `push_services`(Telegram / Bark / ntfy / Gotify)
 //! - `onebot`(OneBot v11 自建实现)
 
+mod dispatch_core;
 mod feishu;
 mod onebot;
 mod push_services;
@@ -27,6 +28,8 @@ mod webhook_bots;
 
 #[cfg(test)]
 mod tests;
+
+pub(crate) use dispatch_core::notify_report_for_db;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;

@@ -48,6 +48,28 @@ pub fn create_project_hook(
     Ok(result)
 }
 
+/// 原地更新 Hook 配置。函数已就绪;Tauri invoke 注册在集成阶段补入 lib.rs。
+#[allow(dead_code)] // 集成阶段在 lib.rs::invoke_handler 注册 update_project_hook
+#[tauri::command]
+pub fn update_project_hook(
+    app: AppHandle,
+    db: State<'_, Db>,
+    id: i64,
+    input: ProjectHookInput,
+) -> AppResult<ProjectHook> {
+    let result = {
+        let conn = db.0.lock().unwrap();
+        store::update_hook(&conn, id, &input)?.ok_or_else(|| {
+            crate::error::AppError::coded(
+                crate::error::ErrorCode::HookCommandNotFound,
+                id.to_string(),
+            )
+        })?
+    };
+    emit_hooks_changed(&app);
+    Ok(result)
+}
+
 #[tauri::command]
 pub fn set_project_hook_enabled(
     app: AppHandle,

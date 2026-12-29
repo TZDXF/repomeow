@@ -228,6 +228,302 @@ pub fn list_report_history_impl(
     Ok(items)
 }
 
+/// 更新单条报告正文;返回是否命中 id。空正文由调用方预校验,这里也做防御。
+pub(crate) fn update_report_history_impl(
+    conn: &Connection,
+    id: i64,
+    result: &str,
+) -> AppResult<bool> {
+    if result.trim().is_empty() {
+        return Err(crate::error::AppError::coded(
+            crate::error::ErrorCode::ReportTaskFailed,
+            "report body is blank",
+        ));
+    }
+    let changed = conn.execute(
+        "UPDATE report_history SET result = ?1 WHERE id = ?2",
+        params![result, id],
+    )?;
+    Ok(changed > 0)
+}
+
+#[derive(Debug, Default, Clone)]
+pub(crate) struct ReportHistoryFilter {
+    pub(crate) project_id: Option<i64>,
+    pub(crate) tag_id: Option<i64>,
+    pub(crate) date_from: Option<String>,
+    pub(crate) date_to: Option<String>,
+    pub(crate) period_type: Option<String>,
+}
+
+/// 多维过滤 + 分页的轻量列表摘要(不含 result 正文;正文用 get_report_history_impl)。
+/// 返回 (当前页 items, 符合条件的总条数 total)。日期过滤按报告区间与查询区间有交集判定。
+pub(crate) fn list_report_history_filtered_impl(
+    conn: &Connection,
+    filter: &ReportHistoryFilter,
+    limit: usize,
+    offset: usize,
+) -> AppResult<(Vec<ReportHistoryItem>, i64)> {
+    let mut conditions: Vec<String> = Vec::new();
+    let mut params_vec: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
+    if let Some(pid) = filter.project_id {
+        params_vec.push(Box::new(pid));
+        conditions.push(format!(
+            "EXISTS (SELECT 1 FROM json_each(h.project_ids) WHERE CAST(value AS INTEGER) = ?{})",
+            params_vec.len()
+        ));
+    }
+    if let Some(tid) = filter.tag_id {
+        params_vec.push(Box::new(tid));
+        conditions.push(format!(
+            "EXISTS (SELECT 1 FROM json_each(h.project_ids) j \
+             WHERE CAST(j.value AS INTEGER) IN (SELECT project_id FROM project_tags WHERE tag_id = ?{}))",
+            params_vec.len()
+        ));
+    }
+    if let Some(from) = &filter.date_from {
+        params_vec.push(Box::new(from.clone()));
+        conditions.push(format!("h.date_to >= ?{}", params_vec.len()));
+    }
+    if let Some(to) = &filter.date_to {
+        params_vec.push(Box::new(to.clone()));
+        conditions.push(format!("h.date_from <= ?{}", params_vec.len()));
+    }
+    if let Some(period) = &filter.period_type {
+        params_vec.push(Box::new(period.clone()));
+        conditions.push(format!("h.period_type = ?{}", params_vec.len()));
+    }
+    let where_sql = if conditions.is_empty() {
+        String::new()
+    } else {
+        format!(" WHERE {}", conditions.join(" AND "))
+    };
+    let total_sql = format!("SELECT COUNT(*) FROM report_history h{where_sql}");
+    let total: i64 = conn.query_row(
+        &total_sql,
+        rusqlite::params_from_iter(params_vec.iter()),
+        |row| row.get(0),
+    )?;
+
+    params_vec.push(Box::new(limit as i64));
+    let limit_idx = params_vec.len();
+    params_vec.push(Box::new(offset as i64));
+    let offset_idx = params_vec.len();
+    let sql = format!(
+        "SELECT {HISTORY_COLS} FROM report_history h{where_sql} \
+         ORDER BY h.created_at DESC, h.id DESC LIMIT ?{limit_idx} OFFSET ?{offset_idx}"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt
+        .query_map(rusqlite::params_from_iter(params_vec.iter()), map_row)?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let (report_ids, project_id_set) = collect_report_pairs(&rows);
+    let name_map = if project_id_set.is_empty() {
+        HashMap::new()
+    } else {
+        resolve_project_names_batch(conn, &project_id_set)?
+    };
+    let count_map = if report_ids.is_empty() {
+        HashMap::new()
+    } else {
+        count_commits_batch(conn, &report_ids)?
+    };
+    let mut items = Vec::with_capacity(rows.len());
+    for (mut item, ids) in rows {
+        let mut names: Vec<String> = ids
+            .iter()
+            .filter_map(|id| name_map.get(id).cloned())
+            .collect();
+        names.sort_by_key(|a| a.to_lowercase());
+        item.project_names = names;
+        item.total_commits = count_map.get(&item.id).copied().unwrap_or(0);
+        items.push(item);
+    }
+    Ok((items, total))
+}
+
+fn export_one_line(value: &str) -> String {
+    value
+        .split(['\r', '\n'])
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim()
+        .to_string()
+}
+
+fn export_date_label(item: &ReportHistoryItem) -> String {
+    if item.date_from == item.date_to {
+        item.date_from.clone()
+    } else {
+        format!("{} – {}", item.date_from, item.date_to)
+    }
+}
+
+/// 与前端 src/lib/report-export.ts::buildReportExportMarkdown 等价的 Rust 模板。
+/// 标签按导出 --language 取 zh-CN(默认)或 en-US;createdAt 格式化为本地 YYYY-MM-DD HH:MM。
+pub(crate) fn build_report_export_markdown(
+    reports: &[ReportHistoryDetail],
+    language: &str,
+) -> String {
+    if reports.is_empty() {
+        return String::new();
+    }
+    let en = language.starts_with("en");
+    let (
+        collection,
+        daily,
+        weekly,
+        date_range,
+        projects,
+        generated_at,
+        commits_label,
+        commit_details,
+    ) = if en {
+        (
+            "Report export",
+            "Daily",
+            "Weekly",
+            "Report period",
+            "Projects",
+            "Generated at",
+            "Commits",
+            "Commits",
+        )
+    } else {
+        (
+            "报告导出",
+            "日报",
+            "周报",
+            "报告周期",
+            "项目",
+            "生成时间",
+            "提交数",
+            "提交记录",
+        )
+    };
+    let section = |report: &ReportHistoryDetail, level: usize| -> String {
+        let hashes = "#".repeat(level);
+        let type_label = if report.item.period_type == "weekly" {
+            weekly
+        } else {
+            daily
+        };
+        let date_label = export_date_label(&report.item);
+        let created_local = chrono::DateTime::from_timestamp(report.item.created_at, 0)
+            .map(|dt| {
+                dt.with_timezone(&chrono::Local)
+                    .format("%Y-%m-%d %H:%M")
+                    .to_string()
+            })
+            .unwrap_or_else(|| report.item.created_at.to_string());
+        let mut lines = vec![
+            format!("{hashes} {type_label} · {date_label}"),
+            String::new(),
+            format!("- **{date_range}**: {date_label}"),
+            format!(
+                "- **{projects}**: {}",
+                report
+                    .item
+                    .project_names
+                    .iter()
+                    .map(|s| export_one_line(s))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            format!("- **{generated_at}**: {created_local}"),
+            format!("- **{commits_label}**: {}", report.item.total_commits),
+            String::new(),
+            report.result.trim().to_string(),
+        ];
+        let non_empty: Vec<_> = report
+            .commits
+            .iter()
+            .filter(|c| !c.commits.is_empty())
+            .collect();
+        if !non_empty.is_empty() {
+            lines.push(String::new());
+            lines.push(format!("{hashes}# {commit_details}"));
+            for item in non_empty {
+                lines.push(String::new());
+                lines.push(format!(
+                    "{hashes}## {}",
+                    export_one_line(&item.project_name)
+                ));
+                for commit in &item.commits {
+                    let details = [
+                        export_one_line(&commit.author),
+                        export_one_line(&commit.date),
+                    ]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                    let suffix = if details.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" — {details}")
+                    };
+                    lines.push(format!(
+                        "- `{}` {}{suffix}",
+                        export_one_line(&commit.hash),
+                        export_one_line(&commit.subject)
+                    ));
+                }
+            }
+        }
+        lines.join("\n").trim().to_string()
+    };
+    if reports.len() == 1 {
+        return format!("{}\n", section(&reports[0], 1));
+    }
+    let from = reports
+        .iter()
+        .map(|r| r.item.date_from.as_str())
+        .min()
+        .unwrap_or_default();
+    let to = reports
+        .iter()
+        .map(|r| r.item.date_to.as_str())
+        .max()
+        .unwrap_or_default();
+    let sections = reports
+        .iter()
+        .map(|r| section(r, 2))
+        .collect::<Vec<_>>()
+        .join("\n\n---\n\n");
+    format!("# {collection} · {from} – {to}\n\n{sections}\n")
+}
+
+/// 与前端 createReportExportFilename 对应的安全文件名(单份按日/周报 + 日期段命名)。
+pub(crate) fn default_report_export_filename(
+    report: &ReportHistoryDetail,
+    language: &str,
+) -> String {
+    let en = language.starts_with("en");
+    let prefix = match (report.item.period_type.as_str(), en) {
+        ("weekly", false) => "周报",
+        ("weekly", true) => "Weekly",
+        (_, false) => "日报",
+        (_, true) => "Daily",
+    };
+    let date = if report.item.date_from == report.item.date_to {
+        report.item.date_from.clone()
+    } else {
+        format!("{}_{}", report.item.date_from, report.item.date_to)
+    };
+    let raw = format!("{prefix}-{date}-{}.md", report.item.id);
+    raw.chars()
+        .map(|ch| {
+            if "<>:\"/\\|?*".contains(ch) || ch.is_control() {
+                '-'
+            } else {
+                ch
+            }
+        })
+        .collect()
+}
+
 /// 查询单条报告详情(含 Markdown 正文与提交记录)。
 pub fn get_report_history(db: State<'_, Db>, id: i64) -> AppResult<ReportHistoryDetail> {
     let conn = db.0.lock().unwrap();
@@ -509,4 +805,61 @@ pub fn load_report_commits_batch(
         map.entry(rid).or_default().push(item);
     }
     Ok(map)
+}
+
+#[cfg(test)]
+mod filter_export_tests {
+    use super::*;
+
+    #[test]
+    fn filtered_history_pages_and_total_count_are_consistent() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::db::init(&conn).unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "repomeow-hist-filter-{}",
+            crate::time_util::now_ts_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = crate::commands::project::add(&conn, &dir.to_string_lossy(), "demo", "").unwrap();
+        for i in 0..7 {
+            save_report_history_impl(
+                None,
+                &conn,
+                &[p.id],
+                "2026-03-01",
+                "2026-03-01",
+                "2026-03-01",
+                "all",
+                &[],
+                false,
+                "zh-CN",
+                if i % 2 == 0 { "daily" } else { "weekly" },
+                &format!("body-{i}"),
+                &[],
+            )
+            .unwrap();
+            conn.execute(
+                "UPDATE report_history SET created_at = ?1 WHERE id = ?2",
+                params![1000 + i, i + 1],
+            )
+            .unwrap();
+        }
+        let filter = ReportHistoryFilter {
+            period_type: Some("daily".into()),
+            ..ReportHistoryFilter::default()
+        };
+        let (page1, total) = list_report_history_filtered_impl(&conn, &filter, 2, 0).unwrap();
+        assert_eq!(total, 4);
+        assert_eq!(page1.len(), 2);
+        let (page2, total2) = list_report_history_filtered_impl(&conn, &filter, 2, 2).unwrap();
+        assert_eq!(total2, 4);
+        assert_eq!(page2.len(), 2);
+        assert_ne!(page1[0].id, page2[0].id);
+
+        let detail = get_report_history_impl(&conn, page1[0].id).unwrap();
+        let md = build_report_export_markdown(std::slice::from_ref(&detail), "zh-CN");
+        assert!(md.contains("# 日报 · 2026-03-01"));
+        assert!(md.contains("body-"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

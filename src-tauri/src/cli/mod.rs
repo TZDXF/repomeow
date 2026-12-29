@@ -6,6 +6,7 @@
 //! - 数据目录默认 `~/.repomeow`,可用环境变量 REPOMEOW_DATA_DIR 覆盖。
 
 use std::env;
+use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use serde_json::{json, Value};
@@ -18,6 +19,8 @@ mod hook_tool;
 pub(crate) mod lock_policy;
 mod notify_tool;
 use notify_tool::NotifyCommands;
+#[cfg(test)]
+mod parser_report_hook_tests;
 #[cfg(test)]
 mod parser_tests;
 mod pin_tool;
@@ -237,9 +240,21 @@ enum ProjectCommands {
         /// 限定单个项目(RepoMeow 登记目录);缺省列出全部项目
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: Option<String>,
-        /// 返回条数(1-50),默认 10
+        /// 返回条数(1-200,超界收敛到该区间),默认 10
         #[arg(long)]
         limit: Option<u32>,
+        /// 分页偏移(从 0 开始,默认 0);配合 --limit 200 可翻取第 51 条及更早的历史
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+    },
+    /// 只读扫描项目资产(npm scripts / compose 文件与服务 / java 构建工具),不执行任何命令
+    Assets {
+        /// 项目目录(不要求已登记)
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
+        project_directory: String,
+        /// 资产类别:npm、compose、java,逗号分隔(默认全部三类);返回对应同名键的数组
+        #[arg(long, value_delimiter = ',')]
+        kind: Option<Vec<String>>,
     },
     /// 列出项目登记的自定义命令(了解项目构建/运行方式的捷径)
     Commands {
@@ -378,6 +393,72 @@ enum ReportCommands {
         /// 报告语言:zh-CN(默认)/ en-US
         #[arg(long)]
         language: Option<String>,
+        /// 跳过 before_report / report_after Hook。默认与 GUI 一致执行报告 Hook:before_report 失败中止该项目生成并报错(hook_stage_blocked,退出 1);report_after 在成功落库后无头同步执行
+        #[arg(long)]
+        no_hooks: bool,
+        /// 只把 result 截断为最多 4 KiB 预览(resultTruncated 标记是否截断);默认 stdout 返回完整正文
+        #[arg(long)]
+        preview: bool,
+        /// 自定义预览字节上限 N(1..=8388608,隐含开启预览截断);默认不截断
+        #[arg(long)]
+        preview_max_bytes: Option<usize>,
+        /// 只采集 Git 提交并按作者口径分组预览(dryRun: true + groups + expectedReportCount),不调 AI、不执行 Hook、不写库
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// 按项目/日期/类型/标签过滤并分页检索报告历史轻量摘要(不含 result 正文;正文用 history-get)
+    HistoryList {
+        /// 项目 id(与 -p 互斥)
+        #[arg(long, conflicts_with = "project_directory")]
+        project_id: Option<i64>,
+        /// 已登记项目目录(与 --project-id 互斥)
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
+        project_directory: Option<String>,
+        /// 起始日期 YYYY-MM-DD(筛选报告区间 date_to >= 该日的记录)
+        #[arg(long)]
+        date_from: Option<String>,
+        /// 结束日期 YYYY-MM-DD(筛选报告区间 date_from <= 该日的记录;不得早于 --date-from)
+        #[arg(long)]
+        date_to: Option<String>,
+        /// 报告类型:daily 或 weekly
+        #[arg(long, value_parser = ["daily", "weekly"])]
+        period_type: Option<String>,
+        /// 标签 id(匹配报告包含带该标签的项目)
+        #[arg(long)]
+        tag_id: Option<i64>,
+        /// 每页条数 1..=500(默认 50)
+        #[arg(long, default_value_t = 50)]
+        limit: i64,
+        /// 分页偏移 >= 0(默认 0)
+        #[arg(long, default_value_t = 0)]
+        offset: i64,
+    },
+    /// 查询单个已登记项目的候选提交作者(只读)
+    Authors {
+        /// 已登记项目目录
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
+        project_directory: String,
+        /// 起始日期 YYYY-MM-DD(默认近 30 天,由后端默认窗口决定)
+        #[arg(long)]
+        date_from: Option<String>,
+        /// 结束日期 YYYY-MM-DD(默认今天)
+        #[arg(long)]
+        date_to: Option<String>,
+    },
+    /// 将一条或多条报告导出为 Markdown 文件(原子写;默认不覆盖已有文件)
+    HistoryExport {
+        /// 报告历史 id,可重复传多个 --id 或逗号分隔(如 --id 1,2)
+        #[arg(long = "id", value_name = "ID", required = true, value_delimiter = ',')]
+        ids: Vec<i64>,
+        /// 单个 id 时为输出文件路径(省略时写到当前目录默认文件名);多个 id 时为输出目录(默认当前目录),每个 id 各写一份
+        #[arg(long)]
+        file: Option<PathBuf>,
+        /// 允许覆盖已存在的目标文件(默认拒绝并报 file_exists,退出 1)
+        #[arg(long)]
+        overwrite: bool,
+        /// 导出模板语言与文件名前缀:zh-CN(默认)/ en-US;模板字段与 GUI buildReportExportMarkdown 对齐
+        #[arg(long, default_value = "zh-CN")]
+        language: String,
     },
     /// 导入外部 Markdown 日报或周报，不调用 AI，不采集提交
     HistoryCreate {
@@ -418,11 +499,41 @@ enum ReportCommands {
     },
     /// 列出全部报告调度
     Schedules,
-    /// 从 JSON 文件全量覆盖报告调度(结构同 schedules 输出数组)
+    /// 【全量覆盖警告】会删除未包含在文件中的其它调度;只改一条请用 report schedule-set
     SchedulesSave {
-        /// 调度 JSON 文件路径
+        /// 调度 JSON 文件路径(完整数组,结构同 schedules 输出;未列出的调度会被删除)
         #[arg(long)]
         file: String,
+    },
+    /// 在事务内按 id 原子 upsert 一条报告调度(不影响其它行;保留库内已有 last_run_at)。JSON 三选一
+    ScheduleSet {
+        /// 单条调度 JSON 文件(≤64 KiB)
+        #[arg(long, required_unless_present_any = ["content", "stdin"], conflicts_with_all = ["content", "stdin"])]
+        file: Option<String>,
+        /// 单条调度 JSON 字符串(字段 camelCase:id/projectIds/timeOfDay 必填语义,reportType 默认 daily)
+        #[arg(long, required_unless_present_any = ["file", "stdin"], conflicts_with_all = ["file", "stdin"])]
+        content: Option<String>,
+        /// 从 stdin 读取单条调度 JSON(≤64 KiB,拿写锁前读取)
+        #[arg(long, required_unless_present_any = ["file", "content"], conflicts_with_all = ["file", "content"])]
+        stdin: bool,
+    },
+    /// 在事务内按 id 删除单条报告调度,不动其它行;不存在默认报 schedule_not_found(退出 1)
+    ScheduleDelete {
+        /// 调度 id
+        #[arg(long)]
+        id: String,
+        /// 不存在时也返回成功(deleted: false)
+        #[arg(long)]
+        if_exists: bool,
+    },
+    /// 无头立即执行一次调度(动态 workspace/tag 展开、调度日期口径、报告 Hook 落库与通知渠道投递),绝不拉起 GUI。默认即等待全部完成才返回
+    ScheduleRun {
+        /// 调度 id(不存在报 schedule_not_found,退出 1)
+        #[arg(long)]
+        id: String,
+        /// 显式等待完成(当前默认即同步等待完成;保留该 flag 便于脚本表达意图)
+        #[arg(long)]
+        wait: bool,
     },
     /// 列出系统级调度(当前仅 git_update 后台检查)
     SystemSchedules,
@@ -1094,6 +1205,20 @@ async fn run_cli() -> i32 {
             return failure_exit_code(&error);
         }
     }
+    if let Commands::Report(ReportCommands::ScheduleSet { content, stdin, .. }) = &mut cli.command {
+        if *stdin {
+            match util::read_stdin_limited(report_tool::SCHEDULE_STDIN_MAX_BYTES) {
+                Ok(raw) => {
+                    *content = Some(raw);
+                    *stdin = false;
+                }
+                Err(error) => {
+                    eprintln!("{}", error.to_json());
+                    return failure_exit_code(&error);
+                }
+            }
+        }
+    }
     if let Commands::Notify(command) = &mut cli.command {
         if let Err(error) = command.load_input() {
             eprintln!("{}", error.to_json());
@@ -1154,6 +1279,7 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
         Commands::Project(
             ProjectCommands::ReadFile { .. }
             | ProjectCommands::Reports { .. }
+            | ProjectCommands::Assets { .. }
             | ProjectCommands::Commands { .. }
             | ProjectCommands::List { .. }
             | ProjectCommands::Visits
@@ -1185,6 +1311,9 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
             ReportCommands::Generate { .. }
             | ReportCommands::HistoryDelete { .. }
             | ReportCommands::SchedulesSave { .. }
+            | ReportCommands::ScheduleSet { .. }
+            | ReportCommands::ScheduleDelete { .. }
+            | ReportCommands::ScheduleRun { .. }
             | ReportCommands::SystemScheduleSave { .. },
         ) => &["report", "ai"],
         Commands::Workspace(WorkspaceCommands::List) => &[],
@@ -1195,6 +1324,9 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
         Commands::Script(_) => &["script", "pin"],
         Commands::Hook(
             HookCommands::Save { .. }
+            | HookCommands::Update { .. }
+            | HookCommands::Reorder { .. }
+            | HookCommands::ClearRuns { .. }
             | HookCommands::Delete { .. }
             | HookCommands::SetEnabled { .. },
         ) => &["script"],
@@ -1270,13 +1402,19 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
         Commands::Project(ProjectCommands::Reports {
             project_directory,
             limit,
-        }) => list_reports_impl(
+            offset,
+        }) => list_reports_page_impl(
             ListReportsInput {
                 project_directory,
                 limit,
             },
+            offset,
             None,
         ),
+        Commands::Project(ProjectCommands::Assets {
+            project_directory,
+            kind,
+        }) => list_project_assets_impl(&project_directory, kind).await,
         Commands::Project(ProjectCommands::Commands { project_directory }) => {
             list_custom_commands_impl(ProjectDirectoryInput { project_directory }, None)
         }
@@ -1289,8 +1427,12 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
             authors,
             split_by_author,
             language,
+            no_hooks,
+            preview,
+            preview_max_bytes,
+            dry_run,
         }) => {
-            generate_report_impl(
+            generate_report_with_options_impl(
                 GenerateReportInput {
                     project_directories,
                     period_type,
@@ -1302,6 +1444,12 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
                     language,
                 },
                 None,
+                GenerateReportOptions {
+                    run_hooks: !no_hooks,
+                    preview,
+                    preview_max_bytes,
+                    dry_run,
+                },
             )
             .await
         }
@@ -1385,13 +1533,55 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
             body.text()?,
         ),
         Commands::Report(ReportCommands::HistoryUpdate { id, body }) => {
-            update_report_impl(id, body.text()?)
+            update_report_impl(id, body.text()?).await
         }
         Commands::Report(ReportCommands::HistoryGet { id }) => get_report_impl(id, None),
         Commands::Report(ReportCommands::HistoryDelete { id }) => delete_report_impl(id, None),
         Commands::Report(ReportCommands::Schedules) => list_schedules_impl(None),
         Commands::Report(ReportCommands::SchedulesSave { file }) => {
             save_schedules_impl(&file, None)
+        }
+        Commands::Report(ReportCommands::HistoryList {
+            project_id,
+            project_directory,
+            date_from,
+            date_to,
+            period_type,
+            tag_id,
+            limit,
+            offset,
+        }) => list_history_filtered_impl(
+            project_id,
+            project_directory.as_deref(),
+            date_from,
+            date_to,
+            period_type,
+            tag_id,
+            limit,
+            offset,
+            None,
+        ),
+        Commands::Report(ReportCommands::Authors {
+            project_directory,
+            date_from,
+            date_to,
+        }) => report_authors_impl(&project_directory, date_from, date_to, None).await,
+        Commands::Report(ReportCommands::HistoryExport {
+            ids,
+            file,
+            overwrite,
+            language,
+        }) => export_report_history_impl(&ids, file.as_deref(), overwrite, &language, None),
+        Commands::Report(ReportCommands::ScheduleSet {
+            file,
+            content,
+            stdin,
+        }) => upsert_schedule_single_impl(file.as_deref(), content, stdin, None),
+        Commands::Report(ReportCommands::ScheduleDelete { id, if_exists }) => {
+            delete_schedule_single_impl(&id, if_exists, None)
+        }
+        Commands::Report(ReportCommands::ScheduleRun { id, wait: _ }) => {
+            run_schedule_now_impl(&id, None).await
         }
         Commands::Report(ReportCommands::SystemSchedules) => list_system_schedules_impl(None),
         Commands::Report(ReportCommands::SystemScheduleSave {
