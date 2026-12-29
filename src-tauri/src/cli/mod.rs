@@ -19,6 +19,8 @@ pub(crate) mod lock_policy;
 mod notify_tool;
 use notify_tool::NotifyCommands;
 #[cfg(test)]
+mod parser_file_terminal_tests;
+#[cfg(test)]
 mod parser_tests;
 #[cfg(test)]
 mod parser_wiki_tests;
@@ -606,10 +608,10 @@ enum PinCommands {
         /// true 标记 / false 取消
         #[arg(long, action = clap::ArgAction::Set)]
         pinned: bool,
-        /// 展示名(标记时使用)
+        /// 展示名(--pinned true 标记时必填且非空;--pinned false 取消时忽略)
         #[arg(long)]
         label: Option<String>,
-        /// 命令内容快照(标记时使用)
+        /// 命令内容快照(--pinned true 标记时必填且非空;--pinned false 取消时忽略)
         #[arg(long)]
         command: Option<String>,
         /// 执行目录(可选)
@@ -742,6 +744,8 @@ enum AccountCommands {
     },
 }
 
+/// 桌面终端视图控制(经桌面 IPC,未运行会启动/唤醒桌面;与 service 操作同一批共享会话,不限制 kind)。
+/// output 为桌面展示清洗后的文本快照;需要字节偏移增量日志请用无头的 service logs。
 #[derive(Debug, Subcommand)]
 enum TerminalCommands {
     /// 列出桌面应用内终端 Tab(-p 可限定项目)
@@ -759,7 +763,7 @@ enum TerminalCommands {
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: Option<String>,
     },
-    /// 向运行中的终端 Tab 写入 PTY 输入(--enter 追加回车)
+    /// 向运行中的终端会话写入 PTY 输入(不限 kind,--enter 追加回车;未运行报 service_not_interactive 退出 1)
     Input {
         /// 终端 Tab ID(来自 list)
         #[arg(long)]
@@ -808,6 +812,7 @@ enum TerminalCommands {
     },
 }
 
+/// 共享会话无头直连(直接读写本地 service runner/注册表,不启动桌面;与 terminal 操作同一批会话)。
 #[derive(Debug, Subcommand)]
 enum ServiceCommands {
     /// 确保服务在运行:运行中复用,已退出则沿用原 id 重启,不存在则创建
@@ -909,6 +914,27 @@ enum ServiceCommands {
         #[arg(long)]
         id: u64,
     },
+    /// 调整运行中 PTY 会话的终端尺寸(列×行,无头直连本地 runner)
+    Resize {
+        /// 会话 id(来自 service list / terminal list)
+        #[arg(long)]
+        id: u64,
+        /// 列数(1..=1000)
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=1000))]
+        cols: u16,
+        /// 行数(1..=1000)
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..=1000))]
+        rows: u16,
+    },
+    /// 修改会话展示名 label(不影响服务身份 name 与运行状态,重启后保留;GUI 轮询可见)
+    Rename {
+        /// 会话 id(来自 service list / terminal list)
+        #[arg(long)]
+        id: u64,
+        /// 新展示名(trim 后非空,最长 120 字符)
+        #[arg(long, visible_alias = "label")]
+        name: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -933,6 +959,18 @@ enum TerminalCreateCommands {
         /// 自定义命令 ID
         #[arg(long)]
         id: i64,
+    },
+    /// 新建交互式 Shell 会话 Tab(会启动/唤醒桌面应用,在桌面终端面板展示)
+    Shell {
+        /// RepoMeow 中项目登记使用的目录(缺省取当前工作目录,须已登记未归档)
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
+        project_directory: Option<String>,
+        /// Shell 类型(Windows:cmd / powershell / gitbash;缺省按应用设置的默认 shell)
+        #[arg(long)]
+        shell: Option<String>,
+        /// 可选页签展示名(缺省按 Shell 1 / Shell 2 自动编号)
+        #[arg(long)]
+        name: Option<String>,
     },
 }
 
@@ -983,7 +1021,7 @@ enum FileCommands {
         #[arg(long)]
         exclude: Option<String>,
     },
-    /// 写入项目内文本文件(创建或覆盖;上限 512KB,父目录必须已存在)
+    /// 写入项目内文本文件(创建或覆盖;上限 512KB,父目录必须已存在)。脚本并发改写时建议带 --expected-content 或 --expected-file 防误覆盖
     Save {
         /// RepoMeow 中项目登记使用的目录
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
@@ -991,12 +1029,14 @@ enum FileCommands {
         /// 项目内相对路径(/ 分隔)
         #[arg(long)]
         path: String,
-        /// 内联文本内容(与 --content-file 二选一)
+        #[command(flatten)]
+        source: file_tool::FileSaveSource,
+        /// 乐观锁期望原文:目标文件当前内容须与该文本完全一致才写入(与 --expected-file 二选一;不一致报 save_source_changed 退出 1)
+        #[arg(long, conflicts_with = "expected_file")]
+        expected_content: Option<String>,
+        /// 乐观锁期望原文文件(UTF-8,≤512KiB,与 --expected-content 二选一)
         #[arg(long)]
-        content: Option<String>,
-        /// 从文件读入内容(与 --content 二选一)
-        #[arg(long)]
-        content_file: Option<String>,
+        expected_file: Option<std::path::PathBuf>,
     },
 }
 
@@ -1122,6 +1162,21 @@ async fn run_cli() -> i32 {
     }
     if let Commands::Notify(command) = &mut cli.command {
         if let Err(error) = command.load_input() {
+            eprintln!("{}", error.to_json());
+            return failure_exit_code(&error);
+        }
+    }
+    if let Commands::File(FileCommands::Save {
+        source,
+        expected_content,
+        expected_file,
+        ..
+    }) = &mut cli.command
+    {
+        let preloaded = source
+            .preload()
+            .and_then(|()| preload_expected(expected_content, expected_file));
+        if let Err(error) = preloaded {
             eprintln!("{}", error.to_json());
             return failure_exit_code(&error);
         }
@@ -1651,6 +1706,12 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
             service_tool::history_impl(id, limit)
         }
         Commands::Service(ServiceCommands::Remove { id }) => service_tool::remove_impl(id),
+        Commands::Service(ServiceCommands::Resize { id, cols, rows }) => {
+            service_tool::resize_impl(id, cols, rows)
+        }
+        Commands::Service(ServiceCommands::Rename { id, name }) => {
+            service_tool::rename_impl(id, &name)
+        }
         // ── 项目文件 / 桌面终端 ───────────────────────────────────────
         Commands::Terminal(command) => terminal_tool::execute(command).await,
         Commands::Notify(command) => notify_tool::execute(command).await,
@@ -1707,13 +1768,14 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
         Commands::File(FileCommands::Save {
             project_directory,
             path,
-            content,
-            content_file,
+            source,
+            expected_content,
+            ..
         }) => save_file_impl(
             &project_directory,
             &path,
-            content.as_deref(),
-            content_file.as_deref(),
+            source.content.as_deref(),
+            expected_content.as_deref(),
         ),
     }
 }

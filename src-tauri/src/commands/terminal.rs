@@ -587,7 +587,9 @@ fn next_numbered_label<'a>(labels: impl Iterator<Item = &'a str>, base: &str) ->
         let number = if label == base {
             Some(0)
         } else {
-            label.strip_prefix(&prefix).and_then(|rest| rest.parse::<u64>().ok())
+            label
+                .strip_prefix(&prefix)
+                .and_then(|rest| rest.parse::<u64>().ok())
         };
         number.map_or(max, |n| max.max(n))
     });
@@ -605,39 +607,68 @@ pub fn create_shell_session(
     path: String,
     shell: Option<String>,
 ) -> AppResult<TerminalSessionInfo> {
-    if !std::path::Path::new(&path).is_dir() {
+    create_shell_session_impl(
+        &app,
+        manager.inner(),
+        project_id,
+        &project_name,
+        &path,
+        shell,
+        None,
+        "gui",
+    )
+}
+
+/// 新建 Shell Tab 的核心入口:GUI「+」按钮与 CLI `terminal create shell`(桌面 IPC)共用。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn create_shell_session_impl(
+    app: &AppHandle,
+    manager: &Arc<TerminalManager>,
+    project_id: i64,
+    project_name: &str,
+    path: &str,
+    shell: Option<String>,
+    custom_label: Option<&str>,
+    source: &str,
+) -> AppResult<TerminalSessionInfo> {
+    if !std::path::Path::new(path).is_dir() {
         return Err(AppError::coded(ErrorCode::ScriptDirNotFound, path));
     }
     let shell_kind = match shell {
         Some(choice) => resolve_shell_choice(Some(choice)),
-        None => resolve_shell(&app),
+        None => resolve_shell(app),
     };
     #[cfg(windows)]
     let base_label = shell_kind.label();
     #[cfg(not(windows))]
     let base_label = "Shell";
-    let existing = service::list(&manager.0, Some(project_id))?;
-    let label = next_numbered_label(
-        existing
-            .iter()
-            .filter(|entry| entry.kind == "shell")
-            .map(|entry| entry.label.as_str()),
-        base_label,
-    );
+    let label = match custom_label.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => custom.to_string(),
+        None => {
+            let existing = service::list(&manager.0, Some(project_id))?;
+            next_numbered_label(
+                existing
+                    .iter()
+                    .filter(|entry| entry.kind == "shell")
+                    .map(|entry| entry.label.as_str()),
+                base_label,
+            )
+        }
+    };
 
     let name = format!("shell-{}", crate::time_util::now_ts_nanos());
     let spec = ServiceSpec {
         project_id,
-        project_name,
-        project_path: path.clone(),
+        project_name: project_name.to_string(),
+        project_path: path.to_string(),
         name,
         command: label.clone(),
-        cwd: path,
+        cwd: path.to_string(),
         kind: "shell".into(),
         label,
         java_home: None,
         shell: shell_name(shell_kind),
-        source: "gui".into(),
+        source: source.to_string(),
         replace: false,
     };
     let entry = service::ensure(&manager.0, spec)?.session;

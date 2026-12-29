@@ -122,14 +122,91 @@ fn resolve_save_target(root: &str, rel: &str) -> Result<PathBuf, ToolFailure> {
     Ok(target)
 }
 
+pub(super) const FILE_MAX_BYTES: usize = super::util::FILE_STDIN_MAX_BYTES;
+
+/// `file save` 内容来源三选一(--content / --content-file / --stdin)。
+#[derive(Debug, clap::Args)]
+#[group(id = "file_save_source", required = true, multiple = false)]
+pub(super) struct FileSaveSource {
+    /// 直接传入内联文本内容(与 --content-file / --stdin 三选一)
+    #[arg(long)]
+    pub(super) content: Option<String>,
+    /// 从 UTF-8 文件读入内容(≤512KiB,与 --content / --stdin 三选一)
+    #[arg(long)]
+    pub(super) content_file: Option<PathBuf>,
+    /// 从标准输入读取 UTF-8 内容直到 EOF(≤512KiB,与 --content / --content-file 三选一;去除开头一个 UTF-8 BOM)
+    #[arg(long)]
+    pub(super) stdin: bool,
+}
+
+impl FileSaveSource {
+    /// 在获取全局写锁之前预读 --stdin / --content-file,结果合并进 content。
+    pub(super) fn preload(&mut self) -> Result<(), ToolFailure> {
+        if self.stdin {
+            self.content = Some(super::util::read_stdin_limited(FILE_MAX_BYTES)?);
+            self.stdin = false;
+        } else if let Some(path) = self.content_file.take() {
+            self.content = Some(read_file_limited(&path, "内容文件(--content-file)")?);
+        }
+        Ok(())
+    }
+}
+
+/// 在获取全局写锁之前预读 --expected-file 到 expected_content。
+pub(super) fn preload_expected(
+    expected_content: &mut Option<String>,
+    expected_file: &mut Option<PathBuf>,
+) -> Result<(), ToolFailure> {
+    if let Some(path) = expected_file.take() {
+        *expected_content = Some(read_file_limited(&path, "期望原文文件(--expected-file)")?);
+    }
+    Ok(())
+}
+
+fn invalid(message: impl Into<String>) -> ToolFailure {
+    ToolFailure::new("invalid_arguments", message)
+}
+
+/// 读取 ≤512 KiB 的 UTF-8 文件(内容文件或乐观锁期望原文文件)。
+/// 先 metadata 校验普通文件与大小,避免把超大文件读进内存;不剥离 BOM。
+pub(super) fn read_file_limited(path: &Path, label: &str) -> Result<String, ToolFailure> {
+    let display = path.display().to_string();
+    let metadata = std::fs::metadata(path).map_err(|error| {
+        invalid(format!("{label}不可读: {display}")).with_detail(error.to_string())
+    })?;
+    if !metadata.is_file() {
+        return Err(invalid(format!(
+            "{label}必须是普通文件,不能是目录或特殊文件: {display}"
+        )));
+    }
+    if metadata.len() > FILE_MAX_BYTES as u64 {
+        return Err(invalid(format!(
+            "{label}超过 {} 字节(512 KiB)上限: {display}",
+            FILE_MAX_BYTES
+        )));
+    }
+    let bytes = std::fs::read(path).map_err(|error| {
+        invalid(format!("{label}读取失败: {display}")).with_detail(error.to_string())
+    })?;
+    if bytes.len() > FILE_MAX_BYTES {
+        return Err(invalid(format!(
+            "{label}超过 {} 字节(512 KiB)上限: {display}",
+            FILE_MAX_BYTES
+        )));
+    }
+    String::from_utf8(bytes).map_err(|error| {
+        invalid(format!("{label}必须是合法 UTF-8: {display}")).with_detail(error.to_string())
+    })
+}
+
 /// 写入项目内文本文件(创建或覆盖;内容上限 512KB,父目录必须已存在)。
 /// 拒绝绝对路径、..、符号链接/junction 逃逸及已有符号链接目标。
-/// 内容来源:--content 内联文本,或 --content-file 从文件读入(两者取一)。
+/// 内容须由调用方预先加载(或传 --content);expected 为乐观锁期望原文(Some 时不一致返回 save_source_changed)。
 pub(super) fn save_file_impl(
     project_directory: &str,
     path: &str,
     content: Option<&str>,
-    content_file: Option<&str>,
+    expected: Option<&str>,
 ) -> Result<Value, ToolFailure> {
     let root = require_project_root(project_directory)?;
     let rel = to_forward_slash_str(path.trim());
@@ -137,26 +214,13 @@ pub(super) fn save_file_impl(
         return Err(ToolFailure::new("invalid_file_path", "文件路径不能为空"));
     }
     let target = resolve_save_target(&root, &rel)?;
-    let body = match (content, content_file) {
-        (Some(_), Some(_)) => {
-            return Err(ToolFailure::new(
-                "invalid_arguments",
-                "--content 与 --content-file 只能二选一",
-            ))
-        }
-        (Some(text), None) => text.to_string(),
-        (None, Some(file)) => std::fs::read_to_string(file).map_err(|error| {
-            ToolFailure::new("content_file_read_failed", "读取内容文件失败")
-                .with_detail(format!("{file}: {error}"))
-        })?,
-        (None, None) => {
-            return Err(ToolFailure::new(
-                "invalid_arguments",
-                "必须通过 --content 或 --content-file 提供写入内容",
-            ))
-        }
-    };
-    files::save_text_file(target.to_string_lossy().into_owned(), body, None)
-        .map_err(|error| ToolFailure::from_app("写入文件失败", error))?;
+    let body = content
+        .ok_or_else(|| invalid("必须通过 --content、--content-file 或 --stdin 之一提供写入内容"))?;
+    files::save_text_file(
+        target.to_string_lossy().into_owned(),
+        body.to_string(),
+        expected.map(str::to_string),
+    )
+    .map_err(|error| ToolFailure::from_app("写入文件失败", error))?;
     Ok(json!({ "path": rel, "saved": true }))
 }
