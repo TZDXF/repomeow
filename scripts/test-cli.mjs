@@ -153,6 +153,54 @@ const result = await withTemp('repomeow-console-', async root => {
   const tag = await call(['tag', 'create', '--name', '中文标签']);
   await call(['tag', 'update', '--id', tag.id, '--name', '中文标签', '--color', '#ff0000']);
   await call(['tag', 'set-project', '-p', project, '--tag-ids', tag.id]);
+  for (const type of ['git', 'wiki']) {
+    for (const enabled of [true, false]) {
+      await call(['project', 'set-notify-' + type + '-update', '-p', project, '--enabled', String(enabled)]);
+      const current = await call(['project', 'get', '-p', project]);
+      assert.equal(current['notify_' + type + '_update'], enabled);
+    }
+  }
+  assert.equal((await call(['notify', 'kinds'])).kinds.length, 12);
+  assert.deepEqual((await call(['notify', 'events'])).events, ['git_update', 'wiki_update', 'app_update', 'report']);
+  const bot = await call(['notify', 'add', '--kind', 'telegram', '--events', 'report', '--option', 'chatId=123', '--stdin'],
+    0, env, root, JSON.stringify({ secret: 'private-token' }));
+  assert.equal(bot.secretSet, true);
+  assert.deepEqual(await call(['notify', 'update', '--id', bot.id, '--enabled', 'true']), bot);
+  const badInput = await call(['notify', 'update', '--id', bot.id, '--stdin'], 1, env, root, '{"secret":"private-token","unexpected":true}');
+  assert(!JSON.stringify(badInput).includes('private-token'));
+  assert.equal((await call(['notify', 'update', '--id', bot.id, '--clear-secret'], 1)).code, 'notify_channel_invalid');
+  const receiver = createServer((req, res) => {
+    req.resume();
+    res.end('ok');
+  });
+  receiver.listen(0, '127.0.0.1');
+  await once(receiver, 'listening');
+  try {
+    const webhookUrl = 'http://127.0.0.1:' + receiver.address().port + '/private-path';
+    const created = await call(['notify', 'add', '--kind', 'generic', '--events', 'git_update,report', '--stdin'],
+      0, env, root, JSON.stringify({ webhookUrl }));
+    const target = ['--id', created.id];
+    assert.equal(created.webhookUrlSet, true);
+    assert.equal((await call(['notify', 'update', ...target, '--name', '测试'])).name, '测试');
+    assert.equal((await call(['notify', 'set-enabled', ...target, '--enabled', 'false'])).enabled, false);
+    await call(['notify', 'set-events', ...target, '--events', 'wiki_update,wiki_update']);
+    assert.equal((await call(['notify', 'set-events', ...target, '--events', 'report,bad'], 1)).code, 'notify_channel_invalid');
+    assert.deepEqual((await call(['notify', 'get', ...target])).events, ['wiki_update']);
+    const channels = (await call(['notify', 'list'])).channels;
+    assert.equal(channels.length, 2);
+    assert(!JSON.stringify(channels).includes('private-'));
+    assert.equal((await call(['notify', 'test', ...target])).ok, true);
+    const { logs } = await call(['notify', 'log', '--limit', '1']);
+    assert.equal(logs[0].channelId, created.id);
+    assert.equal(logs[0].event, 'test');
+    await call(['notify', 'delete', ...target]);
+    assert.equal((await call(['notify', 'get', ...target], 1)).code, 'notify_channel_not_found');
+    assert.deepEqual((await call(['notify', 'list'])).channels, [bot]);
+    await call(['notify', 'delete', '--id', bot.id]);
+  } finally {
+    receiver.close();
+  }
+
   const hookStages = await call(['hook', 'stages']);
   assert.equal(hookStages.stages.length, 10);
   assert.equal(hookStages.kinds.length, 6);
@@ -272,11 +320,11 @@ const result = await withTemp('repomeow-console-', async root => {
     }
   }
   const revisions = JSON.parse(strictUTF8(readFileSync(join(data, 'cli-revisions.json'))));
-  assert(['project', 'tag', 'file', 'wiki', 'ai', 'prompt', 'report'].every(domain => domain in revisions));
+  assert(['project', 'tag', 'file', 'wiki', 'ai', 'prompt', 'report', 'notify'].every(domain => domain in revisions));
   await call(['tag', 'delete', '--id', tag.id]);
   await call(['project', 'delete', '-p', project]);
   assert.equal((await call(['project', 'list'])).projects.length, 0);
-  assert.equal(calls, process.platform === 'win32' ? 121 : 118);
+  assert.equal(calls, process.platform === 'win32' ? 148 : 145);
   return { passed: true, calls, exe, tag };
 });
 console.log(JSON.stringify(result));

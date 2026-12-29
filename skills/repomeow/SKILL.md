@@ -21,6 +21,7 @@ description: 用 RepoMeow CLI 管理 RepoMeow 的本地开发项目:项目登记
 | `workspace` | 工作空间列表、创建/覆盖名称与成员、删除(不删项目)及项目访问统计 | [references/project.md](references/project.md#工作空间与访问统计) |
 | `report` | 生成日报/周报、导入与修改报告正文、报告历史与报告调度;另含 Git 后台检查的系统调度 | [references/report.md](references/report.md) |
 | `tag` / `script` / `pin` / `hidden` | 标签、自定义命令、常用卡片标记/编辑/排序/重置、条目隐藏 | [references/manage.md](references/manage.md) |
+| `notify` | 通知渠道、事件订阅、测试投递、日志与项目通知开关 | [references/settings.md](references/settings.md#通知渠道) |
 | `hook` | 项目阶段 Hook 阶段与配置查询、新增（仅创建不支持 `--id` 更新，改配置需删除后重建）、启停、删除、触发执行与运行历史 | [references/manage.md](references/manage.md#项目阶段-hook) |
 | `resource` | 查询资源库 Skill、分组和附件、MCP 配置、项目及全局部署 | [references/settings.md](references/settings.md#资源库与部署) |
 | `ai` / `prompt` / `account` / `file` | AI 配置/模型/连接测试/用量、提示词、Git 平台账号、项目文件搜索与写入 | [references/settings.md](references/settings.md) |

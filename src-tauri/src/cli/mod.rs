@@ -14,6 +14,8 @@ mod account_tool;
 mod ai_tool;
 mod file_tool;
 mod hook_tool;
+mod notify_tool;
+use notify_tool::NotifyCommands;
 mod pin_tool;
 mod project_tool;
 mod report_tool;
@@ -80,6 +82,9 @@ enum Commands {
     /// 项目阶段 Hook 查询、配置与触发
     #[command(subcommand)]
     Hook(HookCommands),
+    /// 通知渠道、事件订阅、测试和投递日志
+    #[command(subcommand)]
+    Notify(NotifyCommands),
     /// 常用命令标记(托盘快捷入口)
     #[command(subcommand)]
     Pin(PinCommands),
@@ -314,6 +319,24 @@ enum ProjectCommands {
     },
     /// 设置/取消「Wiki 自动增量更新」
     SetWikiAutoUpdate {
+        /// RepoMeow 中项目登记使用的目录
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
+        project_directory: String,
+        /// true 开启 / false 关闭
+        #[arg(long, action = clap::ArgAction::Set)]
+        enabled: bool,
+    },
+    /// 设置/取消「代码更新通知」
+    SetNotifyGitUpdate {
+        /// RepoMeow 中项目登记使用的目录
+        #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
+        project_directory: String,
+        /// true 开启 / false 关闭
+        #[arg(long, action = clap::ArgAction::Set)]
+        enabled: bool,
+    },
+    /// 设置/取消「Wiki 更新通知」
+    SetNotifyWikiUpdate {
         /// RepoMeow 中项目登记使用的目录
         #[arg(short = 'p', long, value_parser = crate::path_util::absolute_project_path)]
         project_directory: String,
@@ -959,6 +982,7 @@ fn is_cli_head(arg: &str) -> bool {
                 | "tag"
                 | "script"
                 | "hook"
+                | "notify"
                 | "pin"
                 | "hidden"
                 | "resource"
@@ -1066,6 +1090,12 @@ async fn run_cli() -> i32 {
             return 1;
         }
     }
+    if let Commands::Notify(command) = &mut cli.command {
+        if let Err(error) = command.load_input() {
+            eprintln!("{}", error.to_json());
+            return 1;
+        }
+    }
     let domains = write_domains(&cli.command);
     let guard = if domains.is_empty() {
         Ok(None)
@@ -1109,6 +1139,18 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
             | ProjectCommands::Visits
             | ProjectCommands::Get { .. },
         ) => &[],
+        Commands::Notify(
+            NotifyCommands::Kinds
+            | NotifyCommands::Events
+            | NotifyCommands::List
+            | NotifyCommands::Get { .. }
+            | NotifyCommands::Log { .. },
+        ) => &[],
+        Commands::Notify(_) => &["notify"],
+        Commands::Project(
+            ProjectCommands::SetNotifyGitUpdate { .. }
+            | ProjectCommands::SetNotifyWikiUpdate { .. },
+        ) => &["project"],
         Commands::Project(_) => &[
             "project", "tag", "script", "pin", "hidden", "report", "wiki",
         ],
@@ -1545,6 +1587,15 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
         Commands::Service(ServiceCommands::Remove { id }) => service_tool::remove_impl(id),
         // ── 项目文件 / 桌面终端 ───────────────────────────────────────
         Commands::Terminal(command) => terminal_tool::execute(command).await,
+        Commands::Notify(command) => notify_tool::execute(command).await,
+        Commands::Project(ProjectCommands::SetNotifyGitUpdate {
+            project_directory,
+            enabled,
+        }) => set_project_flag_impl(&project_directory, "notifyGitUpdate", enabled, None),
+        Commands::Project(ProjectCommands::SetNotifyWikiUpdate {
+            project_directory,
+            enabled,
+        }) => set_project_flag_impl(&project_directory, "notifyWikiUpdate", enabled, None),
         Commands::Hook(command) => hook_tool::execute(command).await,
         Commands::File(FileCommands::List {
             project_directory,

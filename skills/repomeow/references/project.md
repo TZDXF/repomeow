@@ -26,6 +26,8 @@ repomeow-cli project delete -p <项目目录>
 repomeow-cli project set-favorite -p <项目目录> --enabled true|false
 repomeow-cli project set-auto-pull -p <项目目录> --enabled true|false
 repomeow-cli project set-wiki-auto-update -p <项目目录> --enabled true|false
+repomeow-cli project set-notify-git-update -p <项目目录> --enabled true|false
+repomeow-cli project set-notify-wiki-update -p <项目目录> --enabled true|false
 ```
 
 ## 工作空间与访问统计

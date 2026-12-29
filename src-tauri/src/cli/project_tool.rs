@@ -252,7 +252,7 @@ pub(super) fn delete_project_impl(
     Ok(json!({ "projectId": id, "deleted": true }))
 }
 
-/// 项目开关:favorite(收藏)/ autoPull(跟踪更新)/ wikiAutoUpdate(Wiki 自动更新)。
+/// 项目开关:favorite(收藏)/ autoPull(跟踪更新)/ wikiAutoUpdate(Wiki 自动更新)及两种更新通知。
 pub(super) fn set_project_flag_impl(
     project_directory: &str,
     flag: &str,
@@ -266,6 +266,8 @@ pub(super) fn set_project_flag_impl(
     let result = match flag {
         "favorite" => project_repo::set_favorite(&conn, id, enabled),
         "autoPull" => project_repo::set_auto_pull(&conn, id, enabled),
+        "notifyGitUpdate" => project_repo::set_notify_git_update(&conn, id, enabled),
+        "notifyWikiUpdate" => project_repo::set_notify_wiki_update(&conn, id, enabled),
         "wikiAutoUpdate" => project_repo::set_wiki_auto_update(&conn, id, enabled),
         _ => {
             return Err(ToolFailure::new(

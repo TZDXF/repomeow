@@ -1,6 +1,7 @@
 import { ref } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
+import { onCliDataChanged } from "@/lib/cli-sync";
 import { cmd } from "@/lib/tauri";
 import { hasEvents, validateChannel } from "@/lib/notify";
 import type { NotifyChannel, NotifyChannelInput, NotifyLogItem } from "@/types";
@@ -124,6 +125,8 @@ export function useNotifyChannels() {
       await load();
     }
   }
+
+  onCliDataChanged(["notify"], load);
 
   return { channels, logs, loading, loadFailed, testingIds, load, upsert, toggle, remove, test };
 }

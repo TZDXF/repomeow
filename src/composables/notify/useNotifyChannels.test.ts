@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { effectScope, nextTick } from "vue";
+import { applyCliRevisions } from "@/lib/cli-sync";
 import { useNotifyChannels } from "./useNotifyChannels";
 import type { NotifyChannel, NotifyLogItem } from "@/types";
 
@@ -53,6 +55,19 @@ describe("useNotifyChannels.load", () => {
     mocks.cmd.mockReset();
     mocks.toastError.mockReset();
     mocks.toastSuccess.mockReset();
+  });
+
+  it("CLI 修改通知后回读渠道和日志，页面卸载后停止监听", async () => {
+    const scope = effectScope();
+    const flow = scope.run(useNotifyChannels)!;
+    mocks.cmd.mockResolvedValueOnce([channel()]).mockResolvedValueOnce([log()]);
+    applyCliRevisions({ notify: "1" });
+    await vi.waitFor(() => expect(flow.channels.value).toEqual([channel()]));
+    expect(flow.logs.value).toEqual([log()]);
+    scope.stop();
+    applyCliRevisions({ notify: "2" });
+    await nextTick();
+    expect(mocks.cmd).toHaveBeenCalledTimes(2);
   });
 
   it("两个命令成功时填充渠道与投递记录，不弹错误", async () => {

@@ -13,13 +13,11 @@ pub use repository::normalize_stored_paths;
 use move_dir::move_dir;
 pub(crate) use repository::{
     add, archive, get, get_by_path, list, list_archived, remove, set_auto_pull, set_favorite,
-    set_wiki_auto_update, unarchive, update,
+    set_notify_git_update, set_notify_wiki_update, set_wiki_auto_update, unarchive, update,
 };
 
 #[cfg(test)]
-pub use repository::{
-    load_tags, set_notify_git_update, set_notify_wiki_update, update_path,
-};
+pub use repository::{load_tags, update_path};
 
 #[cfg(test)]
 mod tests;

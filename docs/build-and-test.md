@@ -42,7 +42,7 @@
 | 命令 | 实际行为 |
 | --- | --- |
 | `pnpm test:unit` | `vitest run`，node 环境、无 setup 文件，只收 `src/**/*.test.ts`（单测与被测源码同目录） |
-| `pnpm test:cli --exe <程序>` | `node scripts/test-cli.mjs`，跨平台 Node 内置模块 CLI 回归，校验 UTF-8、流分离、退出码 0/1/2、增删改/归档、隔离数据目录与并发写入；PE console 子系统校验与 `cmd.exe` PATH/重定向用例仅在 Windows 执行（Windows 断言 121 次调用，非 Windows 断言 118 次） |
+| `pnpm test:cli --exe <程序>` | `node scripts/test-cli.mjs`，跨平台 Node 内置模块 CLI 回归，校验 UTF-8、流分离、退出码 0/1/2、增删改/归档、隔离数据目录与并发写入；PE console 子系统校验与 `cmd.exe` PATH/重定向用例仅在 Windows 执行（Windows 断言 148 次调用，非 Windows 断言 145 次） |
 | `pnpm test:cli:shells --exe <程序>` | `node scripts/test-cli-shells.mjs`，固定调用 `powershell.exe` 与 `pwsh.exe` 按 Actions 包装方式跑六组场景（正常完成 0、断言失败 1、清理失败 1），Windows 专属 |
 
 两个 CLI 回归都需要先编译出二进制：本地用 `cargo build --release --locked --bins --manifest-path src-tauri/Cargo.toml` 得到 `src-tauri/target/release/repomeow-cli`（Windows 为 `repomeow-cli.exe`），再用 `--exe` 传对应路径。仅执行 `scripts/test-cli.ps1`（`powershell` / `pwsh` 两种宿主）不能覆盖 Actions 的退出码包装。
@@ -147,7 +147,7 @@ cargo test --locked -- --test-threads=1 \
 ```
 
 - clippy 严格门禁（`cargo clippy --locked --all-targets -- -D warnings`）可在 macOS 本地复跑；Windows 专用 import、变量、枚举 variants 与函数已按平台收窄 `cfg`，避免 Unix 目标编译掉调用方后产生未使用警告。
-- `pnpm test:cli`（`scripts/test-cli.mjs`）本身支持非 Windows：传 `--exe src-tauri/target/release/repomeow-cli`（本机 Cargo 构建出的 Mach-O 二进制，脚本只做 `realpathSync` 不强制 `.exe` 后缀）即可在 macOS 复跑，仅跳过 Windows PE 子系统检查与 `cmd.exe` 用例（断言总调用数为 118，Windows 为 121）。`quality.yml` macOS job 上方注释把 `scripts/test-cli*.mjs` 一概归为依赖 PowerShell 与 `.exe` 属于注释口径偏宽，以脚本代码为准。
+- `pnpm test:cli`（`scripts/test-cli.mjs`）本身支持非 Windows：传 `--exe src-tauri/target/release/repomeow-cli`（本机 Cargo 构建出的 Mach-O 二进制，脚本只做 `realpathSync` 不强制 `.exe` 后缀）即可在 macOS 复跑，仅跳过 Windows PE 子系统检查与 `cmd.exe` 用例（断言总调用数为 145，Windows 为 148）。`quality.yml` macOS job 上方注释把 `scripts/test-cli*.mjs` 一概归为依赖 PowerShell 与 `.exe` 属于注释口径偏宽，以脚本代码为准。
 - 只有 `pnpm test:cli:shells`（硬编码 `powershell.exe` 与 `pwsh.exe` 两个带 `.exe` 后缀的宿主名）与 `scripts/test-cli.ps1` 的 Windows PowerShell 5.1 场景，以及 CI 传入的 `.exe` 产物路径，属于 Windows 专属门禁，macOS 上不复跑。
 
 ### 已知限制

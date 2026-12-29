@@ -95,6 +95,8 @@ repomeow-cli project delete -p <项目目录>
 repomeow-cli project set-favorite -p <项目目录> --enabled true|false
 repomeow-cli project set-auto-pull -p <项目目录> --enabled true|false
 repomeow-cli project set-wiki-auto-update -p <项目目录> --enabled true|false
+repomeow-cli project set-notify-git-update -p <项目目录> --enabled true|false
+repomeow-cli project set-notify-wiki-update -p <项目目录> --enabled true|false
 
 # 数据查询
 repomeow-cli project read-file -p <项目目录> --path src/lib/ai.ts [--offset-line 1] [--max-lines 400]
@@ -102,6 +104,34 @@ repomeow-cli project reports [-p <项目目录>] [--limit 10]
 repomeow-cli project commands -p <项目目录>
 repomeow-cli project visits
 ```
+
+### `notify`
+
+```bash
+repomeow-cli notify kinds
+repomeow-cli notify events
+repomeow-cli notify list
+repomeow-cli notify get --id <渠道ID>
+repomeow-cli notify add --kind <类型> --events <事件列表> [--name <名称>] [--enabled true|false] [--option key=value]... [--stdin | --webhook-url <地址>]
+repomeow-cli notify update --id <渠道ID> [--name <名称>] [--enabled true|false] [--events <事件列表>] [--option key=value]... [--stdin | --webhook-url <地址>] [--clear-secret]
+repomeow-cli notify set-enabled --id <渠道ID> --enabled true|false
+repomeow-cli notify set-events --id <渠道ID> --events git_update,wiki_update
+repomeow-cli notify test --id <渠道ID>
+repomeow-cli notify log [--limit 20]
+repomeow-cli notify delete --id <渠道ID>
+```
+
+- `events` 返回可订阅事件。用逗号分隔，至少选一个。更新事件列表会替换原订阅，未知事件会导致整次修改失败。支持 `git_update`（跟踪更新拉取新提交）、`wiki_update`（自动增量更新有页面变化）、`app_update`（检测到应用新版本）、`report`（定时报告）。
+- 项目通知默认关闭。代码和 Wiki 分别需要项目开启对应自动更新、对应通知开关以及至少一个启用的订阅渠道。`project get` 可检查 `notify_git_update` 和 `notify_wiki_update`。设置通知不改变自动更新。
+- `kinds` 返回类型、是否始终需要 Webhook 和选项名。飞书 `feishu`、企业微信 `wecom`、钉钉 `dingtalk`、`slack`、`discord`、`generic` 需要 Webhook。微信用 `wechat` 和 `--option provider=serverchan|pushplus|wxpusher`（三选一，WxPusher 另传 `uids`）。QQ 用 `qq` 和 `provider=qmsg` 或 `provider=onebot`，OneBot 还需 Webhook、`targetType=group|private`、数字 `targetId`。Telegram 用 `telegram` 和 `chatId`，Bark 用 `bark`，Gotify 用 `gotify` 和 `server`，ntfy 用 `ntfy` 和 `topic`，可选 `server`。
+- 新建默认启用，返回含 `id` 的渠道对象。修改只覆盖指定字段和选项，保留原密钥。切换类型或中继服务请新建渠道。`--clear-secret` 仅适用于凭据可选的渠道。`list` 返回 `channels` 数组，渠道输出用 `webhookUrlSet` 和 `secretSet` 表示配置状态，隐藏 server 地址。
+- `--stdin` 接收 UTF-8 JSON 对象，可含 `secret`、`webhookUrl`，避免将密钥或含令牌的地址写入命令行。PowerShell 示例从已有环境变量读取飞书地址并创建停用的渠道。
+
+```powershell
+@{ webhookUrl = $env:FEISHU_WEBHOOK } | ConvertTo-Json -Compress | repomeow-cli notify add --kind feishu --events git_update,wiki_update --enabled false --stdin
+```
+
+- `test` 会实际发出一条测试消息，包括停用的渠道。失败退出码为 1。`log` 返回最近的 `logs`，默认 20 条，范围 1–200。删除渠道不会清理历史记录。
 
 ### `workspace`
 

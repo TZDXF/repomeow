@@ -50,6 +50,13 @@ pub(crate) const EVENT_APP_UPDATE: &str = "app_update";
 pub(crate) const EVENT_REPORT: &str = "report";
 /// 设置页测试发送(不参与订阅匹配)
 const EVENT_TEST: &str = "test";
+/// 可订阅的事件，按展示顺序排列
+pub(crate) const EVENTS: [&str; 4] = [
+    EVENT_GIT_UPDATE,
+    EVENT_WIKI_UPDATE,
+    EVENT_APP_UPDATE,
+    EVENT_REPORT,
+];
 /// 投递记录保留条数
 const MAX_LOG_ROWS: usize = 200;
 /// webhook 投递超时:后台通知不能长时间挂住调度/检查循环
@@ -610,6 +617,18 @@ pub(crate) fn write_channels(
     conn: &mut Connection,
     inputs: &[NotifyChannelInput],
 ) -> AppResult<()> {
+    let tx = conn.transaction()?;
+    persist_channels(&tx, inputs, true)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// CLI 在同一个写事务内读取原值、合并补丁并仅写入目标行。
+pub(crate) fn persist_channels(
+    conn: &rusqlite::Transaction<'_>,
+    inputs: &[NotifyChannelInput],
+    replace_all: bool,
+) -> AppResult<()> {
     let mut seen: HashSet<String> = HashSet::new();
     for input in inputs {
         let id = input.id.trim();
@@ -656,16 +675,10 @@ pub(crate) fn write_channels(
         validated.push((input, validate_channel(input, &effective_secret)?));
     }
 
-    let tx = conn.transaction()?;
-    let stale: Vec<String> = {
-        let mut stmt = tx.prepare("SELECT id FROM notify_channels")?;
-        let ids = stmt
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<Result<Vec<_>, _>>()?;
-        ids.into_iter().filter(|id| !seen.contains(id)).collect()
-    };
-    for id in stale {
-        tx.execute("DELETE FROM notify_channels WHERE id = ?1", params![id])?;
+    if replace_all {
+        for id in existing.keys().filter(|id| !seen.contains(*id)) {
+            conn.execute("DELETE FROM notify_channels WHERE id = ?1", params![id])?;
+        }
     }
 
     let now = crate::time_util::now_ts();
@@ -682,7 +695,7 @@ pub(crate) fn write_channels(
             serde_json::to_string(&entry.options).unwrap_or_else(|_| "{}".to_string());
         let kind = entry.kind.as_str();
         if existing.contains_key(&id) {
-            tx.execute(
+            conn.execute(
                 "UPDATE notify_channels SET name = ?1, kind = ?2, webhook_url = ?3, secret = ?4,
                      options = ?5, enabled = ?6, events = ?7, updated_at = ?8 WHERE id = ?9",
                 params![
@@ -698,7 +711,7 @@ pub(crate) fn write_channels(
                 ],
             )?;
         } else {
-            tx.execute(
+            conn.execute(
                 "INSERT INTO notify_channels (id, name, kind, webhook_url, secret, options, enabled,
                      events, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![
@@ -716,7 +729,6 @@ pub(crate) fn write_channels(
             )?;
         }
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -725,16 +737,11 @@ pub(crate) fn write_channels(
 /// 前端新增的事件类型必须出现在这里:漏加会在保存渠道时被静默过滤掉,
 /// 表现为「设置页勾选了但永远收不到」。
 pub(crate) fn normalize_events(events: &[String]) -> Vec<String> {
-    [
-        EVENT_GIT_UPDATE,
-        EVENT_WIKI_UPDATE,
-        EVENT_APP_UPDATE,
-        EVENT_REPORT,
-    ]
-    .into_iter()
-    .filter(|known| events.iter().any(|event| event == known))
-    .map(str::to_string)
-    .collect()
+    EVENTS
+        .into_iter()
+        .filter(|known| events.iter().any(|event| event == known))
+        .map(str::to_string)
+        .collect()
 }
 
 pub(crate) fn insert_log(
@@ -820,13 +827,21 @@ pub async fn test_notify_channel(
     db: State<'_, Db>,
     id: String,
 ) -> AppResult<NotifySendResult> {
+    let language = crate::scheduler::load_language(&crate::workday::data_dir(&app));
+    test_channel(&db, id, &language).await
+}
+
+pub(crate) async fn test_channel(
+    db: &Db,
+    id: String,
+    language: &str,
+) -> AppResult<NotifySendResult> {
     let channel = {
         let conn = db.0.lock().unwrap();
         get_channel(&conn, &id)?
             .ok_or_else(|| AppError::coded(ErrorCode::NotifyChannelNotFound, id.clone()))?
     };
-    let language = crate::scheduler::load_language(&crate::workday::data_dir(&app));
-    let message = test_message(&language, &channel.name);
+    let message = test_message(language, &channel.name);
     let result = send_message(&channel, &message).await;
     let conn = db.0.lock().unwrap();
     if let Err(error) = insert_log(&conn, &channel, EVENT_TEST, &result) {
