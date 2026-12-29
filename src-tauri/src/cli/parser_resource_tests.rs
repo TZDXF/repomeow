@@ -45,7 +45,9 @@ fn resource_project_write_subcommands_keep_flat_read_and_require_revision() {
     else {
         panic!("expected project assign");
     };
-    assert_eq!(directory.as_deref(), Some("/tmp/demo"));
+    // clap 的 absolute_project_path 在 Windows 会把 /tmp/demo 解析到当前盘符（如 D:\\tmp\\demo）。
+    let expected_dir = crate::path_util::absolute_project_path("/tmp/demo").unwrap();
+    assert_eq!(directory.as_deref(), Some(expected_dir.as_str()));
 
     let missing_rev = Cli::try_parse_from([
         "repomeow",

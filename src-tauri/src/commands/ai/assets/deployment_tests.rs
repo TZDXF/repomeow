@@ -266,7 +266,11 @@ fn all_agent_targets_roundtrip_and_preserve_unrelated_mcp_entries() {
             let text = fs::read_to_string(f.root.join(target.path)).unwrap();
             assert_eq!(
                 serde_json::from_str::<Value>(&text).unwrap()["keep"]["value"],
-                42
+                42,
+                "agent={} target.path={} entry.path={} text={text}",
+                agent.id,
+                target.path,
+                mcp_target(agent.id).map(|t| t.path).unwrap_or("?"),
             );
         }
     }
