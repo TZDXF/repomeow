@@ -298,9 +298,50 @@ fn configure_ai(env: &TestEnv, base_url: &str) {
     .unwrap();
 }
 
+// Hook inlineCommand 在 Windows 走 cmd /C、在 Unix 走 sh -c,命令语法需按平台区分。
+#[cfg(not(windows))]
 fn shell_path(path: &Path) -> String {
     let s = path.to_string_lossy().replace('\\', "/");
     format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+#[cfg(windows)]
+fn shell_path(path: &Path) -> String {
+    // CI 临时目录无空格与特殊字符,避免多余引号触发 cmd /C 引号保留规则。
+    path.to_string_lossy().replace('/', "\\")
+}
+
+fn append_line_cmd(text: &str, path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        format!("echo {text}>> {}", shell_path(path))
+    }
+    #[cfg(not(windows))]
+    {
+        format!("echo {text} >> {}", shell_path(path))
+    }
+}
+
+fn append_stage_env_cmd(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        format!("echo %REPOMEOW_HOOK_STAGE%>> {}", shell_path(path))
+    }
+    #[cfg(not(windows))]
+    {
+        format!("printf '%s' \"$REPOMEOW_HOOK_STAGE\" >> {}", shell_path(path))
+    }
+}
+
+fn touch_cmd(path: &Path) -> String {
+    #[cfg(windows)]
+    {
+        format!("type nul> {}", shell_path(path))
+    }
+    #[cfg(not(windows))]
+    {
+        format!("touch {}", shell_path(path))
+    }
 }
 
 #[test]
@@ -313,6 +354,11 @@ fn report_hooks_parity_full_output_history_pages_and_export() {
 
     let blocked_marker = env.root.join("blocked.txt");
     let after_marker = env.root.join("after.txt");
+    let bad_hook_cmd = if cfg!(windows) {
+        format!("echo bad>> {} & exit 7", shell_path(&blocked_marker))
+    } else {
+        format!("echo bad >> {}; exit 7", shell_path(&blocked_marker))
+    };
     let bad_hook = env.ok_json(&[
         "hook",
         "save",
@@ -323,7 +369,7 @@ fn report_hooks_parity_full_output_history_pages_and_export() {
         "--kind",
         "inlineCommand",
         "--target-key",
-        &format!("echo bad >> {}; exit 7", shell_path(&blocked_marker)),
+        &bad_hook_cmd,
     ]);
     let bad_id = bad_hook["id"].as_i64().unwrap();
     env.ok_json(&[
@@ -336,10 +382,7 @@ fn report_hooks_parity_full_output_history_pages_and_export() {
         "--kind",
         "inlineCommand",
         "--target-key",
-        &format!(
-            "printf '%s' \"$REPOMEOW_HOOK_STAGE\" >> {}",
-            shell_path(&after_marker)
-        ),
+        &append_stage_env_cmd(&after_marker),
     ]);
 
     let from = today();
@@ -391,7 +434,7 @@ fn report_hooks_parity_full_output_history_pages_and_export() {
         "--id",
         &bad_id.to_string(),
         "--target-key",
-        &format!("echo ok >> {}; true", shell_path(&blocked_marker)),
+        &append_line_cmd("ok", &blocked_marker),
     ]);
     assert_eq!(updated_hook["stage"], "before_report");
     assert_eq!(updated_hook["enabled"], true);
@@ -418,7 +461,7 @@ fn report_default_hooks_after_no_hooks_and_pagination_export() {
         "--kind",
         "inlineCommand",
         "--target-key",
-        &format!("echo before >> {}", shell_path(&before_marker)),
+        &append_line_cmd("before", &before_marker),
     ]);
     env.ok_json(&[
         "hook",
@@ -430,10 +473,7 @@ fn report_default_hooks_after_no_hooks_and_pagination_export() {
         "--kind",
         "inlineCommand",
         "--target-key",
-        &format!(
-            "printf '%s' \"$REPOMEOW_HOOK_STAGE\" >> {}",
-            shell_path(&after_marker)
-        ),
+        &append_stage_env_cmd(&after_marker),
     ]);
     let dry = env.ok_json(&[
         "report",
@@ -633,7 +673,7 @@ fn hook_headless_never_spawns_desktop_and_b_commands_work() {
         "--kind",
         "inlineCommand",
         "--target-key",
-        &format!("touch {}", shell_path(&f1)),
+        &touch_cmd(&f1),
     ])["id"]
         .as_i64()
         .unwrap();
@@ -661,7 +701,7 @@ fn hook_headless_never_spawns_desktop_and_b_commands_work() {
         "--kind",
         "inlineCommand",
         "--target-key",
-        &format!("touch {}", shell_path(&f3)),
+        &touch_cmd(&f3),
     ])["id"]
         .as_i64()
         .unwrap();
@@ -809,7 +849,7 @@ fn schedule_atomic_crud_and_headless_schedule_run() {
         "--kind",
         "inlineCommand",
         "--target-key",
-        &format!("echo sched >> {}", shell_path(&marker)),
+        &append_line_cmd("sched", &marker),
     ]);
     let run = env.ok_json(&["report", "schedule-run", "--id", "s1", "--wait"]);
     assert_eq!(run["started"], true);
