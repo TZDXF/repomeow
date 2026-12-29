@@ -14,6 +14,8 @@ import {
   FolderOpen,
   Plus,
   Settings2,
+  Eye,
+  EyeOff,
   X,
   Check,
   GitBranch,
@@ -30,7 +32,7 @@ import { copyFilters, useWorkbenchStore, type Workspace } from "@/stores/workben
 import { useTagsStore } from "@/stores/tags";
 import { useProjectsStore } from "@/stores/projects";
 import { visibleDirectories } from "@/lib/project-search";
-import { sortByOrder } from "@/lib/sidebar-order";
+import { reorderVisible, sortByOrder } from "@/lib/sidebar-order";
 import { trackTagPointerDrag } from "@/lib/tag-dnd";
 import type { Library } from "@/composables/useProjectLibrary";
 
@@ -64,18 +66,39 @@ type WorkspaceEntry = (typeof workspaces)["value"][number];
 type TagEntry = (typeof tagList)["value"][number];
 type CountEntry = (typeof counts)["value"][number];
 
-const sortableWorkspaces = computed<WorkspaceEntry[]>({
+const workspaceSearch = ref(""),
+  workspaceTerm = computed(() => workspaceSearch.value.trim().toLowerCase()),
+  showHidden = ref(false),
+  hiddenIds = computed(() => new Set(bench.hiddenWorkspaceIds)),
+  orderedWorkspaces = computed(() =>
+    sortByOrder(
+      workspaces.value.filter((item) => item.id !== "ungrouped"),
+      bench.workspaceOrder,
+      (item) => item.id,
+    ),
+  ),
+  hiddenCount = computed(
+    () => orderedWorkspaces.value.filter((s) => hiddenIds.value.has(s.id)).length,
+  ),
+  sortableWorkspaces = computed<WorkspaceEntry[]>({
     get: () =>
-      sortByOrder(
-        workspaces.value.filter((item) => item.id !== "ungrouped"),
-        bench.workspaceOrder,
-        (item) => item.id,
+      orderedWorkspaces.value.filter(
+        (s) =>
+          (showHidden.value || !hiddenIds.value.has(s.id)) &&
+          s.name.toLowerCase().includes(workspaceTerm.value),
       ),
     set: (items) => {
-      bench.workspaceOrder = items.map((item) => item.id);
+      bench.workspaceOrder = reorderVisible(
+        orderedWorkspaces.value.map((s) => s.id),
+        items.map((s) => s.id),
+      );
     },
   }),
-  ungrouped = computed(() => workspaces.value.find((item) => item.id === "ungrouped")),
+  ungrouped = computed(() =>
+    workspaces.value.find(
+      (item) => item.id === "ungrouped" && item.name.toLowerCase().includes(workspaceTerm.value),
+    ),
+  ),
   orderedTags = computed(() =>
     sortByOrder(tagList.value, bench.tagOrder, (item) => String(item.id)),
   ),
@@ -113,6 +136,13 @@ function toggle<T>(list: T[], id: T) {
     list.splice(i, 1);
   }
 }
+function toggleWorkspaceHidden(id: string) {
+  toggle(bench.hiddenWorkspaceIds, id);
+  if (!hiddenCount.value) {
+    showHidden.value = false;
+  }
+}
+
 let tagPointerDrag: ReturnType<typeof trackTagPointerDrag> | undefined;
 
 function tagDragOriginalEvent(event: SortableEvent): Event {
@@ -194,7 +224,7 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
           </button>
         </div>
       </section>
-      <section>
+      <section class="group/workspaces">
         <h3>
           <button
             type="button"
@@ -208,8 +238,16 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
           <button class="tool" :title="t('workbench.new')" @click="editor = {}"><Plus /></button>
         </h3>
         <div v-show="bench.workspacesOpen">
+          <input
+            v-model="workspaceSearch"
+            type="search"
+            class="my-1 w-full rounded border bg-background px-2 py-1 text-xs"
+            :placeholder="t('report.workspaceSearchPlaceholder')"
+            :aria-label="t('report.workspaceSearchPlaceholder')"
+          />
           <VueDraggable
             v-model="sortableWorkspaces"
+            :disabled="!!workspaceTerm"
             :animation="150"
             :force-fallback="true"
             :fallback-tolerance="5"
@@ -227,12 +265,21 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
                 class="row"
                 :aria-pressed="bench.filters.scope === s.id"
                 :title="s.name"
+                :class="{ 'opacity-50': hiddenIds.has(s.id) }"
                 @click="select(s.id)"
               >
                 <Folder /><span>{{ s.name }}</span>
               </button>
               <button
-                class="tool"
+                class="tool hidden group-hover:inline-flex group-has-[:focus-visible]:inline-flex"
+                :title="hiddenIds.has(s.id) ? t('common.unhide') : t('common.hide')"
+                @click="toggleWorkspaceHidden(s.id)"
+              >
+                <Eye v-if="hiddenIds.has(s.id)" />
+                <EyeOff v-else />
+              </button>
+              <button
+                class="tool hidden group-hover:inline-flex group-has-[:focus-visible]:inline-flex"
                 :title="t('workbench.edit')"
                 @click="editor = { group: bench.groups.find((g) => g.id === s.id) }"
               >
@@ -257,6 +304,26 @@ async function drop(e: DragEvent, scope?: string, tag?: number) {
               <Folder /><span>{{ ungrouped.name }}</span>
             </button>
             <small class="count">{{ ungrouped.ids.length }}</small>
+          </div>
+          <p
+            v-if="workspaceTerm && !sortableWorkspaces.length && !ungrouped"
+            class="px-2 py-1 text-xs text-muted-foreground"
+          >
+            {{ t("report.workspaceSearchEmpty") }}
+          </p>
+          <div v-if="hiddenCount" class="group">
+            <button
+              class="row text-xs text-muted-foreground opacity-0 group-hover:opacity-100 group-hover/workspaces:opacity-100 focus-visible:opacity-100"
+              :aria-expanded="showHidden"
+              @click="showHidden = !showHidden"
+            >
+              <ChevronRight class="transition-transform" :class="{ 'rotate-90': showHidden }" />
+              <span
+                >{{ showHidden ? t("common.hideShown") : t("common.showHidden") }} ({{
+                  hiddenCount
+                }})</span
+              >
+            </button>
           </div>
         </div>
       </section>

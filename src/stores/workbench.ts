@@ -65,6 +65,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     tagsOpen = useLocalStorage(key("tagsOpen"), true),
     directoriesOpen = useLocalStorage(key("directoriesOpen"), false),
     workspaceOrder = useLocalStorage<string[]>(key("workspaceOrder"), []),
+    hiddenWorkspaceIds = useLocalStorage<string[]>(key("hiddenWorkspaceIds"), []),
     tagOrder = useLocalStorage<string[]>(key("tagOrder"), []),
     statusOrder = useLocalStorage<string[]>(key("statusOrder"), []),
     groups = ref<Workspace[]>([]),
@@ -184,6 +185,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     await cmd("delete_workspace", { id });
     mutationVersion++;
     groups.value = groups.value.filter((group) => group.id !== id);
+    hiddenWorkspaceIds.value = hiddenWorkspaceIds.value.filter((item) => item !== id);
     saved.value = saved.value.filter((item) => item.filters.scope !== id);
     if (filters.value.scope === id) {
       filters.value = emptyFilters();
@@ -294,6 +296,7 @@ export const useWorkbenchStore = defineStore("workbench", () => {
     tagsOpen,
     directoriesOpen,
     workspaceOrder,
+    hiddenWorkspaceIds,
     tagOrder,
     statusOrder,
     filters,
