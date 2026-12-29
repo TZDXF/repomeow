@@ -290,6 +290,8 @@ export default {
     ai_not_configured: "Configure the AI API key in Settings first",
     ai_base_url_version_required:
       "The Base URL must include an API version path (e.g. /v1, /v4, or /v1beta); it is not added automatically",
+    ai_config_conflict: "AI configuration was changed externally and was not overwritten",
+    ai_provider_not_found: "The specified AI provider was not found; check the provider ID",
     ai_request_failed: "AI request failed",
     ai_auth_failed:
       "API key invalid or not authorized (provider returned 401/403). Check the key and that it matches this platform",
@@ -2606,6 +2608,8 @@ export default {
       ccSwitchImport: "Import ({count})",
       ccSwitchImported:
         "Imported {count} provider(s); fill in the API key for providers without one",
+      externalConfigConflict:
+        "Configuration was changed externally (e.g. via CLI); reloaded the latest settings",
       addProviderTitle: "Add provider",
       addProviderDesc:
         "Pick a provider from the built-in catalog to prefill the endpoint and preset models, or choose Custom to fill everything manually",

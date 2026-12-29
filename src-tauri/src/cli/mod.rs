@@ -19,6 +19,8 @@ pub(crate) mod lock_policy;
 mod notify_tool;
 use notify_tool::NotifyCommands;
 #[cfg(test)]
+mod parser_naa_tests;
+#[cfg(test)]
 mod parser_tests;
 mod pin_tool;
 mod project_tool;
@@ -619,20 +621,57 @@ enum HiddenCommands {
 
 #[derive(Debug, Subcommand)]
 enum AiCommands {
-    /// 读取 AI 接入配置(含 apiKey 明文;文件缺失时自动播种)
+    /// 读取 AI 接入配置(含 apiKey 明文;文件缺失时自动播种;顶层额外返回 configHash)
     ConfigGet,
-    /// 从 JSON 文件全量覆盖 AI 接入配置(结构同 config-get 输出)
+    /// 从 JSON 文件全量覆盖 AI 接入配置(结构同 config-get 输出;原子写)
     ConfigSave {
         /// 配置 JSON 文件路径
         #[arg(long)]
         file: String,
+        /// 乐观并发保护:传 config-get 返回的 configHash;若配置已被外部修改则报 ai_config_conflict(退出码 1),不覆盖
+        #[arg(long = "expected-hash")]
+        expected_hash: Option<String>,
+    },
+    /// 单厂商原子 upsert(只替换/插入指定 id 的 provider,其余 provider 原样保留;写后同步 ai 写域)
+    ProviderSet {
+        #[command(flatten)]
+        input: ProviderInput,
+    },
+    /// 按 id 原子删除单个 AI 厂商(引用它的 defaultModel/chat/taskModels 一并归一清理);写后同步 ai 写域
+    ProviderDelete {
+        /// 要删除的 provider id
+        #[arg(long)]
+        id: String,
+    },
+    /// 从 CC Switch 导入供应商(逐 id 原子合并,不覆盖非同名 provider;同名默认 skip,--overwrite 才更新)
+    ImportCcSwitch {
+        /// CC Switch 目录或 config.json / cc-switch.db 路径;缺省读 ~/.cc-switch(仅在显式不传 --path 时)
+        #[arg(long)]
+        path: Option<String>,
+        /// 只预览将导入/跳过/覆盖的列表,不写入 ai-config.json
+        #[arg(long)]
+        dry_run: bool,
+        /// 同名 provider 冲突时覆盖更新(默认跳过)
+        #[arg(long)]
+        overwrite: bool,
     },
     /// 内置厂商目录(含预置模型清单)
     BuiltinProviders,
-    /// 列出默认模型所属厂商的可用模型(访问厂商 API)
-    Models,
-    /// 测试默认模型连通性
-    Test,
+    /// 列出可用模型(访问厂商 API,只读不写配置):缺省测默认模型所属厂商,传 --provider 测指定厂商
+    Models {
+        /// 指定 provider id(不存在时报 ai_provider_not_found,退出码 1)
+        #[arg(long)]
+        provider: Option<String>,
+    },
+    /// 测试模型连通性(只读不发配置):缺省测默认模型;--provider 测指定厂商;--model 需与 --provider 同用
+    Test {
+        /// 指定 provider id(缺省用全局默认模型配置)
+        #[arg(long)]
+        provider: Option<String>,
+        /// 指定该厂商下要测的模型 id;必须与 --provider 一起使用(单独传报 invalid_arguments,退出码 2)
+        #[arg(long, requires = "provider")]
+        model: Option<String>,
+    },
     /// AI 用量汇总(调用次数/token/耗时/按日按任务分布)
     UsageSummary,
     /// AI 用量明细日志(分页)
@@ -674,11 +713,73 @@ enum PromptCommands {
     },
 }
 
+/// `ai provider-set` 的单厂商 JSON 输入(--file / --content / --stdin 三选一且互斥)。
+/// stdin 上限 64 KiB,在 `run_cli` 获取跨进程写锁之前预加载到 `resolved`。
+#[derive(Debug, clap::Args)]
+struct ProviderInput {
+    /// 从 JSON 文件读取 AiProvider JSON(可含 id 字段,或配合 --id 指定)
+    #[arg(
+        long,
+        required_unless_present_any = ["content", "stdin"],
+        conflicts_with_all = ["content", "stdin"]
+    )]
+    file: Option<String>,
+    /// 内联 AiProvider JSON 字符串(可含 id 字段,或配合 --id 指定)
+    #[arg(
+        long,
+        required_unless_present_any = ["file", "stdin"],
+        conflicts_with_all = ["file", "stdin"]
+    )]
+    content: Option<String>,
+    /// 从标准输入读取 AiProvider JSON(最大 64 KiB)
+    #[arg(long, conflicts_with_all = ["file", "content"])]
+    stdin: bool,
+    /// 目标 provider id;优先于 JSON 内的 id 字段
+    #[arg(long)]
+    id: Option<String>,
+    #[arg(skip)]
+    resolved: Option<String>,
+}
+
+impl ProviderInput {
+    fn load(&mut self) -> Result<(), ToolFailure> {
+        const MAX_PROVIDER_BYTES: usize = 64 * 1024;
+        let raw = if self.stdin {
+            read_stdin_limited(NOTIFY_STDIN_MAX_BYTES)?
+        } else if let Some(file) = &self.file {
+            let meta = std::fs::metadata(file).map_err(|error| {
+                ToolFailure::new("invalid_arguments", "读取厂商 JSON 文件失败")
+                    .with_detail(error.to_string())
+            })?;
+            if !meta.is_file() || meta.len() > MAX_PROVIDER_BYTES as u64 {
+                return Err(ToolFailure::new(
+                    "invalid_arguments",
+                    format!("--file 必须是普通文件且不超过 {MAX_PROVIDER_BYTES} 字节"),
+                ));
+            }
+            std::fs::read_to_string(file).map_err(|error| {
+                ToolFailure::new("invalid_arguments", "读取厂商 JSON 文件失败")
+                    .with_detail(error.to_string())
+            })?
+        } else {
+            self.content.clone().unwrap_or_default()
+        };
+        if raw.trim().is_empty() {
+            return Err(ToolFailure::new(
+                "invalid_arguments",
+                "厂商 JSON 内容不能为空",
+            ));
+        }
+        self.resolved = Some(raw);
+        Ok(())
+    }
+}
+
 #[derive(Debug, Subcommand)]
 enum AccountCommands {
-    /// 列出全部 Git 平台账号(token 只回显预览)
+    /// 列出全部 DB 绑定的 Git 平台账号(token 只回显预览)
     List,
-    /// 绑定账号(先调平台 API 验证 token,成功才落库)
+    /// 绑定账号(先调平台 API 验证 token,成功才落库;token 三选一来源)
     Add {
         /// 平台:github / gitee / gitlab
         #[arg(long)]
@@ -686,14 +787,20 @@ enum AccountCommands {
         /// 账号备注名
         #[arg(long)]
         label: String,
-        /// 访问令牌
-        #[arg(long)]
-        token: String,
+        /// 访问令牌(注意:会留在 shell history 与进程 argv 中,敏感场景推荐 --token-stdin)
+        #[arg(long, conflicts_with_all = ["token_stdin", "token_file"])]
+        token: Option<String>,
+        /// 从标准输入读取 token(最大 16 KiB,避免 token 进 shell history,推荐用于脚本/Agent)
+        #[arg(long = "token-stdin", conflicts_with = "token_file")]
+        token_stdin: bool,
+        /// 从文件读取 token(最大 16 KiB UTF-8 普通文件,自动 trim 首尾空白)
+        #[arg(long = "token-file")]
+        token_file: Option<String>,
         /// GitLab 实例地址(gitlab 必填,如 https://gitlab.example.com)
         #[arg(long)]
         base_url: Option<String>,
     },
-    /// 更新账号;--token 缺省保留原 token,token/实例地址变化时重新验证
+    /// 更新账号;三种 token 来源均缺省时保留原 token,token/实例地址变化时重新验证
     Update {
         /// 账号 id
         #[arg(long)]
@@ -704,9 +811,36 @@ enum AccountCommands {
         /// GitLab 实例地址(仅 gitlab)
         #[arg(long)]
         base_url: Option<String>,
-        /// 新访问令牌(缺省保留)
-        #[arg(long)]
+        /// 新访问令牌(缺省保留;直接传参有 shell history 泄露风险,优先 --token-stdin)
+        #[arg(long, conflicts_with_all = ["token_stdin", "token_file"])]
         token: Option<String>,
+        /// 从标准输入读取新 token(最大 16 KiB,空输入报错而非保留)
+        #[arg(long = "token-stdin", conflicts_with = "token_file")]
+        token_stdin: bool,
+        /// 从文件读取新 token(最大 16 KiB UTF-8 普通文件,trim 后不能为空)
+        #[arg(long = "token-file")]
+        token_file: Option<String>,
+    },
+    /// 查询账号的远端仓库列表(复用 GUI list_account_repos;输出 RemoteRepo JSON,不含 token 明文)
+    Repos {
+        /// 账号 id(传 account list 的 id;0 表示 gh CLI 当前登录的虚拟账号)
+        #[arg(long)]
+        account: i64,
+        /// 按 owner/组织名过滤(大小写不敏感精确匹配)
+        #[arg(long)]
+        owner: Option<String>,
+        /// 每页条数(1-1000,默认 100)
+        #[arg(long, default_value_t = 100, value_parser = clap::value_parser!(u32).range(1..=1000))]
+        limit: u32,
+        /// 页码(1 起,默认 1;分页在 owner 过滤与后端 updatedAt 倒序之后计算)
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+        page: u32,
+    },
+    /// 只读探测 gh / glab 是否安装与登录(各 10 秒超时),并返回 settings.json 中虚拟账号开关状态
+    CliStatus {
+        /// 只探测指定 CLI(gh 或 glab);缺省两者都探测
+        #[arg(long, value_parser = ["gh", "glab"])]
+        provider: Option<String>,
     },
     /// 删除账号
     Remove {
@@ -714,6 +848,48 @@ enum AccountCommands {
         #[arg(long)]
         id: i64,
     },
+}
+
+impl AccountCommands {
+    /// 在拿跨进程写锁前完成 stdin / token-file 读取与三方互斥、非空校验;
+    /// 成功后统一把 token 写回 `token` 字段(Update 未提供任何来源则保持 None 表示保留原 token)。
+    fn load_token(&mut self) -> Result<(), ToolFailure> {
+        let (is_add, token, token_stdin, token_file) = match self {
+            Self::Add {
+                token,
+                token_stdin,
+                token_file,
+                ..
+            } => (true, token, token_stdin, token_file),
+            Self::Update {
+                token,
+                token_stdin,
+                token_file,
+                ..
+            } => (false, token, token_stdin, token_file),
+            _ => return Ok(()),
+        };
+        if *token_stdin {
+            let raw = read_stdin_limited(TOKEN_STDIN_MAX_BYTES)?;
+            *token = Some(account_tool::token_from_stdin(&raw)?);
+            *token_stdin = false;
+        } else if let Some(path) = token_file.take() {
+            *token = Some(account_tool::token_from_file(&path)?);
+        }
+        if let Some(value) = token.as_ref() {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Err(ToolFailure::new("invalid_arguments", "--token 不能为空"));
+            }
+            *token = Some(trimmed.to_string());
+        } else if is_add {
+            return Err(ToolFailure::new(
+                "invalid_arguments",
+                "account add 需通过 --token、--token-file 或 --token-stdin 之一提供 token",
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -1100,6 +1276,19 @@ async fn run_cli() -> i32 {
             return failure_exit_code(&error);
         }
     }
+    // account token(stdin/file)与 provider-set JSON 同样在拿写锁前预加载并校验。
+    if let Commands::Account(command) = &mut cli.command {
+        if let Err(error) = command.load_token() {
+            eprintln!("{}", error.to_json());
+            return failure_exit_code(&error);
+        }
+    }
+    if let Commands::Ai(AiCommands::ProviderSet { input, .. }) = &mut cli.command {
+        if let Err(error) = input.load() {
+            eprintln!("{}", error.to_json());
+            return failure_exit_code(&error);
+        }
+    }
     let domains = write_domains(&cli.command);
     let lock_mode = lock_policy::lock_mode_for_command(&cli.command);
     let guard = if domains.is_empty() {
@@ -1201,12 +1390,21 @@ fn write_domains(command: &Commands) -> &'static [&'static str] {
         Commands::Pin(PinCommands::List { .. }) => &[],
         Commands::Pin(_) => &["pin"],
         Commands::Hidden(HiddenCommands::Set { .. }) => &["hidden"],
+        // models/test 为纯只读探测,不拿写锁也不触发 GUI 失效;配置/厂商写操作声明 ai 域。
         Commands::Ai(
             AiCommands::ConfigGet
-            | AiCommands::Models
-            | AiCommands::ConfigSave { .. }
-            | AiCommands::UsageClear
-            | AiCommands::Test,
+            | AiCommands::Models { .. }
+            | AiCommands::Test { .. }
+            | AiCommands::UsageSummary
+            | AiCommands::UsageLog { .. }
+            | AiCommands::BuiltinProviders,
+        ) => &[],
+        Commands::Ai(
+            AiCommands::ConfigSave { .. }
+            | AiCommands::ProviderSet { .. }
+            | AiCommands::ProviderDelete { .. }
+            | AiCommands::ImportCcSwitch { .. }
+            | AiCommands::UsageClear,
         ) => &["ai"],
         Commands::Prompt(PromptCommands::Set { .. }) => &["prompt"],
         Commands::Account(
@@ -1507,10 +1705,28 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
             .await
         }
         Commands::Ai(AiCommands::ConfigGet) => ai_config_get_impl(None),
-        Commands::Ai(AiCommands::ConfigSave { file }) => ai_config_save_impl(&file, None),
+        Commands::Ai(AiCommands::ConfigSave {
+            file,
+            expected_hash,
+        }) => ai_config_save_impl(&file, expected_hash.as_deref(), None),
+        Commands::Ai(AiCommands::ProviderSet { input }) => ai_provider_set_impl(
+            input.resolved.as_deref().unwrap_or_default(),
+            input.id.as_deref(),
+            None,
+        ),
+        Commands::Ai(AiCommands::ProviderDelete { id }) => ai_provider_delete_impl(&id, None),
+        Commands::Ai(AiCommands::ImportCcSwitch {
+            path,
+            dry_run,
+            overwrite,
+        }) => ai_import_cc_switch_impl(path.as_deref(), dry_run, overwrite, None),
         Commands::Ai(AiCommands::BuiltinProviders) => ai_builtin_providers_impl(),
-        Commands::Ai(AiCommands::Models) => ai_models_impl(None).await,
-        Commands::Ai(AiCommands::Test) => ai_test_impl(None).await,
+        Commands::Ai(AiCommands::Models { provider }) => {
+            ai_models_impl(provider.as_deref(), None).await
+        }
+        Commands::Ai(AiCommands::Test { provider, model }) => {
+            ai_test_impl(provider.as_deref(), model.as_deref(), None).await
+        }
         Commands::Ai(AiCommands::UsageSummary) => ai_usage_summary_impl(None),
         Commands::Ai(AiCommands::UsageLog {
             offset,
@@ -1544,13 +1760,33 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
             label,
             token,
             base_url,
-        }) => add_account_impl(&provider, &label, base_url.as_deref(), &token, None).await,
+            ..
+        }) => {
+            add_account_impl(
+                &provider,
+                &label,
+                base_url.as_deref(),
+                token.as_deref().unwrap_or(""),
+                None,
+            )
+            .await
+        }
         Commands::Account(AccountCommands::Update {
             id,
             label,
             base_url,
             token,
+            ..
         }) => update_account_impl(id, &label, base_url.as_deref(), token.as_deref(), None).await,
+        Commands::Account(AccountCommands::Repos {
+            account,
+            owner,
+            limit,
+            page,
+        }) => list_account_repos_impl(account, owner.as_deref(), limit, page, None).await,
+        Commands::Account(AccountCommands::CliStatus { provider }) => {
+            account_cli_status_impl(provider.as_deref(), None).await
+        }
         Commands::Account(AccountCommands::Remove { id }) => remove_account_impl(id, None),
         // ── 项目服务(无头 runner)────────────────────────────────────
         Commands::Service(ServiceCommands::Up {

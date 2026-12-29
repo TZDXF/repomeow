@@ -618,6 +618,29 @@ pub(super) fn gh_not_found_detail() -> String {
     gh_not_found_detail_for(current_gh_platform())
 }
 
+/// CLI `account cli-status` 专用:绕过会话缓存直接探测(不读写 GUI 缓存),
+/// 外层 10 秒超时避免子进程联网校验卡住 CLI。
+pub(crate) async fn probe_gh_status_for_cli() -> GhCliStatus {
+    match tokio::time::timeout(
+        Duration::from_secs(10),
+        tokio::task::spawn_blocking(probe_gh_status),
+    )
+    .await
+    {
+        Ok(Ok(status)) => status,
+        Ok(Err(error)) => GhCliStatus::failure(
+            GH_STATE_FAILED,
+            ErrorCode::GhCliDetectFailed,
+            error.to_string(),
+        ),
+        Err(_) => GhCliStatus::failure(
+            GH_STATE_TIMEOUT,
+            ErrorCode::GhCliTimeout,
+            "gh status probe timed out after 10s",
+        ),
+    }
+}
+
 /// 探测 gh CLI 完整状态(阻塞实现,进程调用放 blocking 线程)
 pub(super) fn probe_gh_status() -> GhCliStatus {
     let Some(bin) = resolve_gh_binary() else {

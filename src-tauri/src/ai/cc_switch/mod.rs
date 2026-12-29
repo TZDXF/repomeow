@@ -64,6 +64,46 @@ pub fn scan_cc_switch_providers(app: &AppHandle) -> AppResult<CcSwitchScan> {
     scan_at(&cc_switch_dir(app)?)
 }
 
+/// 扫描指定路径:可为 `.cc-switch` 目录、目录内 `config.json` 或 `cc-switch.db` 文件。
+/// 供 CLI `--path` 显式指定位置复用,不接触默认路径。
+pub fn scan_cc_switch_path(path: &Path) -> AppResult<CcSwitchScan> {
+    if path.is_dir() {
+        return scan_at(path);
+    }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if name == "cc-switch.db" || path.extension().and_then(|ext| ext.to_str()) == Some("db") {
+        if !path.is_file() {
+            return Ok(CcSwitchScan {
+                found: false,
+                providers: Vec::new(),
+            });
+        }
+        let raw = read_providers_db(path)?;
+        let mut providers: Vec<CcSwitchProvider> = raw.iter().filter_map(convert).collect();
+        providers.sort_by(|a, b| b.current.cmp(&a.current).then_with(|| a.name.cmp(&b.name)));
+        return Ok(CcSwitchScan {
+            found: true,
+            providers,
+        });
+    }
+    if !path.is_file() {
+        return Ok(CcSwitchScan {
+            found: false,
+            providers: Vec::new(),
+        });
+    }
+    let raw = read_legacy_config(path);
+    let mut providers: Vec<CcSwitchProvider> = raw.iter().filter_map(convert).collect();
+    providers.sort_by(|a, b| b.current.cmp(&a.current).then_with(|| a.name.cmp(&b.name)));
+    Ok(CcSwitchScan {
+        found: true,
+        providers,
+    })
+}
+
 fn scan_at(dir: &Path) -> AppResult<CcSwitchScan> {
     let db_path = dir.join("cc-switch.db");
     let legacy_path = dir.join("config.json");
