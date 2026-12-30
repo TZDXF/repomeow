@@ -10,6 +10,7 @@ description: 用 RepoMeow CLI 管理 RepoMeow 的本地开发项目:项目登记
 **桌面进程与窗口规则**:
 - 普通命令不打开窗口。只有 **`terminal` 组** 与 **不带 `--headless` 的 `hook run`** 会通过 IPC 启动或唤醒桌面应用(`hook run --no-wait` 不带 `--headless` 也会拉起 GUI)。
 - **`hook run --headless`、`report generate`(默认本地无头执行报告 Hook)、`wiki update`(默认在页面更新时本地无头执行 `wiki_update` Hook,`--no-hooks` 跳过)以及 `report schedule-run` 都不会为执行 Hook 或生成拉起桌面 GUI**。Hook 无头执行在 CLI 进程内跑完并落库;若桌面已在运行,部分写命令(如 `report history-update`、`report schedule-run`)会通过非拉起桥接补发桌面刷新事件,桌面不在则跳过。
+`report history-create` 写入报告后默认会向启用且订阅 `report` 事件的通知渠道推送一次报告通知(可用 `--no-notify` 静默导入),`report history-update` 默认不推送、需显式 `--notify` 才重推;通知投递失败不影响报告落库与退出码(返回 JSON 的 `notify.sent/failed` 计数如实反映结果),批量写入前请确认是否需要加 `--no-notify`。
 - `service` 由独立隐藏 runner 以 PTY 无头运行,不依赖桌面窗口,可在桌面终端面板直接交互与查看。
 
 约定:命令成功结果以 JSON 写 stdout(`--help` / `--version` 为纯文本);失败以含 `code`/`message`/`detail` 字段的 JSON 写 stderr 且 stdout 为空。`repomeow-cli --help` 与 `repomeow-cli <分组> --help` 可查看最终真实命令树与参数。

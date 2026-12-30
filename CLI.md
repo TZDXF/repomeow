@@ -4,7 +4,7 @@
 
 **是否启动/唤醒桌面 GUI**：
 - 普通命令不打开窗口。会启动或唤醒同数据目录桌面程序的命令只有：**`terminal` 组**、以及**不带 `--headless` 的 `hook run`**（`hook run --no-wait` 不带 `--headless` 同样会拉起 GUI，只是不等待结果）。
-- **不会为 Hook 或生成拉起桌面**：`hook run --headless`（本地无头执行全部 6 类 Hook）、`report generate`（默认本地无头执行 `before_report`/`report_after` Hook，`--no-hooks` 跳过）、`wiki update`（默认在确有页面更新时于 Wiki 目录锁释放后本地无头执行 `wiki_update` Hook，`--no-hooks` 跳过）、`report schedule-run`（本地无头跑完整调度与报告 Hook）和 `wiki generate`/`wiki regenerate-page`（不触发 Hook）。部分写操作（`report history-update`、`report schedule-run`）落库后会通过**非拉起桥接**尝试向已在运行的桌面补发事件——桌面不在则跳过，绝不拉起。
+- **不会为 Hook 或生成拉起桌面**：`hook run --headless`（本地无头执行全部 6 类 Hook）、`report generate`（默认本地无头执行 `before_report`/`report_after` Hook，`--no-hooks` 跳过）、`wiki update`（默认在确有页面更新时于 Wiki 目录锁释放后本地无头执行 `wiki_update` Hook，`--no-hooks` 跳过）、`report schedule-run`（本地无头跑完整调度与报告 Hook）和 `wiki generate`/`wiki regenerate-page`（不触发 Hook）。部分写操作（`report history-create`、`report history-update`、`report schedule-run`）落库后会通过**非拉起桥接**尝试向已在运行的桌面补发事件——桌面不在则跳过，绝不拉起。
 - `service` 由独立隐藏 runner 以 PTY 无头运行，不依赖桌面窗口；与桌面终端面板及 `terminal` 组**共用同一套 Runner、注册表与会话 ID**（id、注册表与命令历史元数据持久化；PTY 输出只存每代 2 MiB 内存环形缓冲，重启/停止清空、自然退出保留约 30 秒尾部、不落盘）。
 
 ## 输出、退出码与 stdin 约定
@@ -135,8 +135,8 @@ repomeow-cli workspace delete --id <id>
 
 ```powershell
 repomeow-cli report generate -p <目录1>[,<目录2>] --period-type daily|weekly [--date-from YYYY-MM-DD] [--date-to YYYY-MM-DD] [--author-mode all|me|custom] [--author "<AUTHOR>"]... [--split-by-author] [--language zh-CN|en-US] [--no-hooks] [--preview] [--preview-max-bytes N] [--dry-run]
-repomeow-cli report history-create -p <目录> --period-type daily|weekly [--date-from ...] [--date-to ...] (--content ... | --file ... | --stdin)
-repomeow-cli report history-update --id <id> (--content ... | --file ... | --stdin)
+repomeow-cli report history-create -p <目录> --period-type daily|weekly [--date-from ...] [--date-to ...] [--no-notify] (--content ... | --file ... | --stdin)
+repomeow-cli report history-update --id <id> [--notify] (--content ... | --file ... | --stdin)
 repomeow-cli report history-get --id <id>
 repomeow-cli report history-delete --id <id>
 repomeow-cli report history-list [--project-id <id> | -p <目录>] [--date-from ...] [--date-to ...] [--period-type daily|weekly] [--tag-id <id>] [--limit 50] [--offset 0]
@@ -152,7 +152,7 @@ repomeow-cli report system-schedule-save --enabled true|false --interval-minutes
 ```
 
 - `generate`：默认返回完整正文、本地无头执行 `before_report`（失败中止报 `hook_stage_blocked` 退出 1）与 `report_after`（落库后同步等待，失败不撤销报告）；`--preview`（4 KiB）/`--preview-max-bytes`（1..=8388608，0 退出 2）才截断；`--dry-run` 不调 AI/不跑 Hook/不写库。写域 `["report","ai"]` + `ShortTransactionOnly`。
-- `history-create` / `history-update` 正文上限 8 MiB、三选一必填；`history-update` 用共享 `update_report_history_impl`，返回 `{historyId,updated,desktopNotified}`（`desktopNotified` 来自非拉起桌面桥接 `report://generated` 投递结果），写域 `["report"]`（`history-delete` 为 `["report","ai"]`）。
+- `history-create` / `history-update` 正文上限 8 MiB、三选一必填，写域均为 `["report"]`（`history-delete` 为 `["report","ai"]`），锁模式均为 `ShortTransactionOnly`（落库短事务提交并释放连接锁后才发 HTTP 通知，不持 `cli-write.lock` 跨网络请求）。`history-create` **默认向启用且订阅 `report` 事件的渠道投递一次报告通知**（复用定时报告 `report_message` 格式，写 `notify_log`，0 渠道订阅则不发），`--no-notify` 仅写库不发；`history-update` 默认不重发推送，加 `--notify` 才对更新后正文重发一次。两者返回 JSON 均含 `notify:{attempted,sent,failed}`（不发通知时全 0）与 `desktopNotified`（非拉起桥接 `report://generated` 投递结果），并额外补发一次提交后的 `report` revision 供 GUI 自动刷新。**通知失败不回滚报告、退出码仍为 0**：投递失败如实体现在 `notify.failed` 与 `message` 提示中（详情见 `notify log`，已脱敏），切勿因通知失败重跑 `history-create` 造成重复报告。
 - `history-list` 返回 `{reports:[摘要],total,limit,offset}`（`--limit` 1..=500，`--project-id` 与 `-p` 互斥，非法过滤退出 2）；`authors` 返回 `authors[].commit_count`（下划线）；`history-export` 原子写、默认防覆盖（已存在报 `file_exists` 退出 1，`--overwrite` 才覆盖；单 id 的 `--file` 是文件路径，多 id 是目录）。这三者与 `history-get` 写域均为 `[]`。
 - 调度维护优先用 `schedule-set`（事务 upsert 单条、≤64 KiB、保留 `last_run_at`）与 `schedule-delete`（`--if-exists` 幂等），不要用 `schedules-save` 改单条（它会全量删改）。`schedule-set`/`schedule-delete` 写域 `["report","ai"]`（`Exclusive`）。`schedule-run` 无头同步执行完整调度（含报告 Hook、落库、通知渠道投递与非拉起桌面事件），写域 `["report","ai"]`、锁模式 **`ShortTransactionOnly`**。`system-schedule-save` 写域 `["report","ai"]`，桌面立即感知唤醒 Git 检查循环，无需重启。
 
