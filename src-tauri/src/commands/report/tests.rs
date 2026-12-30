@@ -4,7 +4,7 @@ mod tests {
     use super::*;
     use crate::db;
     use crate::models::{GitAuthor, GitCommitInfo};
-    use rusqlite::{params, Connection};
+    use rusqlite::{Connection, params};
 
     /// 创建内存 SQLite(应用所有迁移),用于报告测试
     fn test_conn() -> Connection {
@@ -759,6 +759,118 @@ mod tests {
         assert_eq!(exact.len(), 1);
         assert_eq!(exact[0].project_ids, vec![1]);
     }
+
+    #[tokio::test]
+    async fn report_blocking_tasks_hold_db_lock_off_caller_async_thread() {
+        use std::sync::{Arc, Condvar, Mutex};
+
+        let db = Arc::new(Db(Mutex::new(test_conn())));
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+
+        // 模拟一个持全局 DB 锁的慢任务在 blocking 线程运行,直到测试放行
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let holder_db = db.clone();
+        let holder_gate = gate.clone();
+        let holder = tokio::spawn(run_report_blocking(move || {
+            let _conn = holder_db.0.lock().unwrap();
+            let _ = started_tx.send(());
+            let (lock, cvar) = &*holder_gate;
+            let mut released = lock.lock().unwrap();
+            while !*released {
+                released = cvar.wait(released).unwrap();
+            }
+            Ok(())
+        }));
+
+        started_rx.await.unwrap();
+
+        // 另一查询在同一 Db 锁上等待,同样跑在 blocking 线程,不会阻塞当前 async 线程
+        let reader_db = db.clone();
+        let (reader_started_tx, reader_started_rx) = tokio::sync::oneshot::channel::<()>();
+        let reader = tokio::spawn(run_report_blocking(move || {
+            let _ = reader_started_tx.send(());
+            let conn = reader_db.0.lock().unwrap();
+            get_calendar_meta_impl(&conn, 2026, 7, &[], &[], &None)
+        }));
+
+        // 若锁等待发生在调用方(如 AppKit 主线程)的 async 线程上,这里会死等无法执行到放行
+        reader_started_rx.await.unwrap();
+        let probe = run_report_blocking(|| Ok(42)).await.unwrap();
+        assert_eq!(probe, 42);
+
+        // 放行持锁慢任务,reader 随后完成
+        {
+            let (lock, cvar) = &*gate;
+            *lock.lock().unwrap() = true;
+            cvar.notify_all();
+        }
+        holder.await.unwrap().unwrap();
+        let dates = reader.await.unwrap().unwrap();
+        assert!(dates.is_empty());
+
+        // panic 转成 ReportTaskFailed 错误而非炸掉调用方任务
+        let err = run_report_blocking(|| -> AppResult<()> { panic!("boom") })
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            crate::error::AppError::Coded {
+                code: crate::error::ErrorCode::ReportTaskFailed,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn get_reports_by_range_handles_thousands_with_batch_lookups() {
+        let mut conn = test_conn();
+        let p1 = insert_project(&conn, "p-alpha");
+        let p2 = insert_project(&conn, "p-beta");
+
+        let tx = conn.transaction().unwrap();
+        let ids_json = serde_json::to_string(&vec![p1, p2]).unwrap();
+        for i in 0..3000_i64 {
+            tx.execute(
+                "INSERT INTO report_history (project_ids, date_from, date_to, range_label, author_mode, language, period_type, result, created_at)
+                 VALUES (?1, '2026-07-01', '2026-07-01', 'range', 'me', 'zh-CN', 'daily', ?2, ?3)",
+                params![ids_json, format!("body-{i}"), 1_000_000 + i],
+            )
+            .unwrap();
+            let rid = tx.last_insert_rowid();
+            for pid in [p1, p2] {
+                tx.execute(
+                    "INSERT INTO report_commits (report_id, project_id, project_name, project_description, commit_data)
+                     VALUES (?1, ?2, 'proj', '', ?3)",
+                    params![
+                        rid,
+                        pid,
+                        serde_json::to_string(&vec![serde_json::json!({"hash":"h","author":"a","date":"2026-07-01 10:00","subject":"s"})]).unwrap()
+                    ],
+                )
+                .unwrap();
+            }
+        }
+        tx.commit().unwrap();
+
+        let rows =
+            get_reports_by_range_impl(&conn, "2026-07-01", "2026-07-01", &[], &[], &None).unwrap();
+        assert_eq!(rows.len(), 3000);
+        let newest = &rows[0];
+        assert_eq!(newest.item.total_commits, 2);
+        assert_eq!(newest.item.project_names.len(), 2);
+        assert_eq!(newest.commits.len(), 2);
+
+        let filtered = get_reports_by_range_impl(
+            &conn,
+            "2026-07-01",
+            "2026-07-01",
+            &[p1],
+            &[],
+            &Some("daily".into()),
+        )
+        .unwrap();
+        assert_eq!(filtered.len(), 3000);
+    }
 }
 
 #[cfg(test)]
@@ -766,7 +878,7 @@ mod author_dimension_tests {
     use crate::commands::ai::collect_report_groups;
     use crate::commands::report::parse_author_filter;
     use crate::models::GitAuthor;
-    use rusqlite::{params, Connection};
+    use rusqlite::{Connection, params};
     use std::path::Path;
     use std::process::Command;
 
@@ -936,4 +1048,6 @@ mod author_dimension_tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+
 }

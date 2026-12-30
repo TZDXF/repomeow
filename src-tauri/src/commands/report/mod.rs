@@ -12,10 +12,10 @@ mod schedules;
 #[cfg(test)]
 include!("tests.rs");
 
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::db::Db;
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult, ErrorCode};
 
 pub(crate) use authors::split_by_author;
 pub use authors::ReportAuthorCandidate;
@@ -45,64 +45,103 @@ pub use calendar::{get_calendar_meta_impl, get_reports_by_range_impl, CalendarDa
 #[cfg(test)]
 pub use history::{count_commits_batch, load_report_commits_batch, resolve_project_names_batch};
 
+/// 报告历史的查询/删除/日历节假日读取统一放到 blocking 线程池执行:
+/// 这些操作内部要等待全局 `Db` 互斥锁、执行 SQLite 查询并序列化(可能很大的)结果,
+/// `get_calendar_meta` 在节假日缓存过期或不可写时还会发起阻塞 HTTP 拉取。
+/// 若作为同步 `#[tauri::command]` 运行会直接占用 AppKit 主线程,导致整个窗口点击无响应。
+/// 锁与查询全部收在闭包内完成,`Mutex<Connection>` guard 不会跨 `.await` 持有。
+async fn run_report_blocking<T: Send + 'static>(
+    f: impl FnOnce() -> AppResult<T> + Send + 'static,
+) -> AppResult<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::coded(ErrorCode::ReportTaskFailed, e.to_string()))?
+}
+
 #[tauri::command]
-pub fn list_report_history(
-    db: State<'_, Db>,
+pub async fn list_report_history(
+    app: AppHandle,
     limit: Option<usize>,
     offset: Option<usize>,
     project_id: Option<i64>,
 ) -> AppResult<Vec<ReportHistoryItem>> {
-    history::list_report_history(db, limit, offset, project_id)
+    run_report_blocking(move || {
+        history::list_report_history(app.state::<Db>(), limit, offset, project_id)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn get_report_history(db: State<'_, Db>, id: i64) -> AppResult<ReportHistoryDetail> {
-    history::get_report_history(db, id)
+pub async fn get_report_history(app: AppHandle, id: i64) -> AppResult<ReportHistoryDetail> {
+    run_report_blocking(move || history::get_report_history(app.state::<Db>(), id)).await
 }
 
 #[tauri::command]
-pub fn delete_report_history(db: State<'_, Db>, id: i64) -> AppResult<()> {
-    history::delete_report_history(db, id)
+pub async fn delete_report_history(app: AppHandle, id: i64) -> AppResult<()> {
+    run_report_blocking(move || history::delete_report_history(app.state::<Db>(), id)).await
 }
 
 #[tauri::command]
-pub fn get_calendar_meta(
-    db: State<'_, Db>,
+pub async fn get_calendar_meta(
+    app: AppHandle,
     year: i32,
     month: u32,
     project_ids: Vec<i64>,
     tag_ids: Vec<i64>,
     report_type: Option<String>,
 ) -> AppResult<CalendarMeta> {
-    calendar::get_calendar_meta(db, year, month, project_ids, tag_ids, report_type)
+    run_report_blocking(move || {
+        calendar::get_calendar_meta(
+            app.state::<Db>(),
+            year,
+            month,
+            project_ids,
+            tag_ids,
+            report_type,
+        )
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn get_holiday_data() -> AppResult<HolidayData> {
-    calendar::get_holiday_data()
+pub async fn get_holiday_data() -> AppResult<HolidayData> {
+    run_report_blocking(calendar::get_holiday_data).await
 }
 
 #[tauri::command]
-pub fn get_reports_by_date(
-    db: State<'_, Db>,
+pub async fn get_reports_by_date(
+    app: AppHandle,
     date: String,
     project_ids: Vec<i64>,
     tag_ids: Vec<i64>,
     report_type: Option<String>,
 ) -> AppResult<Vec<ReportHistoryDetail>> {
-    calendar::get_reports_by_date(db, date, project_ids, tag_ids, report_type)
+    run_report_blocking(move || {
+        calendar::get_reports_by_date(app.state::<Db>(), date, project_ids, tag_ids, report_type)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn get_reports_by_range(
-    db: State<'_, Db>,
+pub async fn get_reports_by_range(
+    app: AppHandle,
     date_from: String,
     date_to: String,
     project_ids: Vec<i64>,
     tag_ids: Vec<i64>,
     report_type: Option<String>,
 ) -> AppResult<Vec<ReportHistoryDetail>> {
-    calendar::get_reports_by_range(db, date_from, date_to, project_ids, tag_ids, report_type)
+    run_report_blocking(move || {
+        calendar::get_reports_by_range(
+            app.state::<Db>(),
+            date_from,
+            date_to,
+            project_ids,
+            tag_ids,
+            report_type,
+        )
+    })
+    .await
 }
 
 #[tauri::command]

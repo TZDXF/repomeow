@@ -6,7 +6,7 @@
 //!     (手动 pull / 本地提交 / 切分支 / 合并只推进基线,不推送)
 //!   - `wiki_update`:Wiki 自动增量更新完成且确有页面更新时触发
 //!   - `app_update`:应用自身检测到新版本时推送该版本更新日志(同版本只推一次)
-//!   - `report`:定时日报/周报落库后触发;`test` 为设置页的测试发送
+//!   - `report`:定时日报/周报或 CLI 手动写入(`history-create`)落库后触发;`test` 为设置页的测试发送
 //! - 投递失败只写记录与 stderr,不影响报告生成与 Git 检查主流程
 //! - webhook 地址、签名密钥与 body 内的 token 都是凭据:不出现在错误串与投递记录里
 //!   (见 `scrub`)
@@ -29,7 +29,7 @@ mod webhook_bots;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use dispatch_core::notify_report_for_db;
+pub(crate) use dispatch_core::{dispatch_for_db, notify_report_for_db};
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;

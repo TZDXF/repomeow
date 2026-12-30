@@ -32,6 +32,8 @@ mod parser_naa_tests;
 #[cfg(test)]
 mod parser_report_hook_tests;
 #[cfg(test)]
+mod parser_report_notify_tests;
+#[cfg(test)]
 mod parser_resource_tests;
 #[cfg(test)]
 mod parser_settings_tools_tests;
@@ -625,7 +627,7 @@ enum ReportCommands {
         #[arg(long, default_value = "zh-CN")]
         language: String,
     },
-    /// 导入外部 Markdown 日报或周报，不调用 AI，不采集提交
+    /// 导入外部 Markdown 日报或周报，不调用 AI，不采集提交。每次写入 1 条报告并默认投递 1 次报告通知(与定时报告一致:仅发往启用且订阅 report 事件的渠道,不受项目 git/wiki 通知开关影响,通知失败不影响落库与退出码 0);返回 JSON 在原 historyId/rangeLabel 外新增 notify:{attempted,sent,failed}(--no-notify 时三项均为 0)。报告先提交落库、释放全局写锁后再发 HTTP;若通知全败/部分失败仍退出 0 并在 JSON 的 message 字段提示,避免重复写入
     HistoryCreate {
         /// 已登记项目目录，可重复或逗号分隔
         #[arg(short = 'p', long, value_delimiter = ',', required = true, value_parser = crate::path_util::absolute_project_path)]
@@ -640,13 +642,19 @@ enum ReportCommands {
         date_to: Option<String>,
         #[arg(long, default_value = "zh-CN", value_parser = ["zh-CN", "en-US"])]
         language: String,
+        /// 只写库不发通知(默认发送报告通知,受渠道 report 事件订阅与启用状态控制;批量导入历史报告时用 --no-notify 防刷屏)
+        #[arg(long)]
+        no_notify: bool,
         #[command(flatten)]
         body: ReportBody,
     },
-    /// 仅替换报告正文，保留原有元数据和提交记录
+    /// 仅替换报告正文，保留原有元数据和提交记录。默认不自动重发推送(避免小改正文就重复刷群),显式加 --notify 才按 history-create 相同渠道规则投递一次更新后的报告通知(结果同样在返回 JSON 的 notify:{attempted,sent,failed} 中,投递失败不影响落库与退出码)
     HistoryUpdate {
         #[arg(long)]
         id: i64,
+        /// 更新后重发一次报告通知(默认不发)
+        #[arg(long)]
+        notify: bool,
         #[command(flatten)]
         body: ReportBody,
     },
@@ -2046,22 +2054,27 @@ async fn dispatch(command: Commands) -> Result<Value, ToolFailure> {
             date_from,
             date_to,
             language,
+            no_notify,
             body,
-        }) => create_report_impl(
-            GenerateReportInput {
-                project_directories,
-                period_type,
-                date_from,
-                date_to,
-                language: Some(language),
-                author_mode: None,
-                authors: vec![],
-                split_by_author: false,
-            },
-            body.text()?,
-        ),
-        Commands::Report(ReportCommands::HistoryUpdate { id, body }) => {
-            update_report_impl(id, body.text()?).await
+        }) => {
+            create_report_impl(
+                GenerateReportInput {
+                    project_directories,
+                    period_type,
+                    date_from,
+                    date_to,
+                    language: Some(language),
+                    author_mode: None,
+                    authors: vec![],
+                    split_by_author: false,
+                },
+                body.text()?,
+                no_notify,
+            )
+            .await
+        }
+        Commands::Report(ReportCommands::HistoryUpdate { id, body, notify }) => {
+            update_report_impl(id, body.text()?, notify).await
         }
         Commands::Report(ReportCommands::HistoryGet { id }) => get_report_impl(id, None),
         Commands::Report(ReportCommands::HistoryDelete { id }) => delete_report_impl(id, None),

@@ -91,11 +91,16 @@ struct PreparedReport {
     request: GenerateAndSaveReportRequest,
 }
 
-pub(super) fn create_report_impl(
+pub(super) async fn create_report_impl(
     input: GenerateReportInput,
     body: &str,
+    no_notify: bool,
 ) -> Result<Value, ToolFailure> {
-    let PreparedReport { db, request: r, .. } = prepare_report(input, None)?;
+    let PreparedReport {
+        data_root,
+        db,
+        request: r,
+    } = prepare_report(input, None)?;
     let valid_date = |date: &str| {
         chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").is_ok_and(|d| d.to_string() == date)
     };
@@ -105,61 +110,177 @@ pub(super) fn create_report_impl(
             "日期须为 YYYY-MM-DD，起始日期不能晚于结束日期",
         ));
     }
-    let conn = db.0.lock().unwrap();
-    let id = crate::commands::report::save_report_history_impl(
-        None,
-        &conn,
-        &r.project_ids,
-        &r.date_from,
-        &r.date_to,
-        &r.range_label,
-        &r.author_mode,
-        &r.authors,
-        r.split_by_author,
-        &r.language,
-        &r.period_type,
-        body,
-        &[],
+    // 短事务提交 + 释放连接互斥锁后,才允许进入 IPC / HTTP 通知阶段。
+    let detail = {
+        let conn = db.0.lock().unwrap();
+        let id = crate::commands::report::save_report_history_impl(
+            None,
+            &conn,
+            &r.project_ids,
+            &r.date_from,
+            &r.date_to,
+            &r.range_label,
+            &r.author_mode,
+            &r.authors,
+            r.split_by_author,
+            &r.language,
+            &r.period_type,
+            body,
+            &[],
+        )
+        .map_err(|e| ToolFailure::from_app("保存报告失败", e))?;
+        crate::commands::report::get_report_history_impl(&conn, id)
+            .map_err(|e| ToolFailure::from_app("读取新建报告失败", e))?
+    };
+    let id = detail.item.id;
+    // ShortTransactionOnly 的 revision 默认在 dispatch 前发布一次;提交后再发布一次并补发
+    // report://generated,确保 GUI 不会只读到提交前的空快照(后者刷新不依赖 revision 时机)。
+    if let Err(error) = crate::data_sync::publish_write_intent(&data_root, &["report"]) {
+        eprintln!("[report] 发布后报告 revision 失败: {error}");
+    }
+    let desktop_notified = crate::cli::desktop_bridge::notify_report_generated(
+        id,
+        &detail.item.date_from,
+        &detail.item.date_to,
     )
-    .map_err(|e| ToolFailure::from_app("保存报告失败", e))?;
-    Ok(json!({"historyId": id, "rangeLabel": r.range_label}))
+    .await
+    .unwrap_or(false);
+    let notify = if no_notify {
+        empty_notify_summary()
+    } else {
+        deliver_saved_report_notify(&db, &detail, false).await
+    };
+    Ok(report_write_json(
+        id,
+        &detail.item.range_label,
+        desktop_notified,
+        notify,
+    ))
 }
 
-pub(super) async fn update_report_impl(id: i64, body: &str) -> Result<Value, ToolFailure> {
-    update_report_impl_in(id, body, None).await
+fn empty_notify_summary() -> Value {
+    json!({"attempted": 0, "sent": 0, "failed": 0})
+}
+
+/// 与调度报告一致的 report 事件通知:复用 `report_message` 与 `dispatch_for_db`,
+/// 仅筛选 enabled 且 events 含 `report` 的渠道,投递结果落 notify_log,失败不回滚报告。
+/// 调用前必须已释放 SQLite 连接锁与全局 CLI 写锁。
+async fn deliver_saved_report_notify(
+    db: &crate::db::Db,
+    detail: &crate::commands::report::ReportHistoryDetail,
+    updated: bool,
+) -> Value {
+    let kind = if detail.item.period_type == "weekly" {
+        "周报"
+    } else {
+        "日报"
+    };
+    let kind_en = if detail.item.period_type == "weekly" {
+        "weekly report"
+    } else {
+        "daily report"
+    };
+    let schedule_name = if detail.item.language == "en-US" {
+        if updated {
+            format!("Manual update · {kind_en}")
+        } else {
+            format!("Manual report · {kind_en}")
+        }
+    } else if updated {
+        format!("手动更新{kind}")
+    } else {
+        format!("手动录入{kind}")
+    };
+    let message = crate::commands::notify::report_message(
+        &detail.item.language,
+        &schedule_name,
+        &detail.item.range_label,
+        &detail.item.project_names,
+        &detail.result,
+    );
+    match crate::commands::notify::dispatch_for_db(
+        db,
+        crate::commands::notify::EVENT_REPORT,
+        message,
+    )
+    .await
+    {
+        Ok(summary) => {
+            json!({"attempted": summary.sent + summary.failed, "sent": summary.sent, "failed": summary.failed})
+        }
+        Err(error) => {
+            eprintln!("[notify] 报告通知派发失败: {error}");
+            empty_notify_summary()
+        }
+    }
+}
+
+fn report_write_json(id: i64, range_label: &str, desktop_notified: bool, notify: Value) -> Value {
+    let failed = notify["failed"].as_u64().unwrap_or(0);
+    let mut payload = json!({
+        "historyId": id,
+        "rangeLabel": range_label,
+        "desktopNotified": desktop_notified,
+        "notify": notify,
+    });
+    if failed > 0 {
+        payload["message"] = json!(
+            "报告已保存到历史记录，但部分通知渠道投递失败(详见 notify log)；请勿重复创建报告"
+        );
+    }
+    payload
+}
+
+pub(super) async fn update_report_impl(
+    id: i64,
+    body: &str,
+    notify: bool,
+) -> Result<Value, ToolFailure> {
+    update_report_impl_in(id, body, None, notify).await
 }
 
 pub(super) async fn update_report_impl_in(
     id: i64,
     body: &str,
     data_root: Option<&Path>,
+    notify: bool,
 ) -> Result<Value, ToolFailure> {
     let root = data_root_or_default(data_root)?;
     let db = open_db(&root)?;
-    let (date_from, date_to) = {
+    let detail = {
         let conn = db.0.lock().unwrap();
         let updated = crate::commands::report::update_report_history_impl(&conn, id, body)
             .map_err(|e| ToolFailure::from_app("更新报告失败", e))?;
         if !updated {
             return Err(ToolFailure::new("report_not_found", "报告不存在"));
         }
-        conn.query_row(
-            "SELECT date_from, date_to FROM report_history WHERE id = ?1",
-            rusqlite::params![id],
-            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-        )
-        .map_err(|e| ToolFailure::from_app("读取报告日期失败", e.into()))?
+        crate::commands::report::get_report_history_impl(&conn, id)
+            .map_err(|e| ToolFailure::from_app("读取报告详情失败", e))?
     };
-    // 数据库更新已提交;桌面不在运行或通知失败均不回滚,用 desktopNotified 标明。
-    let desktop_notified =
-        crate::cli::desktop_bridge::notify_report_generated(id, &date_from, &date_to)
-            .await
-            .unwrap_or(false);
-    Ok(json!({
-        "historyId": id,
-        "updated": true,
-        "desktopNotified": desktop_notified,
-    }))
+    // 数据库更新已提交并释放连接锁;桌面不在运行或通知失败均不回滚,用 desktopNotified 标明。
+    if let Err(error) = crate::data_sync::publish_write_intent(&root, &["report"]) {
+        eprintln!("[report] 发布后报告 revision 失败: {error}");
+    }
+    let desktop_notified = crate::cli::desktop_bridge::notify_report_generated(
+        id,
+        &detail.item.date_from,
+        &detail.item.date_to,
+    )
+    .await
+    .unwrap_or(false);
+    let notify_summary = if notify {
+        deliver_saved_report_notify(&db, &detail, true).await
+    } else {
+        empty_notify_summary()
+    };
+    let mut payload = report_write_json(
+        id,
+        &detail.item.range_label,
+        desktop_notified,
+        notify_summary,
+    );
+    payload["updated"] = json!(true);
+    Ok(payload)
 }
 
 // ── 报告生成 ──────────────────────────────────────────────────────────
