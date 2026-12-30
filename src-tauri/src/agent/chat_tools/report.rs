@@ -218,9 +218,12 @@ pub(super) fn list_reports_tool(app: &AppHandle, ctx: &ChatToolContext) -> Agent
                     let limit = arg_u64_opt(&args, "limit")?
                         .unwrap_or(10)
                         .clamp(1, 50) as usize;
-                    let db = app.state::<Db>();
-                    let items = report::list_report_history(db, Some(limit), Some(0), project_id)
-                        .map_err(tool_err)?;
+                    let items = {
+                        let db = app.state::<Db>();
+                        let conn = db.0.lock().unwrap();
+                        report::list_report_history_impl(&conn, Some(limit), Some(0), project_id)
+                    }
+                    .map_err(tool_err)?;
                     if items.is_empty() {
                         return text_result("本项目还没有报告历史。");
                     }
