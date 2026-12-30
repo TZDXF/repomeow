@@ -57,6 +57,20 @@ export interface ResourceDeployment {
   fingerprint: string;
   status: DeploymentState;
 }
+/** 非托管条目:项目内扫描到、尚未纳入部署清单或本地来源清单的技能目录 / MCP 服务器。 */
+export interface UnmanagedItem {
+  key: string;
+  name: string;
+  /** 技能描述(仅 skills 有;mcp 为空串)。 */
+  description: string;
+  /** 预览路径(skills 为主来源的 SKILL.md 路径,mcp 为配置文件路径)。 */
+  path: string;
+  /** 主来源:skills = 首个技能目录;mcp = 配置文件路径。 */
+  source: string;
+  /** 全部来源:skills 同名去重后的所有技能目录(含主来源);mcp 恒为单元素。 */
+  sources: string[];
+}
+
 export interface ProjectResourceSnapshot {
   revision: string;
   groups: ResourceGroup[];

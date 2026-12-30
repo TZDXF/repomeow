@@ -396,13 +396,7 @@ export default {
     partial: "Applied {count}, {failed} failed",
     applied: "Applied {count} configuration changes",
     actionFailed: "Action not completed: configuration conflict or unavailable source",
-    localManaged: "Local",
-    localManagedHint:
-      "Available only in this project. You can re-enable it even after clearing all agents.",
     localChipHint: "Disabling the source agent saves a project-only copy before undeploying it.",
-    removeLocalHint:
-      "Removing “{name}” clears its project-only copy and managed deployments. To use it again later, uncheck the agents instead.",
-    deleteSource: "Delete local source files/config (different from undeploying)",
     conflictHint:
       "Conflicting resources were not overwritten or removed. Back up and manually resolve the indicated paths, then refresh and retry.",
     manageLibrary: "Resource management",
@@ -418,23 +412,18 @@ export default {
     removeSelected: "Remove ({count})",
     removeSelectedTitle: "Remove selected resources",
     removeSelectedHint:
-      "Remove all {count} resources in this category, their project-only copies and managed deployments. Shared files still in use are kept.",
+      "Remove these {count} items from this project, undeploy their managed configurations and clean project-only copies. Global library resources and unmanaged local files are never deleted.",
     removedCount: "Removed {count} resources",
     removeTitle: "Remove resource",
     unmanagedRemoveHint:
-      'Permanently deletes the files or config entry of "{name}" from the project. This cannot be undone.',
+      'Permanently deletes the local files or config entry of "{name}" from this project. This cannot be undone.',
     removeHint:
-      "Remove “{name}” from the project resource list and undeploy it from every agent. Shared files are kept while another target references them.",
+      "Remove “{name}” from this project and undeploy its managed configurations on all agents, cleaning project-only copies. Shared resources in the global library are never deleted. Unmanaged local source files stay on disk and may still appear as locally detected items.",
     removed: "Removed “{name}”",
-    import: "Import",
-    importHint: "Import into the resource library and adopt as managed configuration",
-    importOptionalHint:
-      "Optional: add to the resource library for unified maintenance; you can also manage directly without importing",
-    imported: "Imported “{name}” and adopted as managed configuration",
     sectionHint:
-      "Click an agent to toggle deployment. Clearing all agents keeps the resource in this project. Only Import adds it to the global library.",
+      "Click an agent to toggle deployment. Clearing all agents keeps the configuration in this project so you can turn it on again.",
     projectEmpty:
-      "No resources added yet. Choose from the library via Add, or manage local resources detected below directly.",
+      "No resources added yet. Choose from the library via Add; local resources detected in the project also appear directly in this list.",
     noAgents: "All targets are hidden. Enable them in Resource management → Agent tools.",
     preview: "Preview project configuration (read-only)",
     repair: "Repair",

@@ -1,14 +1,29 @@
 import { createSSRApp, defineComponent, h } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { describe, expect, it, vi } from "vitest";
-import UnmanagedResourceRow from "./UnmanagedResourceRow.vue";
-import ManagedResourceRow from "./ManagedResourceRow.vue";
-import type { ProjectAiTarget, ResourceChoice } from "@/lib/project-ai-resources";
-import type { UnmanagedItem } from "@/composables/project-resources/use-project-resource-data";
+import ManagedResourceRowSsr from "./ManagedResourceRow.vue";
+import {
+  agentRecordsOf,
+  isRowAgentActive,
+  mergeResourceRows,
+  rowAgentSelectable,
+  unmanagedOwnerSource,
+} from "@/lib/project-ai-rows";
+import { visibleResourceAgents } from "@/composables/project-resources/use-project-resource-data";
+import type {
+  ProjectAiTarget,
+  ResourceChoice,
+  ResourceDeployment,
+} from "@/lib/project-ai-resources";
+import { loadClientSfc } from "@/test-utils/client-sfc";
+import { mountMemory } from "@/test-utils/memory-renderer";
 
 vi.mock("vue-i18n", async (importOriginal) => ({
   ...((await importOriginal()) as Record<string, unknown>),
-  useI18n: () => ({ t: (key: string) => key }),
+  useI18n: () => ({
+    t: (key: string) =>
+      ({ "projectAi.localManaged": "本地直管", "projectAi.import": "导入" })[key] ?? key,
+  }),
 }));
 vi.mock("@/components/ui/button", () => ({
   Button: defineComponent({
@@ -25,121 +40,191 @@ const targets: ProjectAiTarget[] = [
   { id: "codex", name: "Codex", skillPath: ".agents/skills", mcpPath: ".codex/config.toml" },
 ];
 
-function chipButtons(html: string): string[] {
-  return (html.match(/<button[^>]*>/g) ?? []).filter((tag) => tag.includes("size-6"));
-}
-
-describe("AI 资产行内直接管理控件", () => {
-  it("未导入 Skill 的所有 Agent 芯片(含来源 Agent)均可点击,不要求先导入", async () => {
-    const item: UnmanagedItem = {
-      key: "skill:demo",
-      name: "demo",
-      description: "",
-      path: ".zcode/skills/demo/SKILL.md",
-      source: ".zcode/skills/demo",
-      sources: [".zcode/skills/demo"],
-    };
-    const html = await renderToString(
-      createSSRApp(() =>
-        h(UnmanagedResourceRow, {
-          item,
-          kind: "skills",
-          targets,
-          hiddenAgents: [],
-          toggling: "",
-          importing: null,
-        }),
-      ),
-    );
-    const chips = chipButtons(html);
-    expect(chips).toHaveLength(3);
-    for (const chip of chips) {
-      expect(chip).not.toContain("disabled");
-    }
-    expect(html).toContain("projectAi.importOptionalHint");
-  });
-
-  it("未导入 MCP 在非来源 Agent 忙碌时其他芯片禁用且当前芯片转圈,来源芯片非永久禁用", async () => {
-    const item: UnmanagedItem = {
-      key: "mcp:.zcode/config.json:ctx",
-      name: "ctx",
-      description: "",
-      path: ".zcode/config.json",
-      source: ".zcode/config.json",
-      sources: [".zcode/config.json"],
-    };
-    const idle = await renderToString(
-      createSSRApp(() =>
-        h(UnmanagedResourceRow, {
-          item,
-          kind: "mcp",
-          targets,
-          hiddenAgents: [],
-          toggling: "",
-          importing: null,
-        }),
-      ),
-    );
-    for (const chip of chipButtons(idle)) {
-      expect(chip).not.toContain("disabled");
-    }
-    const busy = await renderToString(
-      createSSRApp(() =>
-        h(UnmanagedResourceRow, {
-          item,
-          kind: "mcp",
-          targets,
-          hiddenAgents: [],
-          toggling: `${item.key}:claude`,
-          importing: null,
-        }),
-      ),
-    );
-    expect(busy).toContain("animate-spin");
-  });
-
-  it("已直接管理的 local 资源展示本地直管标识、支持修复/导入可选入口,并在忙碌时禁用芯片", async () => {
-    const resource: ResourceChoice = {
-      id: "local:skills:.zcode/skills/demo",
-      name: "demo",
+function makeRow() {
+  const localRes: ResourceChoice = {
+      id: "local:skills:.zcode/skills/i18n-translator",
+      name: "i18n-translator",
       description: "",
       groupIds: [],
       supportedAgents: ["zcode", "claude", "codex"],
-      sourceDirs: [".zcode/skills/demo"],
       localSource: {
-        sourcePath: ".zcode/skills/demo",
-        sourceDirs: [".zcode/skills/demo"],
+        sourcePath: ".zcode/skills/i18n-translator",
+        sourceDirs: [".zcode/skills/i18n-translator"],
         originAgent: "zcode",
-        name: "demo",
+        name: "i18n-translator",
       },
-    };
+    },
+    libRes: ResourceChoice = {
+      id: "lib-i18n",
+      name: "i18n-translator",
+      description: "翻译国际化文案",
+      groupIds: [],
+      supportedAgents: ["zcode", "claude", "codex"],
+    },
+    records: ResourceDeployment[] = [
+      {
+        kind: "skills",
+        agentId: "zcode",
+        resourceId: localRes.id,
+        name: "i18n-translator",
+        path: ".zcode/skills/i18n-translator",
+        fingerprint: "a",
+        status: "configured",
+      },
+      {
+        kind: "skills",
+        agentId: "claude",
+        resourceId: libRes.id,
+        name: "i18n-translator",
+        path: ".claude/skills/i18n-translator",
+        fingerprint: "b",
+        status: "configured",
+      },
+    ];
+  return mergeResourceRows("skills", [localRes, libRes], [], records)[0];
+}
+
+function chipNodesHtml(html: string): string[] {
+  return (html.match(/<button[^>]*>/g) ?? []).filter((tag) => tag.includes("data-agent-id="));
+}
+
+describe("ManagedResourceRow 统一行视图", () => {
+  it("合并行同名只渲染一次、无本地直管徽标、无行级导入按钮,描述取非空且两来源部署图标均点亮", async () => {
+    const row = makeRow();
     const html = await renderToString(
       createSSRApp(() =>
-        h(ManagedResourceRow, {
-          resource,
+        h(ManagedResourceRowSsr, {
+          row,
           kind: "skills",
           targets,
-          records: [
-            {
-              kind: "skills",
-              agentId: "zcode",
-              resourceId: resource.id,
-              name: "demo",
-              path: ".zcode/skills/demo",
-              fingerprint: "abc",
-              status: "configured",
-            },
-          ],
           hiddenAgents: [],
-          importing: null,
-          toggling: `${resource.id}:zcode`,
+          toggling: "",
         }),
       ),
     );
-    expect(html).toContain("projectAi.localManaged");
-    expect(html).toContain("animate-spin");
-    for (const chip of chipButtons(html)) {
-      expect(chip).toContain("disabled");
+    expect(html.match(/>i18n-translator</g)?.length).toBe(1);
+    expect(html).toContain("翻译国际化文案");
+    expect(html).not.toContain("本地直管");
+    expect(html).not.toContain("projectAi.localManaged");
+    expect(html).not.toContain(">导入<");
+    const lit = chipNodesHtml(html).filter((tag) => tag.includes("border-primary/40"));
+    expect(lit).toHaveLength(2);
+    expect(html).toContain('data-agent-id="zcode"');
+    expect(html).toContain('data-agent-id="claude"');
+  });
+
+  it("客户端挂载:点击 Agent 图标触发 toggleAgent、垃圾桶触发 remove,忙碌时芯片转圈禁用", async () => {
+    const Stub = defineComponent({
+      setup:
+        (_, { slots, attrs }) =>
+        () =>
+          h("button", attrs, slots.default?.()),
+    });
+    const iconProxy = new Proxy({}, { get: () => Stub });
+    const ManagedResourceRow = loadClientSfc(
+      new URL("./ManagedResourceRow.vue", import.meta.url),
+      {
+        "vue-i18n": { useI18n: () => ({ t: (key: string) => key }) },
+        "@iconify/vue": { Icon: Stub },
+        "@lucide/vue": iconProxy,
+        "@/lib/agent-icons": { agentBrandIcon: () => null },
+        "@/components/ui/button": { Button: Stub },
+        "@/lib/project-ai-rows": {
+          agentRecordsOf,
+          isRowAgentActive,
+          rowAgentSelectable,
+          unmanagedOwnerSource,
+        },
+        "@/composables/project-resources/use-project-resource-data": { visibleResourceAgents },
+        "@/composables/project-resources/use-resource-repair": {
+          repairableRecordsOf: () => [],
+        },
+      },
+      "managed-row-test",
+    );
+    const row = makeRow(),
+      onToggle = vi.fn(),
+      onRemove = vi.fn();
+    const m = mountMemory(ManagedResourceRow, {
+      row,
+      kind: "skills",
+      targets,
+      hiddenAgents: [],
+      toggling: `${row.key}:zcode`,
+      onToggleAgent: onToggle,
+      onRemove,
+    });
+    // 忙碌期间芯片禁用
+    const chips = m.findAll((n) => !!n.props["data-agent-id"]);
+    expect(chips).toHaveLength(3);
+    for (const c of chips) {
+      expect(c.props.disabled).toBe(true);
     }
+    // 非忙碌状态重新挂载并点击
+    m.unmount();
+    const idle = mountMemory(ManagedResourceRow, {
+      row,
+      kind: "skills",
+      targets,
+      hiddenAgents: [],
+      toggling: "",
+      onToggleAgent: onToggle,
+      onRemove,
+    });
+    const idleChips = idle.findAll((n) => !!n.props["data-agent-id"]);
+    (idleChips.find((n) => n.props["data-agent-id"] === "codex")!.props.onClick as () => void)();
+    expect(onToggle).toHaveBeenCalledTimes(1);
+    expect((onToggle.mock.calls[0][0] as ProjectAiTarget).id).toBe("codex");
+    (idle.findAll((n) => !!n.props["data-remove-row"])[0].props.onClick as () => void)();
+    expect(onRemove).toHaveBeenCalledTimes(1);
+    idle.unmount();
+  });
+
+  it("MCP 行同样无徽标无导入按钮;无 mcpPath 且未部署的 Agent 不显示", async () => {
+    const row = mergeResourceRows(
+      "mcp",
+      [
+        {
+          id: "local:mcp:.zcode/config.json#ctx",
+          name: "ctx",
+          description: "",
+          groupIds: [],
+          supportedAgents: ["zcode"],
+          localSource: {
+            sourcePath: ".zcode/config.json",
+            sourceDirs: [".zcode/config.json"],
+            originAgent: "zcode",
+            name: "ctx",
+          },
+        },
+      ],
+      [],
+      [
+        {
+          kind: "mcp",
+          agentId: "zcode",
+          resourceId: "local:mcp:.zcode/config.json#ctx",
+          name: "ctx",
+          path: ".zcode/config.json",
+          fingerprint: "x",
+          status: "configured",
+        },
+      ],
+    )[0];
+    const html = await renderToString(
+      createSSRApp(() =>
+        h(ManagedResourceRowSsr, {
+          row,
+          kind: "mcp",
+          targets: [...targets, { id: "dsh", name: "DSH", skillPath: ".dsh", mcpPath: "" }],
+          hiddenAgents: [],
+          toggling: "",
+        }),
+      ),
+    );
+    expect(html).not.toContain("本地直管");
+    expect(html).not.toContain(">导入<");
+    expect(html).not.toContain('data-agent-id="dsh"');
+    expect(html).toContain('data-agent-id="zcode"');
   });
 });
