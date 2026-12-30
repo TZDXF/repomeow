@@ -20,6 +20,10 @@ pub(crate) fn is_short_transaction_only_path(command_path: &str) -> bool {
             | "wiki regenerate-page"
             | "report generate"
             | "report schedule-run"
+            // history-create / history-update --notify 落库后即提交短事务并释放连接锁，
+            // 随后可能发数秒 HTTP webhook:绝不持有 cli-write.lock 跨 HTTP 等待。
+            | "report history-create"
+            | "report history-update"
             | "chat send"
             | "resource skill import"
     )
@@ -41,6 +45,12 @@ pub(super) fn lock_mode_for_command(command: &Commands) -> LockMode {
         super::Commands::Wiki(super::WikiCommands::RegeneratePage { .. }) => "wiki regenerate-page",
         super::Commands::Report(super::ReportCommands::Generate { .. }) => "report generate",
         super::Commands::Report(super::ReportCommands::ScheduleRun { .. }) => "report schedule-run",
+        super::Commands::Report(super::ReportCommands::HistoryCreate { .. }) => {
+            "report history-create"
+        }
+        super::Commands::Report(super::ReportCommands::HistoryUpdate { .. }) => {
+            "report history-update"
+        }
         super::Commands::Resource(super::resource_tool::ResourceCommands::Skill(
             super::resource_tool::SkillCommands::Import { .. },
         )) => "resource skill import",
@@ -62,6 +72,8 @@ mod tests {
             "wiki regenerate-page",
             "report generate",
             "report schedule-run",
+            "report history-create",
+            "report history-update",
             "chat send",
             "resource skill import",
         ] {
@@ -109,6 +121,17 @@ mod tests {
                 "daily",
             ],
             &["report", "schedule-run", "--id", "s1"],
+            &[
+                "report",
+                "history-create",
+                "-p",
+                "/tmp/p",
+                "--period-type",
+                "daily",
+                "--content",
+                "body",
+            ],
+            &["report", "history-update", "--id", "1", "--content", "body"],
             &["chat", "send", "-p", "/tmp/p", "--message", "hi"],
         ] {
             let command = cli(args);
