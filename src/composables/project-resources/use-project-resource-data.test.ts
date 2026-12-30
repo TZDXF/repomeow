@@ -9,8 +9,6 @@ import type { ProjectAiAssets, ProjectSkill } from "@/types";
 import {
   buildListedResources,
   buildUnmanagedItems,
-  localImportTargetOf,
-  resourceSelectable,
   unmanagedOwnerSource,
   unmanagedOwners,
   visibleResourceAgents,
@@ -174,22 +172,11 @@ describe("非托管归属", () => {
   });
 });
 
-describe("resourceSelectable / visibleResourceAgents", () => {
+describe("visibleResourceAgents", () => {
   const targets = [
     target({ id: "claude", mcpPath: ".mcp.json" }),
     target({ id: "codex", mcpPath: "" }),
   ];
-
-  it("受支持或已部署(允许解除配置)的 Agent 可切换", () => {
-    const resource = choice({ id: "a", supportedAgents: ["claude"] });
-    expect(resourceSelectable(resource, targets[0], [])).toBe(true);
-    expect(resourceSelectable(resource, targets[1], [])).toBe(false);
-    // 不支持但已部署:允许解除
-    expect(
-      resourceSelectable(resource, targets[1], [deployment({ resourceId: "a", agentId: "codex" })]),
-    ).toBe(true);
-  });
-
   it("隐藏 Agent 即使已部署也不展示;mcp 保留未隐藏但已部署的不支持目标", () => {
     const records = [deployment({ resourceId: "a", agentId: "codex" })];
     expect(visibleResourceAgents(targets, "skills", [], ["claude"]).map((a) => a.id)).toEqual([
@@ -198,46 +185,11 @@ describe("resourceSelectable / visibleResourceAgents", () => {
     expect(visibleResourceAgents(targets, "skills", records, ["codex"]).map((a) => a.id)).toEqual([
       "claude",
     ]);
-    // mcp:codex 无 mcpPath 且无部署记录 → 不可见
     expect(visibleResourceAgents(targets, "mcp", [], []).map((a) => a.id)).toEqual(["claude"]);
     expect(visibleResourceAgents(targets, "mcp", records, []).map((a) => a.id)).toEqual([
       "claude",
       "codex",
     ]);
-  });
-});
-
-describe("localImportTargetOf", () => {
-  it("非 local 资源返回 null", () => {
-    expect(localImportTargetOf(choice({ id: "lib:foo" }), [], "skills")).toBeNull();
-  });
-
-  it("skills:从 local id 解析主来源目录", () => {
-    expect(
-      localImportTargetOf(choice({ id: "local:skills:.claude/skills/foo" }), [], "skills"),
-    ).toEqual({ source: ".claude/skills/foo" });
-    expect(localImportTargetOf(choice({ id: "local:skills:" }), [], "skills")).toBeNull();
-  });
-
-  it("mcp:优先部署记录,无记录时从 id 的 path#name 解析", () => {
-    const resource = choice({ id: "local:mcp:.mcp.json#s1" });
-    expect(
-      localImportTargetOf(
-        resource,
-        [
-          deployment({
-            resourceId: resource.id,
-            agentId: "claude",
-            kind: "mcp",
-            path: ".mcp.json",
-            name: "s1",
-          }),
-        ],
-        "mcp",
-      ),
-    ).toEqual({ source: ".mcp.json", name: "s1" });
-    expect(localImportTargetOf(resource, [], "mcp")).toEqual({ source: ".mcp.json", name: "s1" });
-    expect(localImportTargetOf(choice({ id: "local:mcp:.mcp.json" }), [], "mcp")).toBeNull();
   });
 });
 

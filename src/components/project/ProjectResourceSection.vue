@@ -14,22 +14,15 @@ import {
 } from "@/components/ui/dialog";
 import { useSettingsStore } from "@/stores/settings";
 import { onCliDataChanged } from "@/lib/cli-sync";
-import {
-  type ProjectAiTarget,
-  type ProjectResourceKind,
-  type ResourceChoice,
-} from "@/lib/project-ai-resources";
+import { type ProjectAiTarget, type ProjectResourceKind } from "@/lib/project-ai-resources";
+import { previewTargetOf, type UnifiedResourceRow } from "@/lib/project-ai-rows";
 import { joinPath } from "@/lib/path";
 import { sortResourceAgents } from "@/lib/resource-agents";
 import type { ProjectAiAssets } from "@/types";
-import {
-  useProjectResourceData,
-  type UnmanagedItem,
-} from "@/composables/project-resources/use-project-resource-data";
+import { useProjectResourceData } from "@/composables/project-resources/use-project-resource-data";
 import { useResourceActions } from "@/composables/project-resources/use-resource-actions";
 import { useResourceRepair } from "@/composables/project-resources/use-resource-repair";
 import ManagedResourceRow from "./resource-section/ManagedResourceRow.vue";
-import UnmanagedResourceRow from "./resource-section/UnmanagedResourceRow.vue";
 import RepairDialog from "./resource-section/RepairDialog.vue";
 import ProjectResourceAddDialog from "./ProjectResourceAddDialog.vue";
 
@@ -47,39 +40,15 @@ const props = defineProps<{
   router = useRouter(),
   settings = useSettingsStore(),
   // ── 数据层 / 动作层 / 修复层(实现见 composables/project-resources/*) ──
-  {
-    data,
-    loading,
-    error,
-    activeFilter,
-    listed,
-    unmanaged,
-    filters,
-    filtered,
-    filteredUnmanaged,
-    groupCount,
-    records,
-  } = useProjectResourceData({
-    projectPath: () => props.projectPath,
-    kind: () => props.kind,
-    revision: () => props.revision,
-    targets: () => props.targets,
-    assets: () => props.assets,
-  }),
-  {
-    removeTargets,
-    removing,
-    unmanagedRemoveTarget,
-    removingUnmanaged,
-    importing,
-    toggling,
-    toggleAgent,
-    configureUnmanaged,
-    importLocal,
-    importUnmanaged,
-    confirmRemove,
-    confirmRemoveUnmanaged,
-  } = useResourceActions({
+  { data, loading, error, activeFilter, rows, filteredRows, filters, groupCount, records } =
+    useProjectResourceData({
+      projectPath: () => props.projectPath,
+      kind: () => props.kind,
+      revision: () => props.revision,
+      targets: () => props.targets,
+      assets: () => props.assets,
+    }),
+  { removeTargets, removing, toggling, toggleAgent, confirmRemove } = useResourceActions({
     projectPath: () => props.projectPath,
     kind: () => props.kind,
     targets: () => props.targets,
@@ -93,7 +62,7 @@ const props = defineProps<{
       kind: () => props.kind,
       targets: () => props.targets,
       data,
-      records: visibleRecords,
+      records: recordsForRepairKey,
       changed,
     }),
   addOpen = ref(false),
@@ -105,13 +74,31 @@ watch(
   },
 );
 
-function visibleRecords(resourceId: string) {
-  return records(resourceId).filter(
+function visibleRecordsForRow(row: UnifiedResourceRow) {
+  return row.records.filter((record) => !settings.hiddenResourceAgents.includes(record.agentId));
+}
+
+/** 修复面板按合并行 key 收集全部异常部署;applyUpdate 内部再按记录所属 resourceId 定位来源。 */
+function recordsForRepairKey(keyOrId: string) {
+  const row = rows.value.find((r) => r.key === keyOrId);
+  if (row) {
+    return visibleRecordsForRow(row);
+  }
+  return records(keyOrId).filter(
     (record) => !settings.hiddenResourceAgents.includes(record.agentId),
   );
 }
 
-/** 变更后不自行刷新:通知父组件先重扫 assets,再由 revision 驱动本区静默刷新,避免托管/非托管数据错位导致的闪烁。 */
+function openRepair(row: UnifiedResourceRow) {
+  repairResource.value = {
+    ...row.primary,
+    id: row.key,
+    name: row.name,
+    description: row.description,
+  };
+}
+
+/** 变更后不自行刷新:通知父组件先重扫 assets,再由 revision 驱动本区静默刷新,避免数据错位导致的闪烁。 */
 function changed() {
   emit("changed");
 }
@@ -130,47 +117,28 @@ function absoluteSkillDir(dir: string): string {
   }
   return joinPath(props.projectPath, dir);
 }
-function preview(resource: ResourceChoice) {
-  // skills 统一走技能预览页(库技能按 id,本地来源按目录);MCP 保持抽屉只读预览
-  if (props.kind === "skills") {
-    if (resource.id.startsWith("local:")) {
-      // 同名多副本时以主来源(id 内嵌的认领目录)为准,而非首个部署记录。
-      const dir =
-        resource.localSource?.storedSkillDir ||
-        resource.id.slice("local:skills:".length) ||
-        records(resource.id)[0]?.path;
-      if (dir) {
-        void router.push({
-          name: "resource-skill",
-          params: { id: "local" },
-          query: { dir: absoluteSkillDir(dir), from: props.from },
-        });
-      }
-      return;
-    }
+function previewRow(row: UnifiedResourceRow) {
+  const target = previewTargetOf(row);
+  if (!target) {
+    return;
+  }
+  if (target.type === "localSkill") {
     void router.push({
       name: "resource-skill",
-      params: { id: resource.id },
+      params: { id: "local" },
+      query: { dir: absoluteSkillDir(target.dir), from: props.from },
+    });
+    return;
+  }
+  if (target.type === "library") {
+    void router.push({
+      name: "resource-skill",
+      params: { id: target.id },
       query: { from: props.from },
     });
     return;
   }
-  const record = records(resource.id)[0];
-  if (record) {
-    emit("preview", record.path);
-  }
-}
-/** 非托管项:skills 以本地目录模式打开技能预览页,MCP 保持抽屉只读预览 */
-function previewUnmanaged(item: UnmanagedItem) {
-  if (props.kind === "skills") {
-    void router.push({
-      name: "resource-skill",
-      params: { id: "local" },
-      query: { dir: absoluteSkillDir(item.source), from: props.from },
-    });
-    return;
-  }
-  emit("preview", item.path);
+  emit("preview", target.path);
 }
 </script>
 
@@ -180,7 +148,7 @@ function previewUnmanaged(item: UnmanagedItem) {
       <h3 class="mr-auto flex items-center gap-2 text-sm font-medium">
         <Package v-if="kind === 'skills'" class="size-4" /><Plug v-else class="size-4" />{{
           kind === "skills" ? "Skills" : "MCP"
-        }}<span class="text-xs text-muted-foreground">{{ listed.length + unmanaged.length }}</span
+        }}<span class="text-xs text-muted-foreground">{{ rows.length }}</span
         ><LoaderCircle v-if="loading" class="size-3 animate-spin" />
       </h3>
       <Button variant="outline" size="sm" class="h-7 px-2 text-xs" @click="addOpen = true"
@@ -199,7 +167,7 @@ function previewUnmanaged(item: UnmanagedItem) {
         @click="activeFilter = ''"
       >
         {{ t("projectAi.filterAll") }}
-        <span class="text-muted-foreground">({{ listed.length + unmanaged.length }})</span>
+        <span class="text-muted-foreground">({{ rows.length }})</span>
       </button>
       <button
         v-for="group in filters"
@@ -219,12 +187,12 @@ function previewUnmanaged(item: UnmanagedItem) {
         variant="outline"
         size="sm"
         class="ml-auto h-7 px-2 text-xs text-destructive hover:text-destructive"
-        :class="{ invisible: !activeFilter || !filtered.length }"
-        :disabled="!activeFilter || !filtered.length"
-        :tabindex="activeFilter && filtered.length ? 0 : -1"
-        @click="removeTargets = [...filtered]"
+        :class="{ invisible: !activeFilter || !filteredRows.length }"
+        :disabled="!activeFilter || !filteredRows.length"
+        :tabindex="activeFilter && filteredRows.length ? 0 : -1"
+        @click="removeTargets = [...filteredRows]"
         ><Trash2 class="size-3.5" />{{
-          t("projectAi.removeSelected", { count: filtered.length })
+          t("projectAi.removeSelected", { count: filteredRows.length })
         }}</Button
       >
     </div>
@@ -233,51 +201,32 @@ function previewUnmanaged(item: UnmanagedItem) {
       {{ t(`errors.${data.sourceError}`) }} · {{ t("projectAi.sourceUnavailableHint") }}
     </p>
     <p
-      v-if="!loading && !error && !listed.length && !unmanaged.length"
+      v-if="!loading && !error && !rows.length"
       class="rounded-md border border-dashed p-5 text-center text-xs text-muted-foreground"
     >
       {{ t("projectAi.projectEmpty") }}
     </p>
     <p
-      v-else-if="activeFilter && !filtered.length && !filteredUnmanaged.length"
+      v-else-if="activeFilter && !filteredRows.length"
       class="rounded-md border border-dashed p-5 text-center text-xs text-muted-foreground"
     >
       {{ t("projectAi.noResults") }}
     </p>
-    <template v-if="filtered.length || filteredUnmanaged.length">
-      <div class="divide-y rounded-md border">
-        <ManagedResourceRow
-          v-for="resource in filtered"
-          :key="resource.id"
-          :resource="resource"
-          :kind="kind"
-          :targets="orderedTargets"
-          :records="visibleRecords(resource.id)"
-          :hidden-agents="settings.hiddenResourceAgents"
-          :importing="importing"
-          :toggling="toggling"
-          @preview="preview(resource)"
-          @toggle-agent="(agent) => toggleAgent(resource, agent)"
-          @repair="repairResource = resource"
-          @import-local="importLocal(resource)"
-          @remove="removeTargets = [resource]"
-        />
-        <UnmanagedResourceRow
-          v-for="item in filteredUnmanaged"
-          :key="item.key"
-          :item="item"
-          :kind="kind"
-          :targets="orderedTargets"
-          :hidden-agents="settings.hiddenResourceAgents"
-          :toggling="toggling"
-          :importing="importing"
-          @preview="previewUnmanaged(item)"
-          @configure="(agent) => configureUnmanaged(item, agent)"
-          @import="importUnmanaged(item)"
-          @remove="unmanagedRemoveTarget = item"
-        />
-      </div>
-    </template>
+    <div v-if="filteredRows.length" class="divide-y rounded-md border">
+      <ManagedResourceRow
+        v-for="row in filteredRows"
+        :key="row.key"
+        :row="row"
+        :kind="kind"
+        :targets="orderedTargets"
+        :hidden-agents="settings.hiddenResourceAgents"
+        :toggling="toggling"
+        @preview="previewRow(row)"
+        @toggle-agent="(agent) => toggleAgent(row, agent)"
+        @repair="openRepair(row)"
+        @remove="removeTargets = [row]"
+      />
+    </div>
     <ProjectResourceAddDialog
       v-model:open="addOpen"
       :project-path="projectPath"
@@ -302,9 +251,9 @@ function previewUnmanaged(item: UnmanagedItem) {
           <DialogDescription>{{
             removeTargets.length > 1
               ? t("projectAi.removeSelectedHint", { count: removeTargets.length })
-              : removeTargets[0]?.localSource || removeTargets[0]?.id.startsWith("local:")
-                ? t("projectAi.removeLocalHint", { name: removeTargets[0]?.name })
-                : t("projectAi.removeHint", { name: removeTargets[0]?.name })
+              : removeTargets[0]?.resources.length
+                ? t("projectAi.removeHint", { name: removeTargets[0]?.name })
+                : t("projectAi.unmanagedRemoveHint", { name: removeTargets[0]?.name })
           }}</DialogDescription>
         </DialogHeader>
         <DialogFooter>
@@ -313,39 +262,6 @@ function previewUnmanaged(item: UnmanagedItem) {
           }}</Button>
           <Button variant="destructive" :disabled="removing" @click="confirmRemove"
             ><LoaderCircle v-if="removing" class="size-4 animate-spin" />{{
-              t("projectAi.remove")
-            }}</Button
-          >
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-    <Dialog
-      :open="!!unmanagedRemoveTarget"
-      @update:open="
-        (value) => {
-          if (!removingUnmanaged && !value) unmanagedRemoveTarget = null;
-        }
-      "
-    >
-      <DialogContent class="sm:max-w-md">
-        <DialogHeader>
-          <DialogTitle>{{ t("projectAi.removeTitle") }}</DialogTitle>
-          <DialogDescription>{{
-            t("projectAi.unmanagedRemoveHint", { name: unmanagedRemoveTarget?.name })
-          }}</DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <Button
-            variant="ghost"
-            :disabled="removingUnmanaged"
-            @click="unmanagedRemoveTarget = null"
-            >{{ t("common.cancel") }}</Button
-          >
-          <Button
-            variant="destructive"
-            :disabled="removingUnmanaged"
-            @click="confirmRemoveUnmanaged"
-            ><LoaderCircle v-if="removingUnmanaged" class="size-4 animate-spin" />{{
               t("projectAi.remove")
             }}</Button
           >

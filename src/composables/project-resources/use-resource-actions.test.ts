@@ -4,16 +4,18 @@ import type {
   ProjectAiTarget,
   ProjectResourceSnapshot,
   ResourceChoice,
+  ResourceDeployment,
+  UnmanagedItem,
 } from "@/lib/project-ai-resources";
+import { mergeResourceRows } from "@/lib/project-ai-rows";
 import { useResourceActions } from "./use-resource-actions";
-import type { UnmanagedItem } from "./use-project-resource-data";
 
 const mocks = vi.hoisted(() => ({
   assign: vi.fn(),
   assignLocal: vi.fn(),
-  claimLocal: vi.fn(),
-  importResource: vi.fn(),
   remove: vi.fn(),
+  deleteUnmanaged: vi.fn(),
+  importResource: vi.fn(),
   load: vi.fn(),
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
@@ -22,9 +24,9 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/lib/project-ai-resources", () => ({
   assignProjectResource: mocks.assign,
   assignLocalProjectResource: mocks.assignLocal,
-  claimLocalProjectResource: mocks.claimLocal,
-  importProjectResource: mocks.importResource,
   removeProjectResource: mocks.remove,
+  deleteUnmanagedProjectResource: mocks.deleteUnmanaged,
+  importProjectResource: mocks.importResource,
   loadProjectResources: mocks.load,
 }));
 vi.mock("vue-sonner", () => ({
@@ -43,14 +45,115 @@ const targets: ProjectAiTarget[] = [
   { id: "zcode", name: "ZCode", skillPath: ".zcode/skills", mcpPath: ".zcode/config.json" },
 ];
 
-function setup(kind: "skills" | "mcp" = "skills", resources: ResourceChoice[] = []) {
+function lib(id: string, name: string): ResourceChoice {
+  return { id, name, description: "", groupIds: [], supportedAgents: ["claude", "codex", "zcode"] };
+}
+
+function localRes(source: string, name: string, kind: "skills" | "mcp" = "skills"): ResourceChoice {
+  return {
+    id: kind === "skills" ? `local:skills:${source}` : `local:mcp:${source}#${name}`,
+    name,
+    description: "",
+    groupIds: [],
+    supportedAgents: ["claude", "codex", "zcode"],
+    localSource: {
+      sourcePath: source,
+      sourceDirs: [source],
+      originAgent: "zcode",
+      name,
+    },
+  };
+}
+
+function rec(
+  resourceId: string,
+  agentId: string,
+  kind: "skills" | "mcp" = "skills",
+): ResourceDeployment {
+  return {
+    kind,
+    agentId,
+    resourceId,
+    name: resourceId,
+    path: kind === "skills" ? `.claude/skills/${agentId}` : ".mcp.json",
+    fingerprint: "fp",
+    status: "configured",
+  };
+}
+
+function setup(
+  kind: "skills" | "mcp" = "skills",
+  resources: ResourceChoice[] = [],
+  deployments: ResourceDeployment[] = [],
+  unmanaged: UnmanagedItem[] = [],
+) {
   const data = ref<ProjectResourceSnapshot | null>({
     revision: "rev-1",
     groups: [],
     resources,
-    deployments: [],
-    shortlist: [],
+    deployments,
+    shortlist: resources.filter((r) => !r.localSource).map((r) => r.id),
     sourceError: null,
+  });
+  let rev = 1;
+  // 每次写模拟后端 revision 递增,验证多步写之间重取新 revision
+  const bump = () => {
+    rev++;
+    if (data.value) {
+      data.value = { ...data.value, revision: `rev-${rev}` };
+    }
+  };
+  mocks.load.mockImplementation(async () => {
+    if (data.value) {
+      data.value = { ...data.value, revision: `rev-${rev}` };
+    }
+    return data.value;
+  });
+  mocks.assign.mockImplementation(
+    async ({ resourceId, agentIds }: { resourceId: string; agentIds: string[] }) => {
+      if (data.value) {
+        data.value = {
+          ...data.value,
+          deployments: [
+            ...data.value.deployments.filter((d) => d.resourceId !== resourceId),
+            ...agentIds.map((agentId) => rec(resourceId, agentId, kind)),
+          ],
+        };
+      }
+      bump();
+      return { applied: 1, failures: [] };
+    },
+  );
+  mocks.assignLocal.mockImplementation(
+    async ({ source, agentIds }: { source: string; agentIds: string[] }) => {
+      const local = data.value?.resources.find((r) => r.localSource?.sourcePath === source);
+      const resourceId = local?.id ?? `local:skills:${source}`;
+      if (data.value) {
+        data.value = {
+          ...data.value,
+          deployments: [
+            ...data.value.deployments.filter((d) => d.resourceId !== resourceId),
+            ...agentIds.map((agentId) => rec(resourceId, agentId, kind)),
+          ],
+        };
+      }
+      bump();
+      return { applied: 1, failures: [] };
+    },
+  );
+  mocks.remove.mockImplementation(async ({ resourceId }) => {
+    if (data.value) {
+      data.value = {
+        ...data.value,
+        shortlist: data.value.shortlist.filter((id) => id !== resourceId),
+        deployments: data.value.deployments.filter((d) => d.resourceId !== resourceId),
+      };
+    }
+    bump();
+    return { applied: 1, failures: [] };
+  });
+  mocks.deleteUnmanaged.mockImplementation(async () => {
+    bump();
   });
   const changed = vi.fn();
   const actions = useResourceActions({
@@ -61,247 +164,212 @@ function setup(kind: "skills" | "mcp" = "skills", resources: ResourceChoice[] = 
     records: (id) => (data.value?.deployments ?? []).filter((d) => d.resourceId === id),
     changed,
   });
-  return { data, changed, actions };
+  const row = mergeResourceRows(kind, resources, unmanaged, deployments)[0];
+  return { data, changed, actions, row };
 }
 
-describe("useResourceActions 本地资源直接管理(无需导入资源库)", () => {
+describe("useResourceActions 统一行 Agent 切换路由", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.assignLocal.mockResolvedValue({ applied: 1, failures: [] });
-    mocks.assign.mockResolvedValue({ applied: 1, failures: [] });
-    mocks.importResource.mockResolvedValue({ resourceId: "lib-1", existed: false });
   });
 
-  it("取消唯一来源后保留项目副本，显式移除才调用 remove", async () => {
-    const { actions, data } = setup();
-    const source = ".zcode/skills/demo";
-    await actions.configureUnmanaged(
-      {
-        name: "demo",
-        key: "skill:demo",
-        source,
-        sources: [source],
-        description: "",
-        path: `${source}/SKILL.md`,
-      },
-      targets[2],
+  it("同名合并行:claude 走库、codex 走本地来源都点亮;点击未部署 zcode 优先走库接口并触发刷新", async () => {
+    const L = lib("L", "demo"),
+      S = localRes(".zcode/skills/demo", "demo");
+    const { actions, row, changed } = setup(
+      "skills",
+      [L, S],
+      [rec(L.id, "claude"), rec(S.id, "codex")],
     );
-    expect(mocks.assignLocal).toHaveBeenCalledWith(
-      expect.objectContaining({ source, agentIds: [] }),
-    );
-    mocks.load.mockResolvedValueOnce(data.value);
-    mocks.remove.mockResolvedValueOnce({ applied: 0, failures: [] });
-    actions.removeTargets.value = [
-      {
-        id: `local:skills:${source}`,
-        name: "demo",
-        description: "",
-        supportedAgents: [],
-        groupIds: [],
-      },
-    ];
-    await actions.confirmRemove();
-    expect(mocks.remove).toHaveBeenCalledTimes(1);
-    expect(mocks.assignLocal).toHaveBeenCalledTimes(1);
-  });
-
-  it("未入库 Skill 点击未部署 Agent:一次调用直接管理接口,不认领库/导入、不重取 revision", async () => {
-    const { actions, changed } = setup("skills");
-    const item: UnmanagedItem = {
-      key: "skill:demo",
-      name: "demo",
-      description: "",
-      path: ".zcode/skills/demo/SKILL.md",
-      source: ".zcode/skills/demo",
-      sources: [".zcode/skills/demo"],
-    };
-    await actions.configureUnmanaged(item, targets[1]); // codex
-
-    expect(mocks.assignLocal).toHaveBeenCalledTimes(1);
-    expect(mocks.assignLocal).toHaveBeenCalledWith({
+    await actions.toggleAgent(row, targets[2]); // zcode 未部署 → 优先库资源
+    expect(mocks.assign).toHaveBeenCalledTimes(1);
+    expect(mocks.assign).toHaveBeenCalledWith({
       path: "/tmp/project",
       kind: "skills",
-      source: ".zcode/skills/demo",
-      name: undefined,
-      agentIds: ["zcode", "codex"],
-      expectedRevision: "rev-1",
+      resourceId: "L",
+      agentIds: ["claude", "zcode"],
+      expectedRevision: expect.stringMatching(/^rev-/),
     });
+    expect(mocks.assignLocal).not.toHaveBeenCalled();
     expect(mocks.importResource).not.toHaveBeenCalled();
-    expect(mocks.claimLocal).not.toHaveBeenCalled();
-    expect(mocks.assign).not.toHaveBeenCalled();
-    expect(mocks.load).not.toHaveBeenCalled();
-    expect(mocks.toastSuccess).toHaveBeenCalled();
-    expect(mocks.toastError).not.toHaveBeenCalled();
     expect(changed).toHaveBeenCalledTimes(1);
     expect(actions.toggling.value).toBe("");
+    expect(mocks.toastSuccess).toHaveBeenCalled();
   });
 
-  it("未入库 MCP 直接分配到另一 Agent:携带服务器名且不写资源库;并发忙碌期防重入", async () => {
-    let release!: (value: { applied: number; failures: unknown[] }) => void;
+  it("点击已部署 Agent(仅库来源)→ 走库接口解除该 Agent,其他 Agent 与本地来源不动", async () => {
+    const L = lib("L", "demo"),
+      S = localRes(".zcode/skills/demo", "demo");
+    const { actions, row } = setup(
+      "skills",
+      [L, S],
+      [rec(L.id, "claude"), rec(L.id, "codex"), rec(S.id, "zcode")],
+    );
+    await actions.toggleAgent(row, targets[0]); // claude
+    expect(mocks.assign).toHaveBeenCalledWith(
+      expect.objectContaining({ resourceId: "L", agentIds: ["codex"] }),
+    );
+    expect(mocks.assignLocal).not.toHaveBeenCalled();
+  });
+
+  it("点击已部署 Agent(仅本地来源)→ 走本地来源部署接口,不走库接口", async () => {
+    const S = localRes(".zcode/skills/demo", "demo"),
+      { actions, row } = setup("skills", [S], [rec(S.id, "zcode"), rec(S.id, "codex")]);
+    await actions.toggleAgent(row, targets[1]); // codex
+    expect(mocks.assignLocal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: ".zcode/skills/demo",
+        agentIds: ["zcode"],
+        expectedRevision: expect.stringMatching(/^rev-/),
+      }),
+    );
+    expect(mocks.assign).not.toHaveBeenCalled();
+  });
+
+  it("同一 Agent 下同时存在库与本地来源部署 → 点击一次按序清理两者且步间重取最新 revision", async () => {
+    const L = lib("L", "demo"),
+      S = localRes(".zcode/skills/demo", "demo");
+    const { actions, row, changed, data } = setup(
+      "skills",
+      [L, S],
+      [rec(L.id, "claude"), rec(S.id, "claude"), rec(S.id, "zcode")],
+    );
+    await actions.toggleAgent(row, targets[0]); // claude
+    expect(mocks.assign).toHaveBeenCalledTimes(1);
+    expect(mocks.assign).toHaveBeenCalledWith(
+      expect.objectContaining({ resourceId: "L", agentIds: [] }),
+    );
+    expect(mocks.assignLocal).toHaveBeenCalledTimes(1);
+    expect(mocks.assignLocal).toHaveBeenCalledWith(
+      expect.objectContaining({ source: ".zcode/skills/demo", agentIds: ["zcode"] }),
+    );
+    // 第一步写后 revision 递增,第二步必须使用新 revision(非初始 rev-1)
+    const localRevision = mocks.assignLocal.mock.calls[0][0].expectedRevision;
+    expect(localRevision).not.toBe("rev-1");
+    // 写完后 claude 被移除而 zcode 仍保留在本地来源上
+    expect(data.value?.deployments.some((d) => d.agentId === "claude")).toBe(false);
+    expect(data.value?.deployments.some((d) => d.agentId === "zcode")).toBe(true);
+    expect(changed).toHaveBeenCalledTimes(1);
+  });
+
+  it("MCP 跨 harness 隔离:开启新 Agent 只调用一次对应来源接口,不重写其它来源在其它 Agent 的部署", async () => {
+    const ML: ResourceChoice = {
+        ...lib("ML", "ctx"),
+        supportedAgents: ["claude", "codex", "zcode"],
+      },
+      MS = localRes(".zcode/config.json", "ctx", "mcp");
+    const { actions, row } = setup(
+      "mcp",
+      [ML, MS],
+      [rec(ML.id, "claude", "mcp"), rec(MS.id, "zcode", "mcp")],
+    );
+    await actions.toggleAgent(row, targets[1]); // codex
+    expect(mocks.assign).toHaveBeenCalledTimes(1);
+    expect(mocks.assign).toHaveBeenCalledWith(
+      expect.objectContaining({ resourceId: "ML", agentIds: ["claude", "codex"] }),
+    );
+    expect(mocks.assignLocal).not.toHaveBeenCalled();
+    // zcode 的本地来源部署记录未被清除或改写
+    expect(mocks.load).toHaveBeenCalledWith("/tmp/project", "mcp");
+  });
+
+  it("纯未托管行点击新 Agent 走本地来源接口;忙碌期间防重入", async () => {
+    let release!: (v: { applied: number; failures: unknown[] }) => void;
     mocks.assignLocal.mockImplementationOnce(
       () =>
         new Promise((resolve) => {
           release = resolve;
         }),
     );
-    const { actions, changed } = setup("mcp");
     const item: UnmanagedItem = {
-      key: "mcp:.zcode/config.json:ctx",
-      name: "ctx",
+      key: "skill:demo",
+      name: "demo",
       description: "",
-      path: ".zcode/config.json",
-      source: ".zcode/config.json",
-      sources: [".zcode/config.json"],
+      path: ".zcode/skills/demo/SKILL.md",
+      source: ".zcode/skills/demo",
+      sources: [".zcode/skills/demo"],
     };
-    const first = actions.configureUnmanaged(item, targets[1]);
-    expect(actions.toggling.value).toBe(`${item.key}:codex`);
-    await actions.configureUnmanaged(item, targets[0]); // 防重入直接忽略
+    const { actions, row } = setup("skills", [], [], [item]);
+    const first = actions.toggleAgent(row, targets[0]); // claude
+    expect(actions.toggling.value).toBe(`${row.key}:claude`);
+    await actions.toggleAgent(row, targets[1]);
     expect(mocks.assignLocal).toHaveBeenCalledTimes(1);
     release({ applied: 1, failures: [] });
     await first;
-
     expect(mocks.assignLocal.mock.calls[0][0]).toMatchObject({
-      source: ".zcode/config.json",
-      name: "ctx",
-      agentIds: ["zcode", "codex"],
+      source: ".zcode/skills/demo",
+      agentIds: ["zcode", "claude"],
     });
-    expect(mocks.importResource).not.toHaveBeenCalled();
-    expect(mocks.claimLocal).not.toHaveBeenCalled();
-    expect(changed).toHaveBeenCalled();
   });
 
-  it("已直接管理的 local 资源 toggleAgent 走直接管理接口并支持解除,不走库接口", async () => {
-    const resource: ResourceChoice = {
-      id: "local:skills:.zcode/skills/demo",
-      name: "demo",
-      description: "",
-      groupIds: [],
-      supportedAgents: ["claude", "codex", "zcode"],
-      sourceDirs: [".zcode/skills/demo"],
-      localSource: {
-        sourcePath: ".zcode/skills/demo",
-        sourceDirs: [".zcode/skills/demo"],
-        originAgent: "zcode",
-        name: "demo",
-      },
-    };
-    const { actions, data, changed } = setup("skills", [resource]);
-    data.value!.deployments = [
-      {
-        kind: "skills",
-        agentId: "zcode",
-        resourceId: resource.id,
-        name: "demo",
-        path: ".zcode/skills/demo",
-        fingerprint: "abc",
-        status: "configured",
-      },
-    ];
-    await actions.toggleAgent(resource, targets[0]); // claude 新增部署
-    expect(mocks.assignLocal).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        source: ".zcode/skills/demo",
-        agentIds: ["zcode", "claude"],
-      }),
-    );
-    data.value!.deployments.push({
-      kind: "skills",
-      agentId: "claude",
-      resourceId: resource.id,
-      name: "demo",
-      path: ".claude/skills/demo",
-      fingerprint: "abc",
-      status: "configured",
-    });
-    await actions.toggleAgent(resource, targets[2]); // zcode 来源 Agent 也可解除托管记录
-    expect(mocks.assignLocal).toHaveBeenLastCalledWith(
-      expect.objectContaining({ agentIds: ["claude"] }),
-    );
-    expect(mocks.assign).not.toHaveBeenCalled();
-    expect(mocks.importResource).not.toHaveBeenCalled();
-    expect(changed).toHaveBeenCalledTimes(2);
-  });
-
-  it("直接管理返回冲突 failures 时给出错误详情与提示,且不误报成功", async () => {
-    mocks.assignLocal.mockResolvedValueOnce({
+  it("部分失败给出 Agent 级错误详情、不误报成功,并仍触发 changed 对齐真实图标状态", async () => {
+    mocks.assign.mockResolvedValueOnce({
       applied: 0,
-      failures: [
-        {
-          agentId: "codex",
-          code: "project_ai_conflict",
-          message: "unmanaged or locally modified: .agents/skills/demo",
-        },
-      ],
+      failures: [{ agentId: "codex", code: "project_ai_conflict", message: "conflict detail" }],
     });
-    const { actions } = setup("skills");
-    const item: UnmanagedItem = {
-      key: "skill:demo",
-      name: "demo",
-      description: "",
-      path: ".zcode/skills/demo/SKILL.md",
-      source: ".zcode/skills/demo",
-      sources: [".zcode/skills/demo"],
-    };
-    await actions.configureUnmanaged(item, targets[1]);
+    const { actions, row, changed } = setup("skills", [lib("L", "demo")], []);
+    await actions.toggleAgent(row, targets[1]);
     expect(mocks.toastError).toHaveBeenCalledTimes(1);
-    const [, opts] = mocks.toastError.mock.calls[0];
-    expect(opts?.description).toContain("unmanaged or locally modified");
+    expect(mocks.toastError.mock.calls[0][1]?.description).toContain("conflict detail");
     expect(mocks.toastSuccess).not.toHaveBeenCalled();
-    expect(mocks.importResource).not.toHaveBeenCalled();
-  });
-
-  it("直接管理接口抛错时展示错误并释放 busy 锁,不调用导入", async () => {
-    mocks.assignLocal.mockRejectedValueOnce(new Error("resource collision: .agents/skills/demo"));
-    const { actions, changed } = setup("skills");
-    const item: UnmanagedItem = {
-      key: "skill:demo",
-      name: "demo",
-      description: "",
-      path: ".zcode/skills/demo/SKILL.md",
-      source: ".zcode/skills/demo",
-      sources: [".zcode/skills/demo"],
-    };
-    await actions.configureUnmanaged(item, targets[1]);
-    expect(mocks.toastError).toHaveBeenCalledWith(expect.stringContaining("resource collision"));
+    expect(changed).toHaveBeenCalledTimes(1);
     expect(actions.toggling.value).toBe("");
-    expect(changed).not.toHaveBeenCalled();
-    expect(mocks.importResource).not.toHaveBeenCalled();
+  });
+});
+
+describe("useResourceActions 垃圾桶安全语义", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
   });
 
-  it("仅点击可选「导入」动作才调用导入资源库接口", async () => {
-    mocks.load.mockResolvedValue({ revision: "rev-2" });
-    const { actions } = setup("skills");
-    const item: UnmanagedItem = {
-      key: "skill:demo",
-      name: "demo",
-      description: "",
-      path: ".zcode/skills/demo/SKILL.md",
-      source: ".zcode/skills/demo",
-      sources: [".zcode/skills/demo"],
-    };
-    await actions.importUnmanaged(item);
-    expect(mocks.importResource).toHaveBeenCalledTimes(1);
-    expect(mocks.assignLocal).not.toHaveBeenCalled();
+  it("合并行(库 + 本地来源 + 多来源)垃圾桶只调用 removeProjectResource 解除项目关联,绝不删全局库或本地原始文件", async () => {
+    const L = lib("L", "demo"),
+      S1 = localRes(".claude/skills/demo", "demo"),
+      S2 = localRes(".zcode/skills/demo", "demo");
+    // S1 与 S2 不同名?同名 skill 目录不同 local id:这里 S1 source 目录名相同 name=demo
+    const { actions, row } = setup("skills", [L, S1, S2], [rec("L", "claude")]);
+    expect(row.resources.length).toBeGreaterThanOrEqual(2);
+    actions.removeTargets.value = [row];
+    await actions.confirmRemove();
 
-    // 已直接管理的本地来源上的可选「导入」按钮同样独立触发 importProjectResource
-    const localResource: ResourceChoice = {
-      id: "local:skills:.zcode/skills/demo",
-      name: "demo",
+    const removedIds = mocks.remove.mock.calls.map((c) => c[0].resourceId);
+    expect(new Set(removedIds)).toEqual(new Set(row.resources.map((r) => r.id)));
+    for (const call of mocks.remove.mock.calls) {
+      expect(call[0]).toMatchObject({ path: "/tmp/project", kind: "skills" });
+    }
+    expect(mocks.deleteUnmanaged).not.toHaveBeenCalled();
+    expect(mocks.importResource).not.toHaveBeenCalled();
+    expect(actions.removeTargets.value).toEqual([]);
+  });
+
+  it("纯库来源合并行垃圾桶也只移除项目关联,不触碰全局库删除接口", async () => {
+    const { actions, row } = setup(
+      "skills",
+      [lib("lib-only", "release-tagge")],
+      [rec("lib-only", "claude")],
+    );
+    actions.removeTargets.value = [row];
+    await actions.confirmRemove();
+    expect(mocks.remove).toHaveBeenCalledTimes(1);
+    expect(mocks.remove).toHaveBeenCalledWith(expect.objectContaining({ resourceId: "lib-only" }));
+    expect(mocks.deleteUnmanaged).not.toHaveBeenCalled();
+  });
+
+  it("纯未托管行垃圾桶才调用 deleteUnmanagedProjectResource 清理本地文件/MCP 单项", async () => {
+    const item: UnmanagedItem = {
+      key: "mcp:.mcp.json:ctx",
+      name: "ctx",
       description: "",
-      groupIds: [],
-      supportedAgents: ["codex"],
-      localSource: {
-        sourcePath: ".zcode/skills/demo",
-        sourceDirs: [".zcode/skills/demo"],
-        originAgent: "zcode",
-        name: "demo",
-      },
+      path: ".mcp.json",
+      source: ".mcp.json",
+      sources: [".mcp.json"],
     };
-    await actions.importLocal(localResource);
-    expect(mocks.importResource).toHaveBeenCalledTimes(2);
-    expect(mocks.importResource.mock.calls[1][0]).toMatchObject({
-      source: ".zcode/skills/demo",
-      expectedRevision: "rev-1",
-    });
+    const { actions, row } = setup("mcp", [], [], [item]);
+    actions.removeTargets.value = [row];
+    await actions.confirmRemove();
+    expect(mocks.remove).not.toHaveBeenCalled();
+    expect(mocks.deleteUnmanaged).toHaveBeenCalledWith(
+      expect.objectContaining({ source: ".mcp.json", name: "ctx", kind: "mcp" }),
+    );
   });
 });

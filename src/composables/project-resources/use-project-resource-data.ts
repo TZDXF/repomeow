@@ -3,29 +3,19 @@ import { useI18n } from "vue-i18n";
 import {
   loadProjectResources,
   mergeSkillsByName,
-  resourceTree,
   type ProjectAiTarget,
   type ProjectResourceKind,
   type ProjectResourceSnapshot,
   type ResourceChoice,
   type ResourceDeployment,
-  type ResourceTreeGroup,
+  type UnmanagedItem,
 } from "@/lib/project-ai-resources";
+import { mergeResourceRows, type UnifiedResourceRow } from "@/lib/project-ai-rows";
 import { joinPath } from "@/lib/path";
 import type { ProjectAiAssets } from "@/types";
 
-export interface UnmanagedItem {
-  key: string;
-  name: string;
-  /** 技能描述(仅 skills 有;mcp 为空串)。 */
-  description: string;
-  /** 预览路径(skills 为主来源的 SKILL.md 路径,mcp 为配置文件路径)。 */
-  path: string;
-  /** 主来源:skills = 首个技能目录;mcp = 配置文件路径。 */
-  source: string;
-  /** 全部来源:skills 同名去重后的所有技能目录(含主来源);mcp 恒为单元素。 */
-  sources: string[];
-}
+export type { UnmanagedItem } from "@/lib/project-ai-resources";
+export { unmanagedOwners, unmanagedOwnerSource } from "@/lib/project-ai-rows";
 
 /** 分组筛选里的「未分组」桶 id(真实分组不会用到)。 */
 export const UNGROUPED_FILTER = "__ungrouped";
@@ -110,19 +100,6 @@ export function findDeployment(
   return records.find((d) => d.agentId === agentId);
 }
 
-export function resourceSupported(resource: ResourceChoice, agent: ProjectAiTarget): boolean {
-  return resource.supportedAgents.includes(agent.id);
-}
-
-/** 可切换部署:受支持,或虽不支持但已部署(允许解除配置)。 */
-export function resourceSelectable(
-  resource: ResourceChoice,
-  agent: ProjectAiTarget,
-  records: ResourceDeployment[],
-): boolean {
-  return resourceSupported(resource, agent) || !!findDeployment(records, agent.id);
-}
-
 /** 可见 Agent:统一服从设置页显隐;未隐藏但已部署的不支持目标仍保留,允许解除配置。 */
 export function visibleResourceAgents(
   targets: ProjectAiTarget[],
@@ -135,99 +112,6 @@ export function visibleResourceAgents(
       (kind === "skills" || !!a.mcpPath || !!findDeployment(records, a.id)) &&
       !hiddenAgents.includes(a.id),
   );
-}
-
-/**
- * 已认领的本地来源(配置到其他 Agent 后进入托管列表的 local: 资源)仍可随时收入资源库:
- * 后端 import 会经 migrate_local 把部署记录改挂到库资源 ID,本地来源记录随之清除。
- * 来源与名称优先取部署记录;无部署记录时从 local id 解析(local:skills:<dir> / local:mcp:<path>#<name>)。
- */
-export function localImportTargetOf(
-  resource: ResourceChoice,
-  records: ResourceDeployment[],
-  kind: ProjectResourceKind,
-): { source: string; name?: string } | null {
-  if (!resource.id.startsWith("local:")) {
-    return null;
-  }
-  const rest = resource.id.slice(`local:${kind}:`.length);
-  if (kind === "skills") {
-    if (resource.localSource?.sourcePath) {
-      return { source: resource.localSource.sourcePath };
-    }
-    // 同名多副本时以主来源(id 内嵌的认领目录)为准,而非首个部署记录。
-    return rest ? { source: rest } : null;
-  }
-  if (resource.localSource) {
-    return {
-      source: resource.localSource.sourcePath,
-      name: resource.localSource.name,
-    };
-  }
-  const record = records[0];
-  if (record) {
-    return { source: record.path, name: record.name };
-  }
-  const hash = rest.lastIndexOf("#");
-  return hash > 0 ? { source: rest.slice(0, hash), name: rest.slice(hash + 1) } : null;
-}
-
-/** 未托管条目若已有对应的直接管理本地来源记录(部分来源目录已解除托管时)返回该资源。 */
-export function localResourceForItem(
-  resources: ResourceChoice[],
-  kind: ProjectResourceKind,
-  item: UnmanagedItem,
-): ResourceChoice | undefined {
-  return resources.find((r) => {
-    const local = r.localSource;
-    if (!local) {
-      return false;
-    }
-    return kind === "skills"
-      ? local.sourcePath === item.source || item.sources.some((d) => local.sourceDirs.includes(d))
-      : local.sourcePath === item.source && local.name === item.name;
-  });
-}
-
-/** 非托管行的归属 Agent 集合:skills 同名合并后可有多个归属(每个目录前缀各算一个)。 */
-export function unmanagedOwners(
-  item: UnmanagedItem,
-  targets: ProjectAiTarget[],
-  kind: ProjectResourceKind,
-): string[] {
-  if (kind === "skills") {
-    return item.sources
-      .map((dir) => targets.find((a) => dir.startsWith(`${a.skillPath}/`))?.id)
-      .filter((id): id is string => !!id);
-  }
-  const owner = targets.find((a) => a.mcpPath === item.source);
-  return owner ? [owner.id] : [];
-}
-
-/** 该 Agent 名下的实例来源(skills 为其目录,mcp 为配置文件路径);非归属返回空。 */
-export function unmanagedOwnerSource(
-  item: UnmanagedItem,
-  agentId: string,
-  targets: ProjectAiTarget[],
-  kind: ProjectResourceKind,
-): string {
-  const target = targets.find((a) => a.id === agentId);
-  if (!target) {
-    return "";
-  }
-  if (kind === "skills") {
-    return item.sources.find((dir) => dir.startsWith(`${target.skillPath}/`)) ?? "";
-  }
-  return target.mcpPath === item.source ? item.source : "";
-}
-
-/** 非托管行可见 Agent:跟随设置显隐(扫描与显隐无关,只在展示层过滤,全行表现一致)。 */
-export function visibleUnmanagedAgents(
-  targets: ProjectAiTarget[],
-  kind: ProjectResourceKind,
-  hiddenAgents: string[],
-): ProjectAiTarget[] {
-  return targets.filter((a) => (kind === "skills" || !!a.mcpPath) && !hiddenAgents.includes(a.id));
 }
 
 export interface ProjectResourceDataOptions {
@@ -293,8 +177,8 @@ export function useProjectResourceData(options: ProjectResourceDataOptions) {
       activeFilter.value = "";
     },
   );
-  const listed = computed(() => buildListedResources(data.value)),
-    unmanaged = computed<UnmanagedItem[]>(() =>
+  const listedChoices = computed(() => buildListedResources(data.value)),
+    unmanagedItems = computed<UnmanagedItem[]>(() =>
       buildUnmanagedItems(
         options.kind(),
         assetsSnapshot.value,
@@ -303,45 +187,61 @@ export function useProjectResourceData(options: ProjectResourceDataOptions) {
         data.value?.resources ?? [],
       ),
     ),
-    /** 分组只作为筛选维度(skills):用户分组与市场来源(owner/repo)并列。 */
-    tree = computed(() =>
-      resourceTree(
-        options.kind() === "skills" ? (data.value?.groups ?? []) : [],
-        listed.value,
-        t("projectAi.ungrouped"),
-      ).filter((g) => g.resources.length),
+    /** 统一行列表:同名(含库资源/本地来源/未托管扫描)合并为一行,行数与顶部计数一致。 */
+    rows = computed<UnifiedResourceRow[]>(() =>
+      mergeResourceRows(
+        options.kind(),
+        listedChoices.value,
+        unmanagedItems.value,
+        data.value?.deployments ?? [],
+      ),
     ),
-    /** 未入库条目不单独区分:无未分组桶时补一个,使其计入筛选。 */
-    filters = computed(() => {
+    groupDefs = computed(() => {
       if (options.kind() !== "skills") {
-        return [];
+        return [] as { id: string; name: string }[];
       }
-      const groups = tree.value;
-      if (unmanaged.value.length && !groups.some((g) => g.id === UNGROUPED_FILTER)) {
-        return [...groups, { id: UNGROUPED_FILTER, name: t("projectAi.ungrouped"), resources: [] }];
+      const knownIds = new Set((data.value?.groups ?? []).map((g) => g.id)),
+        defs: { id: string; name: string }[] = [];
+      for (const g of data.value?.groups ?? []) {
+        if (rows.value.some((r) => r.groupIds.includes(g.id))) {
+          defs.push({ id: g.id, name: g.name });
+        }
       }
-      return groups;
+      const sources = [
+        ...new Set(rows.value.map((r) => r.source).filter((s): s is string => !!s)),
+      ].sort();
+      for (const s of sources) {
+        defs.push({ id: `source:${s}`, name: s });
+      }
+      if (rows.value.some((r) => !r.groupIds.some((id) => knownIds.has(id)) && !r.source)) {
+        defs.push({ id: UNGROUPED_FILTER, name: t("projectAi.ungrouped") });
+      }
+      return defs;
     }),
-    filtered = computed(() => {
-      if (!activeFilter.value) {
-        return listed.value;
-      }
-      return tree.value.find((g) => g.id === activeFilter.value)?.resources ?? [];
-    });
-  watch(filters, (next) => {
+    filters = computed(() => groupDefs.value.map((g) => ({ ...g, count: groupCount(g) })));
+  function matchesFilter(row: UnifiedResourceRow, filterId: string): boolean {
+    if (!filterId) {
+      return true;
+    }
+    if (filterId === UNGROUPED_FILTER) {
+      const knownIds = new Set((data.value?.groups ?? []).map((g) => g.id));
+      return !row.groupIds.some((id) => knownIds.has(id)) && !row.source;
+    }
+    if (filterId.startsWith("source:")) {
+      return row.source === filterId.slice("source:".length);
+    }
+    return row.groupIds.includes(filterId);
+  }
+  watch(groupDefs, (next) => {
     if (activeFilter.value && !next.some((g) => g.id === activeFilter.value)) {
       activeFilter.value = "";
     }
   });
-  /** 当前筛选下可见的未入库条目:全部与未分组筛选均展示。 */
-  const filteredUnmanaged = computed(() =>
-    !activeFilter.value || activeFilter.value === UNGROUPED_FILTER ? unmanaged.value : [],
+  const filteredRows = computed(() =>
+    rows.value.filter((r) => matchesFilter(r, activeFilter.value)),
   );
-  /** 分组计数:未分组桶并入未入库条目数。 */
-  function groupCount(group: ResourceTreeGroup) {
-    return group.id === UNGROUPED_FILTER
-      ? group.resources.length + unmanaged.value.length
-      : group.resources.length;
+  function groupCount(group: { id: string }) {
+    return rows.value.filter((r) => matchesFilter(r, group.id)).length;
   }
   function records(id: string): ResourceDeployment[] {
     return data.value?.deployments.filter((d) => d.resourceId === id) ?? [];
@@ -352,11 +252,9 @@ export function useProjectResourceData(options: ProjectResourceDataOptions) {
     error,
     assetsSnapshot,
     activeFilter,
-    listed,
-    unmanaged,
+    rows,
+    filteredRows,
     filters,
-    filtered,
-    filteredUnmanaged,
     groupCount,
     records,
   };

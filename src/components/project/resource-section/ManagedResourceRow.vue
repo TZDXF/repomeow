@@ -2,128 +2,103 @@
 import { computed } from "vue";
 import { useI18n } from "vue-i18n";
 import { Icon } from "@iconify/vue";
-import { Bot, Import, LoaderCircle, Trash2, Wrench } from "@lucide/vue";
+import { Bot, LoaderCircle, Trash2, Wrench } from "@lucide/vue";
 import { agentBrandIcon } from "@/lib/agent-icons";
 import { Button } from "@/components/ui/button";
+import type { ProjectAiTarget, ProjectResourceKind } from "@/lib/project-ai-resources";
 import {
-  type ProjectAiTarget,
-  type ProjectResourceKind,
-  type ResourceChoice,
-  type ResourceDeployment,
-} from "@/lib/project-ai-resources";
-import {
-  findDeployment,
-  localImportTargetOf,
-  resourceSelectable,
-  resourceSupported,
-  visibleResourceAgents,
-} from "@/composables/project-resources/use-project-resource-data";
+  agentRecordsOf,
+  isRowAgentActive,
+  rowAgentSelectable,
+  unmanagedOwnerSource,
+  type UnifiedResourceRow,
+} from "@/lib/project-ai-rows";
+import { visibleResourceAgents } from "@/composables/project-resources/use-project-resource-data";
 import { repairableRecordsOf } from "@/composables/project-resources/use-resource-repair";
 
 const props = defineProps<{
-    resource: ResourceChoice;
+    row: UnifiedResourceRow;
     kind: ProjectResourceKind;
     targets: ProjectAiTarget[];
-    /** 该资源的部署记录(父层已按 resourceId 过滤) */
-    records: ResourceDeployment[];
     hiddenAgents: string[];
-    /** 导入防重入锁:当前导入中的资源 id(行内导入按钮据此转圈) */
-    importing: string | null;
-    /** 分配/解除防重入锁:`${resource.id}:${agent.id}` 命中时该 chip 转圈。 */
+    /** 分配/解除防重入锁:`${row.key}:${agent.id}` 命中时该 chip 转圈。 */
     toggling: string;
   }>(),
   emit = defineEmits<{
     preview: [];
     toggleAgent: [agent: ProjectAiTarget];
     repair: [];
-    importLocal: [];
     remove: [];
   }>(),
   { t } = useI18n(),
-  agents = computed(() =>
-    visibleResourceAgents(props.targets, props.kind, props.records, props.hiddenAgents),
+  visibleRecords = computed(() =>
+    props.row.records.filter((r) => !props.hiddenAgents.includes(r.agentId)),
   ),
-  repairable = computed(() => repairableRecordsOf(props.records)),
-  importTarget = computed(() => localImportTargetOf(props.resource, props.records, props.kind));
+  agents = computed(() =>
+    visibleResourceAgents(props.targets, props.kind, props.row.records, props.hiddenAgents),
+  ),
+  repairable = computed(() => repairableRecordsOf(visibleRecords.value)),
+  titleTooltip = computed(() => [t("projectAi.preview"), ...props.row.sourcePaths].join("\n"));
 
 function chipClass(agent: ProjectAiTarget) {
-  const record = findDeployment(props.records, agent.id);
-  if (record) {
-    return record.status === "configured"
-      ? "border-primary/40 bg-primary/10 text-primary"
-      : "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400";
+  const records = agentRecordsOf(props.row, agent.id);
+  if (records.length) {
+    return records.some((r) => r.status !== "configured")
+      ? "border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-400"
+      : "border-primary/40 bg-primary/10 text-primary";
   }
-  return resourceSelectable(props.resource, agent, props.records)
+  if (isRowAgentActive(props.row, agent.id, props.targets)) {
+    return "border-primary/40 bg-primary/10 text-primary";
+  }
+  return rowAgentSelectable(props.row, agent, props.targets)
     ? "text-muted-foreground hover:bg-accent hover:text-foreground"
     : "cursor-not-allowed opacity-40";
 }
+
 function chipTitle(agent: ProjectAiTarget) {
-  const record = findDeployment(props.records, agent.id);
-  if (record) {
-    return `${agent.name} · ${record.path} · ${t(`projectAi.states.${record.status}`)}`;
+  const records = agentRecordsOf(props.row, agent.id);
+  if (records.length) {
+    const paths = [...new Set(records.map((r) => r.path))].join(", "),
+      states = [...new Set(records.map((r) => t(`projectAi.states.${r.status}`)))].join(" / ");
+    return `${agent.name} · ${paths} · ${states}`;
   }
-  if (!resourceSupported(props.resource, agent)) {
+  for (const item of props.row.unmanagedItems) {
+    const owned = unmanagedOwnerSource(item, agent.id, props.targets, props.kind);
+    if (owned) {
+      return `${agent.name} · ${owned}`;
+    }
+  }
+  if (
+    props.row.resources.length &&
+    !props.row.resources.some((r) => r.supportedAgents.includes(agent.id))
+  ) {
     return `${agent.name} · ${t("projectAi.unsupported")}`;
   }
-  const local = props.resource.localSource,
-    sourceHint =
-      local &&
-      (props.kind === "mcp"
-        ? local.sourcePath === agent.mcpPath
-        : local.sourceDirs.some((dir) => dir.startsWith(`${agent.skillPath}/`)))
-        ? ` · ${t("projectAi.localChipHint")}`
-        : "";
-  return `${agent.name} · ${props.kind === "skills" ? agent.skillPath : agent.mcpPath}${sourceHint}`;
+  const local = props.row.localResources.find(
+    (r) => !r.localSource?.stored && r.localSource?.originAgent === agent.id,
+  );
+  const localHint = local ? ` · ${t("projectAi.localChipHint")}` : "";
+  return `${agent.name} · ${props.kind === "skills" ? agent.skillPath : agent.mcpPath}${localHint}`;
 }
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center gap-2 px-3 py-2.5">
+  <div class="flex flex-wrap items-center gap-2 px-3 py-2.5" :data-row-key="row.key">
     <button
-      v-if="kind === 'skills' || records.length"
+      v-if="kind === 'skills' || row.records.length || row.unmanagedItems.length"
       class="min-w-0 flex-1 text-left hover:text-primary"
-      :title="t('projectAi.preview')"
+      :title="titleTooltip"
       @click="emit('preview')"
     >
-      <div class="flex items-center gap-1.5">
-        <p class="truncate text-xs font-medium">{{ resource.name }}</p>
-        <span
-          v-if="resource.localSource"
-          class="shrink-0 rounded border border-dashed px-1 py-0.5 text-[10px] text-muted-foreground"
-          :title="t('projectAi.localManagedHint')"
-          >{{ t("projectAi.localManaged") }}</span
-        >
-      </div>
-      <p v-if="resource.description" class="mt-1 truncate text-xs text-muted-foreground">
-        {{ resource.description }}
-      </p>
-      <p
-        v-if="resource.sourceDirs && resource.sourceDirs.length > 1"
-        class="mt-1 truncate font-mono text-[10px] text-muted-foreground"
-        :title="resource.sourceDirs.join('\n')"
-      >
-        {{ resource.sourceDirs.join(" · ") }}
+      <p class="truncate text-xs font-medium">{{ row.name }}</p>
+      <p v-if="row.description" class="mt-1 truncate text-xs text-muted-foreground">
+        {{ row.description }}
       </p>
     </button>
     <div v-else class="min-w-0 flex-1">
-      <div class="flex items-center gap-1.5">
-        <p class="truncate text-xs font-medium">{{ resource.name }}</p>
-        <span
-          v-if="resource.localSource"
-          class="shrink-0 rounded border border-dashed px-1 py-0.5 text-[10px] text-muted-foreground"
-          :title="t('projectAi.localManagedHint')"
-          >{{ t("projectAi.localManaged") }}</span
-        >
-      </div>
-      <p v-if="resource.description" class="mt-1 truncate text-xs text-muted-foreground">
-        {{ resource.description }}
-      </p>
-      <p
-        v-if="resource.sourceDirs && resource.sourceDirs.length > 1"
-        class="mt-1 truncate font-mono text-[10px] text-muted-foreground"
-        :title="resource.sourceDirs.join('\n')"
-      >
-        {{ resource.sourceDirs.join(" · ") }}
+      <p class="truncate text-xs font-medium">{{ row.name }}</p>
+      <p v-if="row.description" class="mt-1 truncate text-xs text-muted-foreground">
+        {{ row.description }}
       </p>
     </div>
     <div class="flex flex-wrap gap-1">
@@ -132,14 +107,12 @@ function chipTitle(agent: ProjectAiTarget) {
         :key="agent.id"
         class="flex size-6 items-center justify-center rounded border"
         :class="chipClass(agent)"
-        :disabled="!!toggling || !resourceSelectable(resource, agent, records)"
+        :disabled="!!toggling || !rowAgentSelectable(row, agent, targets)"
         :title="chipTitle(agent)"
+        :data-agent-id="agent.id"
         @click="emit('toggleAgent', agent)"
       >
-        <LoaderCircle
-          v-if="toggling === `${resource.id}:${agent.id}`"
-          class="size-3.5 animate-spin"
-        />
+        <LoaderCircle v-if="toggling === `${row.key}:${agent.id}`" class="size-3.5 animate-spin" />
         <Icon
           v-else-if="agentBrandIcon(agent.id)"
           :icon="agentBrandIcon(agent.id)!"
@@ -161,27 +134,11 @@ function chipTitle(agent: ProjectAiTarget) {
       ><Wrench class="size-3.5" />{{ t("projectAi.repair") }}</Button
     >
     <Button
-      v-if="
-        importTarget &&
-        (!resource.localSource?.stored ||
-          records.some((r) => r.path === resource.localSource?.sourcePath))
-      "
-      variant="outline"
-      size="sm"
-      class="h-7 px-2 text-xs"
-      :disabled="importing === resource.id"
-      :title="t('projectAi.importOptionalHint')"
-      @click="emit('importLocal')"
-      ><LoaderCircle v-if="importing === resource.id" class="size-3.5 animate-spin" /><Import
-        v-else
-        class="size-3.5"
-      />{{ t("projectAi.import") }}</Button
-    >
-    <Button
       variant="ghost"
       size="icon"
       class="size-7 text-destructive hover:text-destructive"
       :title="t('projectAi.remove')"
+      :data-remove-row="row.key"
       @click="emit('remove')"
       ><Trash2 class="size-3.5"
     /></Button>

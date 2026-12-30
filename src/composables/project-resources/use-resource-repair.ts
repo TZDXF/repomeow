@@ -66,20 +66,22 @@ export function useResourceRepair(options: ResourceRepairOptions) {
     }
     repairing.value = repairBusyKey(record, "update");
     try {
-      const current = new Set(options.records(resource.id).map((d) => d.agentId)),
+      const underlying =
+          options.data.value.resources.find((r) => r.id === record.resourceId) ?? resource,
+        current = new Set(options.records(record.resourceId).map((d) => d.agentId)),
         result =
-          resource.localSource || resource.id.startsWith("local:")
+          underlying.localSource || underlying.id.startsWith("local:")
             ? await assignLocalProjectResource({
                 path: options.projectPath(),
                 kind: options.kind(),
                 source:
-                  resource.localSource?.sourcePath ??
-                  (resource.id.startsWith("local:skills:")
-                    ? resource.id.slice("local:skills:".length)
+                  underlying.localSource?.sourcePath ??
+                  (underlying.id.startsWith("local:skills:")
+                    ? underlying.id.slice("local:skills:".length)
                     : record.path),
                 name:
                   options.kind() === "mcp"
-                    ? (resource.localSource?.name ?? record.name)
+                    ? (underlying.localSource?.name ?? record.name)
                     : undefined,
                 agentIds: [...current],
                 expectedRevision: options.data.value.revision,
@@ -87,7 +89,7 @@ export function useResourceRepair(options: ResourceRepairOptions) {
             : await assignProjectResource({
                 path: options.projectPath(),
                 kind: options.kind(),
-                resourceId: resource.id,
+                resourceId: underlying.id,
                 agentIds: [...current],
                 expectedRevision: options.data.value.revision,
               });
