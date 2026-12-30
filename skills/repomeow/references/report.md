@@ -43,11 +43,11 @@ repomeow-cli report generate -p <项目目录> --period-type daily --dry-run
 ## 报告历史(history-* 与 project reports)
 
 ```powershell
-# 导入外部 Markdown 到历史(不调用 AI、不采集 Git 提交)
-repomeow-cli report history-create -p <项目目录1>[,<项目目录2>] --period-type daily|weekly [--date-from YYYY-MM-DD] [--date-to YYYY-MM-DD] [--language zh-CN|en-US] (--content <正文> | --file <文件> | --stdin)
+# 导入外部 Markdown 到历史(不调用 AI、不采集 Git 提交;默认向订阅 report 的启用渠道发报告通知,--no-notify 关闭)
+repomeow-cli report history-create -p <项目目录1>[,<项目目录2>] --period-type daily|weekly [--date-from YYYY-MM-DD] [--date-to YYYY-MM-DD] [--language zh-CN|en-US] [--no-notify] (--content <正文> | --file <文件> | --stdin)
 
-# 按 ID 整体替换正文(保留项目/日期/作者/提交记录)
-repomeow-cli report history-update --id <报告id> (--content <正文> | --file <文件> | --stdin)
+# 按 ID 整体替换正文(保留项目/日期/作者/提交记录;默认不重发推送,--notify 显式重推一次)
+repomeow-cli report history-update --id <报告id> [--notify] (--content <正文> | --file <文件> | --stdin)
 
 # 单条详情(含完整 result 正文与提交记录) / 删除(级联删除关联提交)
 repomeow-cli report history-get --id <报告id>
@@ -63,8 +63,12 @@ repomeow-cli report history-export --id <报告id> [--id <id2> | --id <id1,id2>]
 ```
 
 - **正文输入与校验**：`--content`/`--file`/`--stdin` 三选一必填且互斥（缺失或多传 `invalid_arguments` 退出 2）。上限 **8 MiB**（`--stdin` 超限或非 UTF-8 退出 2；`--file` 先查 metadata 再限长读取防稀疏大文件撑爆内存，去一个 BOM）。去 BOM/空白后必须非空，空白或纯 BOM 报 `invalid_arguments` 退出 2。长文本建议 `--stdin` 或 `--file`；PowerShell 5.1 管道传中文前设 `$OutputEncoding = [System.Text.UTF8Encoding]::new($false)`。
-- **`history-create`**：返回 `{historyId, rangeLabel}`，写域 `["report"]`。
-- **`history-update`**：改调共享核心 `update_report_history_impl`；id 不存在报 `report_not_found` 退出 1。落库成功后调用 `desktop_bridge` 非拉起桥接向**已运行的桌面**尝试发送 `report://generated` 事件（桌面未运行则跳过、绝不拉起 GUI），返回 `{"historyId":7,"updated":true,"desktopNotified":false}`（`desktopNotified` 表示桌面桥接是否成功送达，通知失败不回滚更新）。写域 `["report"]`。
+- **`history-create`**：写库返回原 `{historyId, rangeLabel}` 并新增 `desktopNotified` 与 `notify:{attempted,sent,failed}`，写域 `["report"]`，锁模式 `ShortTransactionOnly`。
+  - **默认发送报告通知**：每次调用写入 1 条报告、投递 1 次 `report` 事件通知；消息复用定时报告的 `report_message` 格式（标题 `📝 手动录入日报` / `📝 手动录入周报`（英文界面 `Manual report · daily/weekly report`），正文含区间、项目名与完整 Markdown 正文）。仅发往 **`enabled=true` 且 `events` 含 `"report"`** 的渠道（不受项目 `notify_git_update` / `notify_wiki_update` 开关影响），投递结果写入 `notify_log`。
+  - `--no-notify`：只写库不发通知（批量导入历史报告时防刷屏），此时 `notify` 三项计数均为 `0`。
+  - **桌面刷新与锁安全**：报告先用短事务提交落库并释放 SQLite 连接锁，随后补发一次 `report` 域 revision 和非拉起桌面桥接 `report://generated`（桌面未运行则跳过，绝不拉起 GUI），最后才发 HTTP webhook；全程不持有 `cli-write.lock` 等待 HTTP，CLI 进程退出前会等待投递完成。
+  - **通知失败语义**：通知是旁路，0 个渠道订阅、渠道禁用、单渠道超时（15s）或返回 4xx/5xx 均不影响报告落库，**只要报告已写入退出码恒为 `0`**。部分/全部渠道失败时 `notify.failed` 如实计数，并在返回 JSON 附带 `message` 提示「报告已保存…请勿重复创建报告」，失败详情（已 `scrub` 脱敏）见 `notify log`；调用方不应因 `notify.failed > 0` 重试 `history-create`，以免产生重复报告。
+- **`history-update`**：改调共享核心 `update_report_history_impl`；id 不存在报 `report_not_found` 退出 1。**默认只改正文不重发渠道通知**（避免纠错几个字就重复刷群），`notify` 计数为 `0`；显式传 **`--notify`** 才按与 `history-create` 相同的渠道筛选与超时/失败规则投递一次更新后的报告（标题 `📝 手动更新日报/周报`）。落库成功后同样补发 `report` revision 与 `report://generated` 桌面刷新事件。返回 `{"historyId":7,"rangeLabel":"2026-03-02","updated":true,"desktopNotified":false,"notify":{"attempted":0,"sent":0,"failed":0}}`（`desktopNotified` 仅表示桌面桥接是否送达），写域 `["report"]`，锁模式 `ShortTransactionOnly`。
 - **`history-list`**（写域 `[]`）：
   - `--project-id` 与 `-p/--project-directory` **互斥**（同时传退出 2）；`-p` 解析已登记未归档项目。
   - `--date-from`/`--date-to` 严格 `YYYY-MM-DD` 且 `date-from <= date-to`（区间重叠口径：报告 `date_to >= 查询 date_from` 且报告 `date_from <= 查询 date_to`）；`--period-type` 仅 `daily|weekly`；`project-id`/`tag-id` 须为正整数；`--limit` 默认 50、范围 `1..=500`，`--offset` 默认 0（`>=0`）。任一违规报 `invalid_arguments` **退出 2**。
