@@ -24,6 +24,9 @@ const CDN_URL: &str = "https://cdn.jsdelivr.net/npm/chinese-days/dist/chinese-da
 const CACHE_FILE: &str = "chinese-days.json";
 /// 缓存有效期(秒),默认 30 天
 const CACHE_TTL_SECS: i64 = 30 * 86400;
+/// 进程内解析结果复用上限:文件 mtime/大小未变时 5 分钟内不重复读盘解析,
+/// 同时避免缓存目录不可写时每次 `is_workday`/`get_calendar_meta` 都重新拉取 CDN。
+const MEM_CACHE_MAX_AGE_SECS: u64 = 300;
 
 /// 节日名称(中/英双语,来自 chinese-days 值段 "English,中文,天数")
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -33,7 +36,7 @@ pub struct HolidayName {
 }
 
 /// chinese-days 解析结果:节假日/调休日期集合 + 各自日期对应的节日名称
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct WorkdayData {
     pub holidays: HashSet<String>,
     pub workdays: HashSet<String>,
@@ -57,14 +60,55 @@ struct CacheEnvelope {
     data: ChineseDaysData,
 }
 
-/// 加载工作日数据:优先读缓存,过期或不存在时从 CDN 拉取并写入缓存。
+struct MemoryCacheEntry {
+    stamp: Option<(std::time::SystemTime, u64)>,
+    cached_at: std::time::Instant,
+    data: WorkdayData,
+}
+
+static MEMORY_CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, MemoryCacheEntry>>> =
+    std::sync::OnceLock::new();
+
+fn memory_cache() -> &'static std::sync::Mutex<HashMap<PathBuf, MemoryCacheEntry>> {
+    MEMORY_CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+fn cache_file_stamp(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
+}
+
+/// 加载工作日数据:优先读内存/磁盘缓存,过期或不存在时从 CDN 拉取并写入缓存。
 /// 返回 holidays/workdays 日期集合("YYYY-MM-DD")及各自日期的中英节日名。
 /// `cache_root` 为运行时数据根目录(`runtime_data_root`,缓存文件直接位于其下)。
+/// 注意:本函数内部可能进行阻塞 HTTP 与文件读写,GUI 调用方须在 blocking 线程执行。
 pub fn load_data(cache_root: &Path) -> AppResult<WorkdayData> {
     let cache_path = cache_root.join(CACHE_FILE);
+    let stamp = cache_file_stamp(&cache_path);
+
+    if let Ok(cache) = memory_cache().lock() {
+        if let Some(entry) = cache.get(&cache_path) {
+            if entry.stamp == stamp
+                && entry.cached_at.elapsed()
+                    < std::time::Duration::from_secs(MEM_CACHE_MAX_AGE_SECS)
+            {
+                return Ok(entry.data.clone());
+            }
+        }
+    }
 
     // 缓存仅在包络合法且 TTL 未过期时命中
     if let Some(parsed) = try_load_envelope(&cache_path) {
+        if let Ok(mut cache) = memory_cache().lock() {
+            cache.insert(
+                cache_path.clone(),
+                MemoryCacheEntry {
+                    stamp,
+                    cached_at: std::time::Instant::now(),
+                    data: parsed.clone(),
+                },
+            );
+        }
         return Ok(parsed);
     }
 
@@ -87,6 +131,19 @@ pub fn load_data(cache_root: &Path) -> AppResult<WorkdayData> {
     // 校验响应内容合法后再写缓存,避免把错误响应固化到缓存
     let parsed = parse_data(&body)?;
     write_cache(&cache_path, &body);
+    // 记录写入后的实际 stamp:若目录不可写导致写盘失败,本次解析结果仍在内存中复用,
+    // 避免同一次会话里 `is_workday` 循环与日历刷新反复阻塞拉取 CDN。
+    let new_stamp = cache_file_stamp(&cache_path);
+    if let Ok(mut cache) = memory_cache().lock() {
+        cache.insert(
+            cache_path,
+            MemoryCacheEntry {
+                stamp: new_stamp,
+                cached_at: std::time::Instant::now(),
+                data: parsed.clone(),
+            },
+        );
+    }
     Ok(parsed)
 }
 
@@ -106,6 +163,14 @@ fn try_load_envelope(cache_path: &Path) -> Option<WorkdayData> {
 /// 把 CDN 响应写入缓存,包络当前时间戳。
 /// 写盘失败仅记录日志,不影响本次返回。
 fn write_cache(cache_path: &std::path::Path, body: &str) {
+    // 安装目录下的 `data/` 首次运行可能尚不存在;不先建父目录会让 fs::write 静默失败,
+    // 进而每次调用都重新发起 CDN 请求。
+    if let Some(parent) = cache_path.parent() {
+        if let Err(e) = fs::create_dir_all(parent) {
+            eprintln!("[workday] 创建缓存目录失败: {e}");
+            return;
+        }
+    }
     let envelope = serde_json::json!({
         "downloaded_at": crate::time_util::now_ts(),
         "data": serde_json::from_str::<serde_json::Value>(body).unwrap_or_else(|_| serde_json::Value::String(body.to_string())),
@@ -514,5 +579,57 @@ mod tests {
                 "{label}: age={age}"
             );
         }
+    }
+
+    fn unique_test_dir(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "repomeow-workday-test-{label}-{}-{}",
+            std::process::id(),
+            crate::time_util::now_ts_nanos()
+        ))
+    }
+
+    #[test]
+    fn write_cache_creates_missing_parent_dirs() {
+        // 不预建任何目录:此前 fs::write 因父目录不存在而静默失败,导致每次都重新拉取 CDN
+        let dir = unique_test_dir("nested");
+        let cache_root = dir.join("nested").join("data");
+        let cache_path = cache_root.join(CACHE_FILE);
+        let body = sample_inner_json().to_string();
+
+        write_cache(&cache_path, &body);
+
+        assert!(
+            cache_path.is_file(),
+            "write_cache 必须创建缺失的父目录并落盘"
+        );
+        assert!(try_load_envelope(&cache_path).is_some());
+        let loaded = load_data(&cache_root).unwrap();
+        assert!(loaded.holidays.contains("2026-10-01"));
+        assert_eq!(loaded.workdays, HashSet::from(["2026-09-27".to_string()]));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_data_invalidates_memory_cache_when_file_changes() {
+        let dir = unique_test_dir("mem-cache");
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache_path = dir.join(CACHE_FILE);
+
+        write_cache(&cache_path, &sample_inner_json().to_string());
+        let first = load_data(&dir).unwrap();
+        assert!(!first.holidays.contains("2026-10-03"));
+
+        // 写入不同长度的新包络(改变文件 len stamp,避免测试对文件系统 mtime 精度的依赖)
+        let mut updated = sample_inner_json();
+        updated["holidays"]["2026-10-03"] = serde_json::json!("Extra Day,额外节日,1");
+        write_cache(&cache_path, &updated.to_string());
+
+        let second = load_data(&dir).unwrap();
+        assert!(second.holidays.contains("2026-10-03"));
+        assert_eq!(second.holiday_names["2026-10-03"].zh, "额外节日");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

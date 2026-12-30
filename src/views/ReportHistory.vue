@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onCliDataChanged } from "@/lib/cli-sync";
-import { computed, onMounted, onUnmounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from "vue";
 import { useI18n } from "vue-i18n";
 import { toast } from "vue-sonner";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -19,6 +19,7 @@ import ScrollArea from "@/components/common/ScrollArea.vue";
 import DailyReportDialog from "@/components/report/DailyReportDialog.vue";
 import ReportCalendar from "@/components/report/ReportCalendar.vue";
 import ProjectFilterSelect from "@/components/report/history/ProjectFilterSelect.vue";
+import { createLatestLoader } from "@/components/report/history/latest-loader";
 import ReportCard from "@/components/report/history/ReportCard.vue";
 import TagCheckList from "@/components/tags/TagCheckList.vue";
 import { cmd, onListen } from "@/lib/tauri";
@@ -140,7 +141,7 @@ function toggleTagFilter(id: number) {
 const selectedTags = computed(() =>
     tagsStore.tags.filter((t) => filterTagIds.value.includes(t.id)),
   ),
-  reports = ref<ReportHistoryDetail[]>([]),
+  reports = shallowRef<ReportHistoryDetail[]>([]),
   reportsLoading = ref(false),
   // ── generate report dialog ──────────────────────────────────────────────
 
@@ -164,6 +165,8 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+  calendarLoader.dispose();
+  reportsLoader.dispose();
   unlistenReportGenerated?.();
   clearTimeout(refreshingTimer);
 });
@@ -257,69 +260,94 @@ const expandedReportId = ref<number | null>(null),
 
 // ── data loading ────────────────────────────────────────────────────────
 
-/** 单调递增请求令牌:用于丢弃已过期/被覆盖的请求结果,防止旧响应覆盖新状态 */
-let calendarRequestToken = 0,
-  reportsRequestToken = 0;
-
-async function loadCalendarMeta(year: number, month: number) {
-  const token = ++calendarRequestToken;
-  calendarLoading.value = true;
-  try {
-    const result = await cmd<CalendarMeta>("get_calendar_meta", {
-      year,
-      month,
-      projectIds: filterProjectIds.value,
-      tagIds: filterTagIds.value,
-      reportType: reportTypeParam.value,
-    });
-    // 期间已有更新的请求发起,丢弃本次响应
-    if (token !== calendarRequestToken) {
-      return;
-    }
-    calendarData.value = result;
-  } catch (e) {
-    if (token !== calendarRequestToken) {
-      return;
-    }
-    toast.error(t("reportHistory.loadCalendarFailed"));
-  } finally {
-    if (token === calendarRequestToken) {
-      calendarLoading.value = false;
-    }
-  }
+interface CalendarLoadKey {
+  year: number;
+  month: number;
+  projectIds: number[];
+  tagIds: number[];
+  reportType: string | null;
 }
 
-async function loadReports(from: string, to: string) {
-  const token = ++reportsRequestToken;
+interface RangeLoadKey {
+  from: string;
+  to: string;
+  projectIds: number[];
+  tagIds: number[];
+  reportType: string | null;
+}
+
+// 单调令牌 + 同参在途去重 + 卸载丢弃迟到回调,避免重复 invoke 与旧响应覆盖新状态
+const calendarLoader = createLatestLoader<CalendarMeta, CalendarLoadKey>((k) =>
+    cmd<CalendarMeta>("get_calendar_meta", {
+      year: k.year,
+      month: k.month,
+      projectIds: k.projectIds,
+      tagIds: k.tagIds,
+      reportType: k.reportType,
+    }),
+  ),
+  reportsLoader = createLatestLoader<ReportHistoryDetail[], RangeLoadKey>((k) =>
+    cmd<ReportHistoryDetail[]>("get_reports_by_range", {
+      dateFrom: k.from,
+      dateTo: k.to,
+      projectIds: k.projectIds,
+      tagIds: k.tagIds,
+      reportType: k.reportType,
+    }),
+  );
+
+function loadCalendarMeta(year: number, month: number): Promise<void> {
+  calendarLoading.value = true;
+  return calendarLoader.load(
+    {
+      year,
+      month,
+      projectIds: [...filterProjectIds.value],
+      tagIds: [...filterTagIds.value],
+      reportType: reportTypeParam.value,
+    },
+    {
+      apply: (result) => {
+        calendarData.value = result;
+      },
+      onError: () => {
+        toast.error(t("reportHistory.loadCalendarFailed"));
+      },
+      onSettled: () => {
+        calendarLoading.value = false;
+      },
+    },
+  );
+}
+
+function loadReports(from: string, to: string): Promise<void> {
   reportsLoading.value = true;
   expandedReportId.value = null;
-  try {
-    const result = await cmd<ReportHistoryDetail[]>("get_reports_by_range", {
-      dateFrom: from,
-      dateTo: to,
-      projectIds: filterProjectIds.value,
-      tagIds: filterTagIds.value,
+  return reportsLoader.load(
+    {
+      from,
+      to,
+      projectIds: [...filterProjectIds.value],
+      tagIds: [...filterTagIds.value],
       reportType: reportTypeParam.value,
-    });
-    if (token !== reportsRequestToken) {
-      return;
-    }
-    reports.value = result;
-  } catch (e) {
-    if (token !== reportsRequestToken) {
-      return;
-    }
-    toast.error(t("reportHistory.loadFailed"));
-    reports.value = [];
-  } finally {
-    if (token === reportsRequestToken) {
-      reportsLoading.value = false;
-      // 手风琴模式：默认展开第一条
-      if (reports.value.length > 0) {
-        expandedReportId.value = reports.value[0].id;
-      }
-    }
-  }
+    },
+    {
+      apply: (result) => {
+        reports.value = result;
+      },
+      onError: () => {
+        toast.error(t("reportHistory.loadFailed"));
+        reports.value = [];
+      },
+      onSettled: () => {
+        reportsLoading.value = false;
+        // 手风琴模式：默认展开第一条
+        if (reports.value.length > 0) {
+          expandedReportId.value = reports.value[0].id;
+        }
+      },
+    },
+  );
 }
 
 /** 待确认删除的报告,ConfirmDialog 确认后执行 */
